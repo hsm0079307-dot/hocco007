@@ -31923,6 +31923,56 @@ function uiOpenPersonProfile(row){
  tabs.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const values=[...tabs.children],i=values.indexOf(document.activeElement),next=e.key==='Home'?0:e.key==='End'?values.length-1:(i+(e.key==='ArrowRight'?1:-1)+values.length)%values.length;values[next].focus();values[next].click();});host.append(tabs,content);
  const modal=uxModal('개인 상세',host);modal.dialog.classList.add('person-hub-modal');modal.dialog.parentElement.classList.add('person-hub-overlay');show('overview');modal.setOnClose(()=>{generation++;active='';});return modal;
 }
+const uiPersonSearchPreviewCache=new WeakMap();
+const uiPersonSearchPreviewCopies=new WeakMap();let uiPersonSearchPreviewFrame=0;
+let uiPersonSearchSegmenter=null;
+try{if(typeof Intl.Segmenter==='function')uiPersonSearchSegmenter=new Intl.Segmenter('ko',{granularity:'grapheme'});}catch{}
+function uiPersonSearchGraphemes(text){
+ if(uiPersonSearchSegmenter)return [...uiPersonSearchSegmenter.segment(text)].map(p=>({text:p.segment,start:p.index,end:p.index+p.segment.length}));
+ let offset=0;return Array.from(text,char=>{const part={text:char,start:offset,end:offset+char.length};offset=part.end;return part;});
+}
+function uiPersonSearchMapped(text){
+ const parts=uiPersonSearchGraphemes(text),starts=[],ends=[];let normalized='';
+ for(const part of parts){const folded=uiSummaryNormalize(part.text);normalized+=folded;for(let i=0;i<folded.length;i++){starts.push(part.start);ends.push(part.end);}}
+ return {parts,normalized,starts,ends};
+}
+function uiPersonSearchExcerpt(text,needle){
+ const clean=String(text||'').replace(/\s+/g,' ').trim(),map=uiPersonSearchMapped(clean),at=map.normalized.indexOf(needle);if(at<0)return null;
+ const hitStart=map.starts[at],hitEnd=map.ends[at+needle.length-1],first=map.parts.findIndex(p=>p.end>hitStart),last=map.parts.findIndex(p=>p.end>=hitEnd);
+ const before=needle.length>4?1:window.innerWidth>820?12:window.innerWidth>350?8:document.documentElement.dataset.mobileReading==='large'?3:4;
+ let start=map.parts[Math.max(0,first-before)]?.start||0;const word=clean.lastIndexOf(' ',Math.max(0,start-1))+1;
+ if(start>word&&uiPersonSearchGraphemes(clean.slice(word,start)).length<=2)start=word;
+ const end=map.parts[Math.min(map.parts.length-1,Math.max(last+48,first+72))]?.end||clean.length;
+ return {text:(start?'… ':'')+clean.slice(start,end)+(end<clean.length?' …':''),full:clean};
+}
+function uiPersonSearchHighlight(host,text,needle){
+ const map=uiPersonSearchMapped(text);let copied=0,from=0,count=0;
+ while(needle&&count<12){const at=map.normalized.indexOf(needle,from);if(at<0)break;const start=map.starts[at],end=map.ends[at+needle.length-1];from=at+needle.length;if(start<copied)continue;
+  host.append(document.createTextNode(text.slice(copied,start)));const mark=document.createElement('mark');mark.textContent=text.slice(start,end);host.append(mark);copied=end;count++;
+ }
+ host.append(document.createTextNode(text.slice(copied)));
+}
+function uiPersonSearchDrawPreview(copy,state){
+ const excerpt=uiPersonSearchExcerpt(state.sentence,state.needle);if(!excerpt||copy.textContent===excerpt.text)return;
+ copy.replaceChildren();uiPersonSearchHighlight(copy,excerpt.text,state.needle);
+}
+window.addEventListener('resize',()=>{cancelAnimationFrame(uiPersonSearchPreviewFrame);uiPersonSearchPreviewFrame=requestAnimationFrame(()=>{document.querySelectorAll('.person-search-match-copy').forEach(copy=>{const state=uiPersonSearchPreviewCopies.get(copy);if(state)uiPersonSearchDrawPreview(copy,state);});});},{passive:true});
+function uiPersonSearchPreview(row,query){
+ const needle=uiSummaryNormalize(query);if(!needle)return null;
+ let records=uiPersonSearchPreviewCache.get(row);
+ if(!records){records=(row.logs||[]).filter(log=>!isTourBookingLog(log)&&String(log.text||'').trim()).map(log=>({kind:'상담',date:uiPersonDate(log.date),text:String(log.text),normalized:uiSummaryNormalize(log.text)}));
+  if(String(row.source?.note||'').trim())records.push({kind:'메모',date:'',text:String(row.source.note),normalized:uiSummaryNormalize(row.source.note)});
+  uiPersonSearchPreviewCache.set(row,records);
+ }
+ const record=records.find(item=>item.normalized.includes(needle));if(!record)return null;
+ const sentences=record.text.split(/\r?\n+|(?<=[.!?。！？])\s+/u).map(s=>s.trim()).filter(Boolean),sentence=sentences.find(s=>uiSummaryNormalize(s).includes(needle))||record.text;
+ const excerpt=uiPersonSearchExcerpt(sentence,needle);if(!excerpt)return null;
+ const preview=document.createElement('div');preview.className='person-search-match';preview.dataset.searchPreview=record.kind==='상담'?'consultation':'note';
+ const label=document.createElement('small');label.className='person-search-match-source';label.textContent=[record.kind,record.date].filter(Boolean).join(' · ');
+ const copy=document.createElement('p');copy.className='person-search-match-copy';copy.title=[record.kind,record.date,excerpt.full].filter(Boolean).join(' · ');const state={sentence,needle};uiPersonSearchPreviewCopies.set(copy,state);uiPersonSearchHighlight(copy,excerpt.text,needle);
+ preview.append(label,copy);return preview;
+}
+
 function uiOpenPersonSearch(site){
  const accessible=sites.filter(s=>s&&s.id!=null),scope=accessible.includes(site)?accessible:[site,...accessible];
  const host=document.createElement('div');host.className='person-search';
@@ -31942,7 +31992,7 @@ function uiOpenPersonSearch(site){
  const directories=new Map();function selectedSites(){return scope.filter(s=>!fields.site.value||String(s.id)===fields.site.value);}
  function allRows(){return selectedSites().flatMap(s=>directories.get(s)||[]);}
  function updateManagers(){const selected=fields.manager.value,names=[...new Set(allRows().flatMap(row=>row.managerNames))].sort((a,b)=>a.localeCompare(b,'ko'));fields.manager.replaceChildren(new Option('전체 담당',''),new Option('담당 미배정','__none__'));for(const name of names)fields.manager.add(new Option(name,name));fields.manager.value=selected==='__none__'||names.includes(selected)?selected:'';}
- let shown=0,timer=0,composing=false,loading=false,preparation=0;function render(append=false){if(loading)return;drawChips();if(!append){shown=0;results.replaceChildren();}const values=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value])),matches=allRows().filter(row=>uiPersonMatches(row,values));matches.sort((a,b)=>b.lastContact.localeCompare(a.lastContact)||a.name.localeCompare(b.name,'ko'));status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 상담 '+row.count+'건';card.append(latest);results.append(card);}shown=Math.min(shown+40,matches.length);more.hidden=shown>=matches.length;more.textContent='더 보기 ('+shown+'/'+matches.length+')';if(!matches.length)uiPersonText(results,'조건에 맞는 대상이 없습니다.');}
+ let shown=0,timer=0,composing=false,loading=false,preparation=0;function render(append=false){if(loading)return;drawChips();if(!append){shown=0;results.replaceChildren();}const values=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value])),matches=allRows().filter(row=>uiPersonMatches(row,values));matches.sort((a,b)=>b.lastContact.localeCompare(a.lastContact)||a.name.localeCompare(b.name,'ko'));status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 상담 '+row.count+'건';card.append(latest);const preview=uiPersonSearchPreview(row,values.query);if(preview)card.append(preview);results.append(card);}shown=Math.min(shown+40,matches.length);more.hidden=shown>=matches.length;more.textContent='더 보기 ('+shown+'/'+matches.length+')';if(!matches.length)uiPersonText(results,'조건에 맞는 대상이 없습니다.');}
  async function prepare(){const turn=++preparation,list=selectedSites();loading=true;results.replaceChildren();more.hidden=true;for(let i=0;i<list.length;i++){status.textContent='대상 확인 중 '+i+'/'+list.length+'개 현장';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';await new Promise(resolve=>setTimeout(resolve,0));if(turn!==preparation)return;if(!directories.has(list[i]))directories.set(list[i],uiPersonDirectory(list[i]));}if(turn!==preparation)return;loading=false;updateManagers();render();}
  for(const [key,el]of Object.entries(fields))if(key!=='query')el.onchange=()=>{clearTimeout(timer);if(key==='site')prepare();else render();};
  query.addEventListener('compositionstart',()=>{composing=true;clearTimeout(timer);});query.addEventListener('compositionend',()=>{composing=false;clearTimeout(timer);timer=setTimeout(()=>render(),160);});query.oninput=()=>{if(composing)return;clearTimeout(timer);timer=setTimeout(()=>render(),160);};query.onkeydown=e=>{if(e.key==='Enter'&&!composing&&!e.isComposing){clearTimeout(timer);render();}};
@@ -56789,3 +56839,25 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
 })();
 
 </script>
+
+<style id="person-search-preview-1204">
+@media screen{
+ html body.ux383 .person-search-modal .person-search-result>.person-search-match{
+  display:flex!important;align-items:baseline!important;gap:8px!important;min-width:0!important;max-width:100%!important;
+  margin-top:8px!important;padding-top:7px!important;border-top:1px solid var(--line)!important;
+ }
+ html body.ux383 .person-search-modal .person-search-result .person-search-match-source{
+  flex:0 0 auto!important;white-space:nowrap!important;font-size:var(--ui-type-small,12px)!important;line-height:1.6!important;color:var(--text-dim)!important;
+ }
+ html body.ux383 .person-search-modal .person-search-result .person-search-match-copy{
+  flex:1 1 0!important;display:block!important;min-width:0!important;max-width:100%!important;white-space:nowrap!important;
+  overflow:hidden!important;text-overflow:ellipsis!important;margin:0!important;padding:0!important;
+  font-size:var(--ui-type-body,14px)!important;line-height:1.6!important;color:var(--text-main)!important;
+ }
+ html body.ux383 .person-search-modal .person-search-result .person-search-match-copy mark{
+  font:inherit!important;font-weight:700!important;line-height:inherit!important;color:inherit!important;
+  background:var(--accent-soft,var(--bg-side-2))!important;border-bottom:1px solid var(--accent)!important;border-radius:2px!important;padding:0 1px!important;
+ }
+}
+
+</style>
