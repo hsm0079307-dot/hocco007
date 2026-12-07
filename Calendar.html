@@ -1,16 +1,37 @@
 <script id="lounge-weekly-policy-1204">
 (()=>{
  'use strict';
- const groups=[
-  {id:'1단지',site:'목동1단지',days:{3:['10:30','15:00','19:00'],5:['10:30','15:00'],6:['10:30','15:00']},rule:'수 10:30 · 15:00 · 19:00 / 금·토 10:30 · 15:00'},
-  {id:'14단지',site:'목동14단지',days:{4:['10:30','15:00','19:00'],6:['10:30','15:00']},rule:'목 10:30 · 15:00 · 19:00 / 토 10:30 · 15:00'},
-  {id:'그외단지',site:'그외단지',days:{2:['15:00']},rule:'화 15:00'}
+ const KEY='calendar_site_availability_v1',SERVICE='lounge-hours';
+ const defaults=[
+  {id:'1단지',site:'목동1단지',days:{3:['10:30','15:00','19:00'],5:['10:30','15:00'],6:['10:30','15:00']}},
+  {id:'14단지',site:'목동14단지',days:{4:['10:30','15:00','19:00'],6:['10:30','15:00']}},
+  {id:'그외단지',site:'그외단지',days:{2:['15:00']}}
  ];
+ const dayNames=['일','월','화','수','목','금','토'];let cachedRaw=null,cached={};
  const normalize=v=>String(v||'').normalize('NFKC').replace(/[\s·ㆍ]/g,'').replace(/아파트$/,'');
  function groupForSite(site){const text=normalize(site);if(!text)return '';if(/^(?:목동(?:신시가지)?)?1단지$/.test(text))return '1단지';if(/^(?:목동(?:신시가지)?)?14단지$/.test(text))return '14단지';return '그외단지';}
- function group(site){return groups.find(g=>g.id===groupForSite(site));}
  function weekday(date){const m=String(date||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);if(!m)return -1;const d=new Date(+m[1],+m[2]-1,+m[3],12);return d.getFullYear()===+m[1]&&d.getMonth()===+m[2]-1&&d.getDate()===+m[3]?d.getDay():-1;}
- function times(date,site){return [...(group(site)?.days[weekday(date)]||[])];}
+ function validTime(value){return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(value));}
+ function normalizeTimes(values){return [...new Set((Array.isArray(values)?values:[]).map(String).filter(validTime))].sort();}
+ function read(){try{const raw=localStorage.getItem(KEY)||'{}';if(raw!==cachedRaw){const parsed=JSON.parse(raw);cached=parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{};cachedRaw=raw;}return cached;}catch{return {};}}
+ function keyFor(mode,site,target){const id=groupForSite(site);if(!id)return '';return mode==='date'?'lounge-hours:date:'+target+':'+id:'lounge-hours:weekly:'+id+':'+Number(target);}
+ function override(mode,site,target,data=read()){
+  const value=data[keyFor(mode,site,target)];
+  if(!value||value.kind!=='date-color'||value.service!==SERVICE||!Array.isArray(value.times)||!value.times.every(validTime))return null;
+  return normalizeTimes(value.times);
+ }
+ function defaultTimes(site,day){return [...(defaults.find(g=>g.id===groupForSite(site))?.days[day]||[])];}
+ function weeklyTimes(site,day,data=read()){return override('week',site,day,data)??defaultTimes(site,day);}
+ function times(date,site,data=read()){const day=weekday(date);if(day<0)return [];return override('date',site,date,data)??weeklyTimes(site,day,data);}
+ function configurationRecord(mode,site,target,values){
+  const id=groupForSite(site);return {kind:'date-color',service:SERVICE,version:1,loungeGroup:id,
+   ...(mode==='date'?{date:target}:{date:'',weekday:Number(target)}),times:normalizeTimes(values)};
+ }
+ const groups=defaults.map(base=>({id:base.id,site:base.site,
+  get days(){return Object.fromEntries(dayNames.map((_,day)=>[day,weeklyTimes(base.id,day)]).filter(([,hours])=>hours.length));},
+  get rule(){return dayNames.map((name,day)=>{const hours=weeklyTimes(base.id,day);return hours.length?name+' '+hours.join(' · '):'';}).filter(Boolean).join(' / ')||'기본 운영 없음';}
+ }));
+ function group(site){return groups.find(g=>g.id===groupForSite(site));}
  function operatingGroups(date){return groups.filter(g=>times(date,g.id).length).map(g=>g.id);}
  function recordGroup(record){return record.loungeGroup?groupForSite(record.loungeGroup):record.site?groupForSite(record.site):'';}
  function covers(record,start){return record.start==='all'||(record.end?start>=record.start&&start<record.end:record.start===start);}
@@ -21,8 +42,9 @@
   return chosen?{...chosen,start,status:chosen.status||'available',loungeGroup:id}:{start,status:'available',loungeGroup:id,site:''};
  }
  function isGroupSelection(site){return ['1단지','14단지','그외단지','그외','타현장','타사업지'].includes(normalize(site));}
- function message(date,site){const g=group(site),hours=times(date,site);return g?(g.id+' · '+(hours.length?hours.join(' / '):'운영 없음')+' ('+g.rule+')'):'라운지 단지를 선택해주세요.';}
- window.CalendarLoungePolicy=Object.freeze({version:'2026-12-04',groups,groupForSite,group,times,weekday,operatingGroups,recordGroup,state,isGroupSelection,message});
+ function message(date,site){const g=group(site),hours=times(date,site);return g?g.id+' · '+(hours.length?hours.join(' / '):'운영 없음')+(override('date',site,date)!==null?' · 날짜별 설정':''):'라운지 단지를 선택해주세요.';}
+ window.CalendarLoungePolicy=Object.freeze({version:'2026-12-07.custom-hours',groups,groupForSite,group,times,weekday,operatingGroups,recordGroup,state,isGroupSelection,message,
+  read,keyFor,override,weeklyTimes,defaultTimes,configurationRecord,normalizeTimes,validTime});
 })();
 
 </script>
@@ -8891,7 +8913,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
         <div class="fd-search-wrap"><div class="fd-search">${icons.search}<input id="fdSearch" type="search" autocomplete="off" placeholder="검색하세요."></div><div class="fd-search-results" id="fdSearchResults"></div></div>
         <button type="button" class="fd-top-action" id="fdTodayTop">오늘</button>
         <button type="button" id="fdFontQuickBtn" data-ui-font-open class="fd-top-action fd-font-quick" title="53개 글꼴 중 선택">글꼴 <span>53종</span></button><div class="fd-admin-wrap"><button type="button" class="fd-top-action" id="fdAdminBtn">${icons.tune}<span>관리</span></button><div class="fd-admin-menu" id="fdAdminMenu">
-          <button type="button" data-ui-font-open>전체 글꼴 변경</button><button data-admin="save">일정 저장</button><button data-admin="capacity">정원 설정</button><button data-admin="excel">엑셀 저장</button><button data-admin="print">인쇄</button><button data-admin="print-all">전체 인쇄</button><button data-admin="home-guide">홈화면 추가</button><button data-admin="backup">일정 백업</button><button data-admin="clear-all">일정 전체 삭제</button><button data-admin="restore">백업 불러오기</button><button data-admin="password">공유 비밀번호 설정</button>
+          <button type="button" data-ui-font-open>전체 글꼴 변경</button><button type="button" data-lounge-hours-open>라운지 운영 시간</button><button data-admin="save">일정 저장</button><button data-admin="capacity">정원 설정</button><button data-admin="excel">엑셀 저장</button><button data-admin="print">인쇄</button><button data-admin="print-all">전체 인쇄</button><button data-admin="home-guide">홈화면 추가</button><button data-admin="backup">일정 백업</button><button data-admin="clear-all">일정 전체 삭제</button><button data-admin="restore">백업 불러오기</button><button data-admin="password">공유 비밀번호 설정</button>
         </div></div>
       </header>
       <main class="fd-content">
@@ -9397,9 +9419,9 @@ function monthAgendaMarkup(rows,y,m,showHead=false){
     openForm('관리',[],()=>{});
     document.getElementById('formOverlay').classList.add('gallery-admin-open');
     const fields=document.getElementById('formFields');fields.classList.add('gallery-admin-actions');
-    const actions=[['현장별 가능 날짜·시간',()=>window.CalendarAvailability.open()],['갤러리·투어 휴관 / 불가',()=>window.CalendarAvailability.open('closed')],['일정 저장',()=>saveCalendarData()],['정원 설정',()=>openCapacitySettings()],['엑셀 저장',()=>exportExcel()],['인쇄',()=>window.print()],['일정 백업',()=>backupScheduleData()],['백업 불러오기',()=>restoreScheduleDataPrompt()],[matchMedia('(min-width:761px)').matches?'공유 비밀번호 설정':'공유 비밀번호 설정',()=>changePassword()],['전체 글꼴 변경',()=>window.DashboardTypography?.open()]];
+    const actions=[['라운지 운영 시간',()=>window.CalendarLoungeHours.open()],['현장별 가능 날짜·시간',()=>window.CalendarAvailability.open()],['갤러리·투어 휴관 / 불가',()=>window.CalendarAvailability.open('closed')],['일정 저장',()=>saveCalendarData()],['정원 설정',()=>openCapacitySettings()],['엑셀 저장',()=>exportExcel()],['인쇄',()=>window.print()],['일정 백업',()=>backupScheduleData()],['백업 불러오기',()=>restoreScheduleDataPrompt()],[matchMedia('(min-width:761px)').matches?'공유 비밀번호 설정':'공유 비밀번호 설정',()=>changePassword()],['전체 글꼴 변경',()=>window.DashboardTypography?.open()]];
     const paths=['<path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12l4 4v12a2 2 0 0 1-2 2zM7 3v6h10V3M7 21v-8h10v8"/>','<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M17 4a4 4 0 0 1 0 8m5 9v-2a4 4 0 0 0-3-3.9"/>','<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13l4 5m0-5-4 5"/>','<path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v8H6zM18 12h.01"/>','<path d="M12 3v12m-4-4 4 4 4-4M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>','<path d="M12 16V4m-4 4 4-4 4 4M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/>','<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 15v2"/>'];
-    paths.push('<path d="M4 5h16M12 5v15M8 20h8"/>');
+    paths.push('<path d="M4 5h16M12 5v15M8 20h8"/>');paths.unshift('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>');
     if(matchMedia('(min-width:761px)').matches){
       actions.push(['일정 전체 삭제',()=>window.clearAllCalendarSchedules()]);
       paths.push('<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>');
@@ -9734,7 +9756,7 @@ const read=()=>{try{return JSON.parse(localStorage.getItem(KEY)||'{}');}catch{re
 const dateISO=key=>F.year+'-'+String(key||'1-1').split('-').map(x=>x.padStart(2,'0')).join('-');
 const dateKey=date=>date.slice(5).split('-').map(Number).join('-');
 const status=v=>v.status||'available';
-function time(value){const m=String(value||'').replace(/\s/g,'').match(/^(\d{1,2})(?::|시)(\d{1,2})?/);if(!m)return '';let h=+m[1];if(h<8)h+=12;return String(h).padStart(2,'0')+':'+String(m[2]||'00').padStart(2,'0');}
+function time(value){const raw=String(value||'').replace(/\s/g,'');if(/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw))return raw;const m=raw.match(/^(\d{1,2})(?::|시)(\d{1,2})?/);if(!m)return '';let h=+m[1];if(h<8)h+=12;return String(h).padStart(2,'0')+':'+String(m[2]||'00').padStart(2,'0');}
 function blockFor(date,slot,kind='gallery',selectedSite=''){
  if(kind==='lounge')return loungeBlock(date,slot,selectedSite);
  const key=/^\d{4}-/.test(date)?dateKey(date):date,full=kind==='gallery'&&GALLERY_CLOSED[key];if(full)return {status:'closed',note:full};
@@ -9816,7 +9838,7 @@ function configure(){
 
 function create(){
  if(dialog)return;dialog=document.createElement('dialog');dialog.id='calendarAvailabilityEditor';
- dialog.innerHTML='<form><header><h2></h2><button type="button" data-dismiss aria-label="닫기">×</button></header><div class="availability-fields"><label>날짜<input type="date" name="date" required></label><label>설정<select name="use"><option value="closed">휴관 / 이용불가</option><option value="other">타현장 사용</option></select></label><label><span data-site-caption>현장명</span><input name="site" list="availabilitySites" required autocomplete="off"><datalist id="availabilitySites"></datalist></label><label>구분<select name="kind"><option value="gallery">갤러리</option><option value="tour">투어</option><option value="lounge">라운지</option></select></label><label hidden>라운지 구분<select name="loungeGroup"><option>1단지</option><option>14단지</option><option>그외단지</option></select></label><label>갤러리 타임<select name="slot"><option value="10:30">10:30</option><option value="13:30">13:30</option><option value="15:00">15:00</option><option value="all">종일 (3타임 전체)</option></select></label><label class="availability-all-day"><span>시간 범위</span><span><input type="checkbox" name="allDay"> 종일</span></label><label>시작 시간<input type="time" name="start" required></label><label>종료 시간<input type="time" name="end" required></label><label class="availability-wide">내용<input name="note" maxlength="160" placeholder="예: 시설 점검 / 현장명 추가 안내"></label></div><p class="availability-error" role="alert"></p><p class="availability-help"></p><section class="availability-list"></section><footer><button type="button" data-release hidden>휴관 해제</button><button type="button" data-dismiss>취소</button><button type="submit">저장</button></footer></form>';
+ dialog.innerHTML='<form><header><h2></h2><button type="button" data-dismiss aria-label="닫기">×</button></header><div class="availability-fields"><label>날짜<input type="date" name="date" required></label><label>설정<select name="use"><option value="closed">휴관 / 이용불가</option><option value="other">타현장 사용</option></select></label><label><span data-site-caption>현장명</span><input name="site" list="availabilitySites" required autocomplete="off"><datalist id="availabilitySites"></datalist></label><label>구분<select name="kind"><option value="gallery">갤러리</option><option value="tour">투어</option><option value="lounge">라운지</option></select></label><label hidden>라운지 구분<select name="loungeGroup"><option>1단지</option><option>14단지</option><option>그외단지</option></select></label><label>갤러리 타임<select name="slot"><option value="10:30">10:30</option><option value="13:30">13:30</option><option value="15:00">15:00</option><option value="all">종일 (3타임 전체)</option></select></label><label class="availability-all-day"><span>시간 범위</span><span><input type="checkbox" name="allDay"> 종일</span></label><label>시작 시간<input type="time" name="start" required></label><label>종료 시간<input type="time" name="end" required></label><label class="availability-wide">내용<input name="note" maxlength="160" placeholder="예: 시설 점검 / 현장명 추가 안내"></label></div><p class="availability-error" role="alert"></p><p class="availability-help"></p><section class="availability-list"></section><footer><button type="button" data-lounge-hours-open>라운지 운영 시간</button><button type="button" data-release hidden>휴관 해제</button><button type="button" data-dismiss>취소</button><button type="submit">저장</button></footer></form>';
  document.body.append(dialog);dialog.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>dialog.close());
  dialog.querySelector('[data-release]').onclick=()=>{if(!owner())return;const date=dialog.querySelector('[name=date]').value,start=target?read()[target]?.start:'all';if(!start)return;if(f.elements.kind.value==='lounge'&&target){const data=read();if(JSON.stringify(data[target])!==dialog.dataset.original){dialog.querySelector('.availability-error').textContent='수정된 내용입니다. 다시 확인해주세요.';return;}delete data[target];localStorage.setItem(KEY,JSON.stringify(data));refresh();}else release(date,start,f.elements.kind.value,f.elements.kind.value==='lounge'?f.elements.loungeGroup.value:'');dialog.close();};
  const f=dialog.querySelector('form');f.elements.use.onchange=configure;f.elements.kind.onchange=()=>{if(f.elements.kind.value==='lounge')f.elements.loungeGroup.value=CalendarLoungePolicy.groupForSite(f.elements.site.value)||CalendarLoungePolicy.operatingGroups(f.elements.date.value)[0]||'1단지';configure();};f.elements.loungeGroup.onchange=configure;f.elements.allDay.onchange=configure;f.elements.date.onchange=()=>{configure();list();};
@@ -9862,7 +9884,7 @@ function open(type='available',date,id=''){
  const day=date&&/^\d{4}-/.test(date)?date:dateISO(date||selected());
  const f=dialog.querySelector('form');f.reset();dialog.querySelector('.availability-error').textContent='';let entry=id?read()[id]:null;dialog.dataset.original=JSON.stringify(entry);dialog.querySelector('[data-release]').hidden=!(type==='closed'&&(entry||GALLERY_CLOSED[dateKey(day)]));
  f.elements.date.value=entry?.date||day;f.elements.use.value=entry?.status==='other'?'other':'closed';f.elements.site.value=entry?.site||document.getElementById('proSiteSelect')?.value||'';f.elements.kind.value=entry?.kind||'gallery';f.elements.loungeGroup.value=entry?.loungeGroup||CalendarLoungePolicy.groupForSite(entry?.site||calendarSelectedSite())||CalendarLoungePolicy.operatingGroups(day)[0]||'1단지';f.elements.slot.value=(entry?.kind==='lounge'?LOUNGE_TIMES:TIMES).includes(entry?.start)?entry.start:'10:30';f.elements.allDay.checked=entry?.kind!=='gallery'&&entry?.start==='all';f.elements.start.value=entry?.start==='all'?'09:00':entry?.start||'09:00';f.elements.end.value=entry?.end||'17:00';f.elements.note.value=entry?.note||'';
- dialog.querySelector('h2').textContent=type==='closed'?'갤러리 휴관 / 타현장 사용':'현장별 가능 날짜·시간';configure();if(entry&&(entry.start==='all'||(entry.kind==='lounge'?LOUNGE_TIMES:TIMES).includes(entry.start)))f.elements.slot.value=entry.start;const options=typeof gallerySiteSuggestions==='function'?gallerySiteSuggestions():[];dialog.querySelector('datalist').innerHTML=[...new Set([...options,...Object.values(read()).map(v=>v.site)].filter(Boolean))].map(s=>'<option value="'+esc(s)+'"></option>').join('');list();if(!dialog.open)dialog.showModal();dialog.querySelector('[data-dismiss]').focus({preventScroll:true});
+ dialog.querySelector('h2').textContent=type==='closed'?'갤러리 휴관 / 타현장 사용':'현장별 가능 날짜·시간';configure();if(entry&&(entry.start==='all'||(entry.kind==='lounge'?CalendarLoungePolicy.times(f.elements.date.value,f.elements.loungeGroup.value):TIMES).includes(entry.start)))f.elements.slot.value=entry.start;const options=typeof gallerySiteSuggestions==='function'?gallerySiteSuggestions():[];dialog.querySelector('datalist').innerHTML=[...new Set([...options,...Object.values(read()).map(v=>v.site)].filter(Boolean))].map(s=>'<option value="'+esc(s)+'"></option>').join('');list();if(!dialog.open)dialog.showModal();dialog.querySelector('[data-dismiss]').focus({preventScroll:true});
 }
 function paint(){
  const data=Object.values(read()).filter(v=>v.kind!=='date-color'&&calendarServiceVisible(v.kind)&&!CalendarLoungeDisplay.hidden(v.date,v.kind)),site=(matchMedia('(max-width:760px)').matches?document.getElementById('proSiteSelect')?.value:document.querySelector('#fdFilters [data-site].on')?.dataset.site)||'';
@@ -10324,7 +10346,7 @@ html body #freshDesktopApp #fdWeekPanel .is-empty .chart-bar-wrap{visibility:hid
  refresh(){window.dispatchEvent(new Event('calendar-data-applied'));window.dispatchEvent(new Event('resize'));},
  editing(){
   const visible=element=>!!element&&element.getClientRects().length>0&&getComputedStyle(element).visibility!=='hidden'&&!element.closest('[hidden],[inert]');
-  const panel=[...document.querySelectorAll('#formOverlay.on,#memoOverlay.on,#lockScreen[open]:not([hidden])')].some(visible);
+  const panel=[...document.querySelectorAll('#formOverlay.on,#memoOverlay.on,#lockScreen[open]:not([hidden]),#loungeOperatingHoursDialog[open]')].some(visible);
   const active=document.activeElement;
   return panel||!!(visible(active)&&active.matches('input:not([type=checkbox]):not([type=radio]),textarea,[contenteditable=true]'));
  }
@@ -10725,15 +10747,15 @@ html.calendar-unlocked #lockScreen{display:none!important;}
     };
     for(const id of ['fdScheduleDetails','fdDaySchedulePopup','fdMonthDetailsDialog']){const dialog=document.getElementById(id);if(dialog?.open)dialog.close();}
     previewKey=key;
-    openForm((calendarServiceLabel(kind))+' 일정 '+(editing?'수정':'추가'),fields(current).map(field=>['gallery','lounge'].includes(kind)&&field.id==='time'?{...field,options:kind==='lounge'?['10:30','15:00','19:00']:['10:30','13:30','15:00'],placeholder:kind==='lounge'?'10:30 / 15:00 / 19:00':field.placeholder}:field),v=>{
+    openForm((calendarServiceLabel(kind))+' 일정 '+(editing?'수정':'추가'),fields(current).map(field=>['gallery','lounge'].includes(kind)&&field.id==='time'?{...field,options:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지'):['10:30','13:30','15:00'],placeholder:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지').join(' / '):field.placeholder}:field),v=>{
       const targetStore=calendarServiceStore(kind);
       const targetKey=dateKey(v.date);if(!targetKey){alert('현재 달력 연도 안에서 날짜를 선택해 주세요.');return;}
       if(kind==='gallery'&&(!editing||v.time!==current.time)&&!['10:30','13:30','15:00'].includes(window.CalendarAvailability?.normalizeTime(v.time))){alert('갤러리는 10:30, 13:30, 15:00 중에서 선택해주세요.');return;}
-      if(kind==='lounge'&&(!editing||v.time!==current.time)&&!['10:30','15:00','19:00'].includes(window.CalendarAvailability?.normalizeTime(v.time))){alert('라운지는 10:30, 15:00, 19:00 중에서 선택해주세요.');return;}
+      if(kind==='lounge'&&(!editing||v.time!==current.time||targetKey!==key||v.danji!==current.danji)&&!CalendarLoungePolicy.times(v.date,v.danji).includes(window.CalendarAvailability?.normalizeTime(v.time))){alert(CalendarLoungePolicy.message(v.date,v.danji)+' · 운영 시간 중에서 선택해주세요.');return;}
       const galleryBlock=window.CalendarAvailability?.blockFor(v.date,v.time,kind,v.danji);
       if(galleryBlock&&(!editing||targetKey!==key||v.time!==current.time||(kind==='lounge'&&v.danji!==current.danji))){alert('선택한 '+(calendarServiceLabel(kind))+' 타임은 '+(galleryBlock.status==='other'?'타현장 사용 ('+galleryBlock.site+')':'휴관 / 이용불가')+'으로 지정됐습니다. 다른 타임을 선택해주세요.');return;}
       if(editing&&JSON.stringify(targetStore[key]?.[index])!==original){alert('편집 중 이 일정이 변경되었습니다. 최신 일정을 다시 열어 수정해 주세요.');return;}
-      if(kind==='lounge'&&['10:30','15:00','19:00'].includes(CalendarAvailability.normalizeTime(v.time)))v.time=CalendarAvailability.normalizeTime(v.time);
+      if(kind==='lounge'&&CalendarLoungePolicy.times(v.date,v.danji).includes(CalendarAvailability.normalizeTime(v.time)))v.time=CalendarAvailability.normalizeTime(v.time);
       const row=kind==='gallery'?[v.time||'-',v.spot||'-',v.name||'-',v.plus||'-',v.manager||'-',v.danji||'',v.ho||'']:[v.time||'-',v.danji||'-',v.ho||'-',v.name||'-',v.plus||'-',v.manager||'-',v.spot||'-'];
       let target=index,checked;
       if(editing&&targetKey!==key){
@@ -15261,7 +15283,7 @@ html body #proCalendarApp .pro-day .pro-v27-badge.closed{display:none!important;
   }
   select.onchange=()=>{const g=P.group(select.value);if(g.id!=='그외단지')site.value=g.site;else if(P.groupForSite(site.value)!=='그외단지')site.value='';update();};
   site.addEventListener('input',update);site.addEventListener('change',update);date.addEventListener('input',update);date.addEventListener('change',update);new MutationObserver(update).observe(site,{attributes:true,attributeFilter:['readonly']});
-  active={site,date,time,original,error,select};update();
+  active={site,date,time,original,error,select,update};update();
  }
  window.submitForm=function(){
   const c=active;if(c&&document.getElementById('ff-danji')===c.site&&document.getElementById('formOverlay')?.classList.contains('on')){
@@ -15271,7 +15293,8 @@ html body #proCalendarApp .pro-day .pro-v27-badge.closed{display:none!important;
   }
   return nativeSubmit.apply(this,arguments);
  };
- window.CalendarLoungeBookingUI={attach};
+ window.addEventListener('calendar-lounge-hours-changed',()=>{if(active&&document.getElementById('ff-time')===active.time)active.update();});
+  window.CalendarLoungeBookingUI={attach};
 })();
 
 </script>
@@ -15753,4 +15776,176 @@ html body #fdSummaryModal .agenda-person-count small{font-size:10px;font-weight:
  desktop.addEventListener('change',schedule);window.addEventListener('resize',schedule);
  document.fonts?.ready.then(schedule);document.fonts?.addEventListener('loadingdone',schedule);
 })();
+</script>
+
+<style id="lounge-operating-hours-style-1207">
+#loungeOperatingHoursDialog{box-sizing:border-box;width:min(540px,calc(100vw - 28px));max-width:540px;max-height:calc(100dvh - 28px);padding:0;border:1px solid var(--line,#d5e2e6);border-radius:15px;background:var(--card,#fff);color:var(--text-main,#294b5c);font-family:var(--ui-font,system-ui);box-shadow:0 18px 65px #183b4b30;overflow:hidden;}
+#loungeOperatingHoursDialog[open]{display:flex;flex-direction:column;}
+#loungeOperatingHoursDialog::backdrop{background:#19343d66;}
+#loungeOperatingHoursDialog *{box-sizing:border-box;}
+#loungeOperatingHoursDialog [hidden]{display:none!important;}
+#loungeOperatingHoursDialog .lh-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--line,#dce6e9);flex:none;}
+#loungeOperatingHoursDialog h2{margin:0;font-size:18px;line-height:1.5;font-weight:700;}
+#loungeOperatingHoursDialog button,#loungeOperatingHoursDialog select,#loungeOperatingHoursDialog input{font-family:var(--ui-font,system-ui);color:inherit;font-size:14px;}
+#loungeOperatingHoursDialog button{cursor:pointer;border:1px solid var(--line,#d6e1e5);border-radius:8px;background:var(--card,#fff);padding:7px 12px;min-height:36px;line-height:1.4;}
+#loungeOperatingHoursDialog button:focus-visible,#loungeOperatingHoursDialog input:focus-visible,#loungeOperatingHoursDialog select:focus-visible{outline:2px solid #4a93a2;outline-offset:2px;}
+#loungeOperatingHoursDialog button:disabled{cursor:default;opacity:.55;}
+#loungeOperatingHoursDialog .lh-close{padding:4px 9px;min-height:30px;}
+#loungeOperatingHoursDialog .lh-body{padding:18px 20px 16px;overflow:auto;min-height:0;overscroll-behavior:contain;}
+#loungeOperatingHoursDialog .lh-modes{display:flex;gap:4px;padding:4px;margin:0 0 18px;border-radius:10px;background:color-mix(in srgb,var(--line,#d5e2e6) 28%,var(--card,#fff));}
+#loungeOperatingHoursDialog .lh-modes button{flex:1;border:0;background:transparent;}
+#loungeOperatingHoursDialog .lh-modes button[aria-selected=true]{background:var(--card,#fff);font-weight:700;box-shadow:0 1px 4px #19343d16;}
+#loungeOperatingHoursDialog .lh-scope{display:grid;grid-template-columns:1fr 1fr;gap:12px;}
+#loungeOperatingHoursDialog label{display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:600;}
+#loungeOperatingHoursDialog select,#loungeOperatingHoursDialog input{width:100%;min-width:0;height:39px;min-height:39px;padding:7px 9px;border:1px solid var(--line,#cfdde2);border-radius:8px;background:var(--card,#fff);}
+#loungeOperatingHoursDialog .lh-context{margin:10px 0 18px;min-height:18px;line-height:1.5;font-size:12px;color:var(--text-dim,#73868e);}
+#loungeOperatingHoursDialog .lh-list-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 10px;}
+#loungeOperatingHoursDialog .lh-list-head strong{font-size:14px;}
+#loungeOperatingHoursDialog [data-lh-count]{font-size:12px;color:var(--text-dim,#71858c);}
+#loungeOperatingHoursDialog .lh-clock-list{display:flex;flex-direction:column;gap:8px;}
+#loungeOperatingHoursDialog .lh-clock-row{display:grid;grid-template-columns:18px minmax(0,1fr) 56px;align-items:center;gap:9px;}
+#loungeOperatingHoursDialog .lh-clock-index{text-align:center;font-size:12px;color:var(--text-dim,#7a8c92);}
+#loungeOperatingHoursDialog .lh-clock-row input{font-size:16px;text-align:center;font-variant-numeric:tabular-nums;}
+#loungeOperatingHoursDialog .lh-clock-row button{padding:5px 8px;min-height:39px;color:var(--text-dim,#6f838b);}
+#loungeOperatingHoursDialog .lh-empty{margin:0;padding:18px 10px;text-align:center;font-size:13px;color:var(--text-dim,#7b8b92);border:1px dashed var(--line,#dae5e9);border-radius:8px;}
+#loungeOperatingHoursDialog .lh-add{margin-top:10px;width:100%;border-style:dashed;color:var(--accent,#277685);}
+#loungeOperatingHoursDialog .lh-reset{margin-top:12px;padding-left:0;border:0;color:var(--text-dim,#6c7e86);background:transparent;}
+#loungeOperatingHoursDialog .lh-reservations{margin:14px 0 0;padding:11px 12px;border-radius:9px;border:1px solid #eadab5;background:#fcf8ec;color:#79613d;font-size:12px;line-height:1.6;}
+#loungeOperatingHoursDialog .lh-reservations summary{cursor:pointer;font-weight:600;}
+#loungeOperatingHoursDialog .lh-reservations ul{padding-left:18px;margin:8px 0 0;}
+#loungeOperatingHoursDialog .lh-message{margin:10px 0 0;min-height:18px;font-size:12px;line-height:1.5;color:#b34e49;}
+#loungeOperatingHoursDialog .lh-foot{display:flex;align-items:center;gap:8px;padding:13px 20px;border-top:1px solid var(--line,#dce6e9);flex:none;}
+#loungeOperatingHoursDialog .lh-foot small{margin-right:auto;color:var(--text-dim,#75868f);font-size:12px;}
+#loungeOperatingHoursDialog .lh-save{background:#24727b;border-color:#24727b;color:#fff;font-weight:650;min-width:82px;}
+/* Keep the settings header separate from the page's legacy hero header rules. */
+html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog>.lh-head{position:relative!important;display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:space-between!important;gap:12px!important;min-height:0!important;height:auto!important;margin:0!important;padding:15px 18px!important;border:0!important;border-bottom:1px solid var(--line,#dce6e9)!important;border-radius:0!important;background:var(--card,#fff)!important;box-shadow:none!important;overflow:visible!important;transform:none!important;}
+html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog>.lh-head::before,html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog>.lh-head::after{content:none!important;display:none!important;}
+html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog>.lh-head>h2{flex:1!important;min-width:0!important;margin:0!important;padding:0!important;font-size:18px!important;font-weight:700!important;line-height:1.5!important;text-align:left!important;color:inherit!important;}
+html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog>.lh-head>.lh-close{position:static!important;flex:0 0 auto!important;width:auto!important;max-width:none!important;min-width:0!important;min-height:30px!important;align-self:center!important;margin:0!important;padding:4px 9px!important;transform:none!important;}
+html body #loungeOperatingHoursDialog#loungeOperatingHoursDialog .lh-add{color:#26717d!important;}
+.lounge-hours-toast{position:fixed;z-index:2147483000;left:50%;bottom:26px;transform:translateX(-50%);max-width:calc(100vw - 24px);padding:11px 18px;border-radius:9px;background:#214f58;color:#fff;font:13px/1.5 var(--ui-font,system-ui);box-shadow:0 4px 18px #15394226;}
+html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!important;}
+@media screen and (min-width:761px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays.lounge-more-times{
+  grid-template-rows:repeat(var(--fd-calendar-weeks,6),minmax(var(--lounge-min-day-height,176px),1fr))!important;
+  grid-auto-rows:minmax(var(--lounge-min-day-height,176px),1fr)!important;overflow-y:auto!important;overflow-x:hidden!important;
+ }
+}
+@media(max-width:520px){#loungeOperatingHoursDialog{width:calc(100vw - 20px);max-height:calc(100dvh - 20px);border-radius:13px;}#loungeOperatingHoursDialog .lh-head{padding:14px 16px;}#loungeOperatingHoursDialog .lh-body{padding:16px;}#loungeOperatingHoursDialog .lh-foot{padding:12px 16px;}#loungeOperatingHoursDialog .lh-scope{gap:10px;}#loungeOperatingHoursDialog select,#loungeOperatingHoursDialog .lh-scope input{font-size:16px;}}
+@media print{#loungeOperatingHoursDialog,.lounge-hours-toast{display:none!important;}}
+
+</style>
+<script id="lounge-operating-hours-ui-1207">
+(()=>{
+ 'use strict';
+ const P=window.CalendarLoungePolicy,KEY='calendar_site_availability_v1',names=['일','월','화','수','목','금','토'];
+ const owner=()=>window.CalendarAuthentication?.current()?.role==='admin';
+ const copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
+ const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
+ let dialog=null,state=null,toast=null,fitPending=false,observedRoot=null;const fitObserver=new MutationObserver(scheduleFit);
+ function dateISO(value){if(/^\d{4}-\d{2}-\d{2}$/.test(value||''))return value;const m=String(value||'').match(/^(\d{1,2})-(\d{1,2})$/);return m?CalendarFoundation.year+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0'):'';}
+ function selectedDate(){return dateISO(document.querySelector('#fdDays .fd-day.selected')?.dataset.availabilityKey||document.querySelector('.pro-day.selected')?.dataset.key)||CalendarFoundation.year+'-01-01';}
+ function target(){return {mode:state.mode,group:dialog.querySelector('[data-lh-group]').value,target:state.mode==='date'?dialog.querySelector('[data-lh-date]').value:Number(dialog.querySelector('[data-lh-weekday]').value)};}
+ function targetValid(t){return P.groups.some(g=>g.id===t.group)&&(t.mode==='date'?P.weekday(t.target)>=0&&t.target.startsWith(CalendarFoundation.year+'-'):Number.isInteger(t.target)&&t.target>=0&&t.target<=6);}
+ function key(t){return P.keyFor(t.mode,t.group,t.target);}
+ function description(t){return t.group+' · '+(t.mode==='date'?t.target:names[t.target]+'요일');}
+ function baseValues(t){return t.mode==='date'?P.weeklyTimes(t.group,P.weekday(t.target),preview()):P.defaultTimes(t.group,t.target);}
+ function values(t){const pending=state.pending.get(key(t));return pending?pending.reset?baseValues(t):[...pending.values]:t.mode==='date'?P.times(t.target,t.group,preview()):P.weeklyTimes(t.group,t.target,preview());}
+ function inputValues(){return [...dialog.querySelectorAll('[data-lh-time]')].map(n=>n.value);}
+ function remember(v=inputValues(),reset=false){const t=target();if(!targetValid(t))return;state.pending.set(key(t),{...t,values:[...v],reset});dialog.querySelector('[data-lh-message]').textContent='';status();}
+ function preview(){const data=copy(P.read());for(const [id,t]of state.pending){if(t.reset)delete data[id];else if(t.values.every(P.validTime)&&new Set(t.values).size===t.values.length)data[id]=P.configurationRecord(t.mode,t.group,t.target,t.values);}return data;}
+ function displaced(){
+  if(!state.pending.size)return [];const data=preview(),rows=typeof calendarServiceStore==='function'?calendarServiceStore('lounge'):{},found=[];
+  for(const [dateKey,list]of Object.entries(rows||{})){const date=dateISO(dateKey),day=P.weekday(date);if(day<0)continue;
+   for(const row of list){const group=P.groupForSite(row[1]),at=CalendarAvailability.normalizeTime(row[0]);
+    if(![...state.pending.values()].some(t=>t.group===group&&(t.mode==='date'?t.target===date:t.target===day)))continue;
+    if(!P.times(date,group,data).includes(at))found.push({date,group,time:at||String(row[0]||'시간 미정'),name:String(row[3]||'이름 미입력')});
+   }
+  }return found;
+ }
+ function status(){
+  if(!state)return;const t=target(),v=inputValues(),count=v.filter(Boolean).length;
+  dialog.querySelector('[data-lh-count]').textContent=count?count+'타임':'운영 없음';
+  dialog.querySelector('[data-lh-pending]').textContent=state.pending.size?state.pending.size+'개 설정 변경':'시간을 선택해 주세요';
+  const details=dialog.querySelector('[data-lh-reservations]'),warnings=displaced();details.hidden=!warnings.length;
+  if(warnings.length){details.querySelector('summary').textContent='기존 예약 '+warnings.length+'건은 원래 시간으로 유지됩니다';const ul=details.querySelector('ul');ul.replaceChildren(...warnings.slice(0,15).map(x=>el('li','',x.date.slice(5).replace('-','/')+' · '+x.group+' '+x.time+' · '+x.name)));if(warnings.length>15)ul.append(el('li','','외 '+(warnings.length-15)+'건'));}
+  const pending=state.pending.get(key(t));dialog.querySelector('[data-lh-context]').textContent=!targetValid(t)?'날짜를 선택해 주세요.':t.mode==='week'?CalendarFoundation.year+'년 · 매주 '+names[t.target]+'요일에 적용됩니다.':pending?.reset?'저장하면 이 날짜도 기본 운영 시간을 사용합니다.':pending||P.override('date',t.group,t.target)!==null?'이 날짜만 별도로 적용됩니다.':'기본 운영 시간을 사용 중입니다.';
+ }
+ function renderClocks(){
+  const t=target(),list=dialog.querySelector('[data-lh-times]'),v=targetValid(t)?values(t):[];
+  list.replaceChildren();if(!v.length)list.append(el('p','lh-empty','운영 시간이 없습니다. 시간을 추가하거나 운영 없음으로 저장할 수 있습니다.'));
+  v.forEach((at,index)=>{const row=el('div','lh-clock-row'),number=el('span','lh-clock-index',index+1),input=document.createElement('input'),remove=el('button','','삭제');
+   input.type='time';input.step='60';input.value=at;input.dataset.lhTime='';input.setAttribute('aria-label',description(t)+' '+(index+1)+'번째 시간');input.addEventListener('input',()=>remember());input.addEventListener('change',()=>remember());
+   remove.type='button';remove.setAttribute('aria-label',(at||index+1+'번째')+' 시간 삭제');remove.onclick=()=>{const next=inputValues();next.splice(index,1);remember(next);renderClocks();};row.append(number,input,remove);list.append(row);
+  });dialog.querySelector('[data-lh-add]').disabled=!targetValid(t);dialog.querySelector('[data-lh-reset]').textContent=state.mode==='date'?'이 날짜도 기본 시간 사용':'이 요일의 초기 시간으로';status();
+ }
+ function render(){
+  if(!state)return;
+  const isDate=state.mode==='date';for(const button of dialog.querySelectorAll('[data-lh-mode]'))button.setAttribute('aria-selected',String(button.dataset.lhMode===state.mode));
+  dialog.querySelector('[data-lh-weekday-label]').hidden=isDate;dialog.querySelector('[data-lh-date-label]').hidden=!isDate;
+  dialog.querySelector('[data-lh-message]').textContent='';renderClocks();
+ }
+ function notice(){toast?.remove();toast=el('div','lounge-hours-toast','라운지 운영 시간을 적용했습니다.');toast.setAttribute('role','status');document.body.append(toast);setTimeout(()=>{toast?.remove();toast=null;},3500);}
+ async function save(){
+  if(!owner()||!state||state.saving)return;const current=state,message=dialog.querySelector('[data-lh-message]');message.textContent='';
+  if(!current.pending.size){message.textContent='변경한 시간이 없습니다.';return;}
+  for(const t of current.pending.values()){
+   if(!targetValid(t)){message.textContent=description(t)+' · 날짜를 확인해 주세요.';return;}
+   if(!t.reset&&t.values.some(v=>!P.validTime(v))){message.textContent=description(t)+' · 비어 있는 시간을 선택해 주세요.';return;}
+   if(!t.reset&&new Set(t.values).size!==t.values.length){message.textContent=description(t)+' · 같은 시간이 중복되어 있습니다.';return;}
+  }
+  const latest=copy(P.read());for(const id of current.pending.keys())if(!same(latest[id],current.initial[id])){message.textContent='다른 창이나 기기에서 이 운영 시간이 변경됐습니다. 닫고 다시 열어 확인해 주세요.';return;}
+  current.saving=true;const button=dialog.querySelector('[data-lh-save]');button.disabled=true;button.textContent='저장 중…';
+  try{
+   for(const [id,t]of current.pending){if(t.reset)delete latest[id];else latest[id]=P.configurationRecord(t.mode,t.group,t.target,t.values);}
+   localStorage.setItem(KEY,JSON.stringify(latest));await window.CalendarOverflowStorage?.flush?.();
+   window.CalendarAdapter?.refresh();window.CalendarAvailability?.paint();window.dispatchEvent(new Event('calendar-lounge-hours-changed'));
+   const availability=document.querySelector('#calendarAvailabilityEditor[open] [name="kind"]');availability?.dispatchEvent(new Event('change',{bubbles:true}));
+   if(state===current&&dialog.open)dialog.close();notice();
+  }catch(error){if(state===current)message.textContent='저장 상태를 확인하지 못했습니다. '+String(error.message||error);}
+  finally{current.saving=false;button.disabled=false;button.textContent='저장';}
+ }
+ function create(){
+  if(dialog)return;dialog=el('dialog');dialog.id='loungeOperatingHoursDialog';dialog.setAttribute('aria-labelledby','loungeOperatingHoursTitle');
+  dialog.innerHTML='<header class="lh-head"><h2 id="loungeOperatingHoursTitle">라운지 운영 시간</h2><button type="button" class="lh-close" data-lh-close aria-label="라운지 운영 시간 닫기">닫기</button></header><div class="lh-body"><nav class="lh-modes" role="tablist" aria-label="운영 시간 적용 범위"><button type="button" role="tab" data-lh-mode="week">기본 운영 시간</button><button type="button" role="tab" data-lh-mode="date">특정 날짜</button></nav><div class="lh-scope"><label>라운지 구분<select data-lh-group aria-label="라운지 구분"></select></label><label data-lh-weekday-label>요일<select data-lh-weekday aria-label="적용 요일"></select></label><label data-lh-date-label hidden>날짜<input type="date" data-lh-date aria-label="적용 날짜"></label></div><p class="lh-context" data-lh-context></p><div class="lh-list-head"><strong>운영 시간</strong><span data-lh-count></span></div><div class="lh-clock-list" data-lh-times></div><button type="button" class="lh-add" data-lh-add>+ 시간 추가</button><button type="button" class="lh-reset" data-lh-reset></button><details class="lh-reservations" data-lh-reservations hidden><summary></summary><ul></ul></details><p class="lh-message" data-lh-message role="alert"></p></div><footer class="lh-foot"><small data-lh-pending></small><button type="button" data-lh-close>취소</button><button type="button" class="lh-save" data-lh-save>저장</button></footer>';
+  const groups=dialog.querySelector('[data-lh-group]');for(const g of P.groups){const option=el('option','',g.id);option.value=g.id;groups.append(option);}
+  const days=dialog.querySelector('[data-lh-weekday]');for(const day of[1,2,3,4,5,6,0]){const option=el('option','',names[day]+'요일');option.value=day;days.append(option);}
+  const date=dialog.querySelector('[data-lh-date]');date.min=CalendarFoundation.year+'-01-01';date.max=CalendarFoundation.year+'-12-31';
+  for(const n of[groups,days,date])n.addEventListener('change',render);
+  dialog.querySelectorAll('[data-lh-mode]').forEach(n=>n.onclick=()=>{state.mode=n.dataset.lhMode;render();});
+  dialog.querySelectorAll('[data-lh-close]').forEach(n=>n.onclick=()=>dialog.close());
+  dialog.querySelector('[data-lh-add]').onclick=()=>{remember([...inputValues(),'']);renderClocks();dialog.querySelector('[data-lh-times] .lh-clock-row:last-child input')?.focus();};
+  dialog.querySelector('[data-lh-reset]').onclick=()=>{remember(baseValues(target()),true);renderClocks();};
+  dialog.querySelector('[data-lh-save]').onclick=save;dialog.addEventListener('close',()=>{state=null;});dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});document.body.append(dialog);
+ }
+ function open(options={}){
+  if(!owner())return false;create();const date=dateISO(options.date)||selectedDate(),group=P.groupForSite(options.group)||(typeof calendarSelectedSite==='function'?P.groupForSite(calendarSelectedSite()):'')||'1단지';
+  const weekday=P.weekday(date),preferred=P.weeklyTimes(group,weekday).length?weekday:Number(Object.keys(P.group(group).days)[0]??3);
+  state={initial:copy(P.read()),pending:new Map(),mode:options.mode==='date'?'date':'week',saving:false};
+  dialog.querySelector('[data-lh-group]').value=group;dialog.querySelector('[data-lh-weekday]').value=preferred;dialog.querySelector('[data-lh-date]').value=date;
+  document.getElementById('fdAdminMenu')?.classList.remove('on');render();if(!dialog.open)dialog.showModal();return true;
+ }
+ // Give a longer day enough room for every clock row and keep the tour band separate.
+ function fitDesktop(){
+  fitPending=false;const root=document.getElementById('fdDays');if(!root)return;if(observedRoot!==root){fitObserver.disconnect();fitObserver.observe(root,{childList:true,subtree:true});observedRoot=root;}let minimum=0;
+  if(matchMedia('(min-width:761px)').matches)for(const day of root.querySelectorAll('.fd-day:not(.other)')){
+   const lounge=day.querySelector('.fd-spread-lounge');if(!lounge||![...lounge.querySelectorAll('.fd-spread-lounge-group')].some(g=>g.querySelectorAll(':scope>.fd-spread-slot').length>3))continue;
+   const rows=lounge.querySelector(':scope>.fd-spread-rows'),title=lounge.querySelector(':scope>.fd-spread-title'),tour=day.querySelector('.fd-spread-tour'),number=day.querySelector('.fd-daynum'),style=getComputedStyle(lounge);
+   const required=(number?.getBoundingClientRect().height||18)+(title?.getBoundingClientRect().height||0)+(rows?.scrollHeight||0)+(tour?.getBoundingClientRect().height||0)+(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0)+(parseFloat(style.rowGap)||0)+14;
+   minimum=Math.max(minimum,Math.ceil(required));
+  }
+  const active=minimum>0;if(root.classList.contains('lounge-more-times')!==active)root.classList.toggle('lounge-more-times',active);
+  const value=minimum+'px';if(active&&root.style.getPropertyValue('--lounge-min-day-height')!==value)root.style.setProperty('--lounge-min-day-height',value);
+  if(!active&&root.style.getPropertyValue('--lounge-min-day-height'))root.style.removeProperty('--lounge-min-day-height');
+ }
+ function scheduleFit(){if(!fitPending){fitPending=true;requestAnimationFrame(fitDesktop);}}
+ function start(){scheduleFit();}
+ document.addEventListener('click',event=>{const button=event.target.closest('[data-lounge-hours-open]');if(!button)return;event.preventDefault();const editor=button.closest('#calendarAvailabilityEditor');open(editor?{mode:'date',date:editor.querySelector('[name="date"]').value,group:editor.querySelector('[name="loungeGroup"]').value}:{});});
+ window.addEventListener('calendar-access-changed',()=>{if(!owner()&&dialog?.open)dialog.close();});
+ for(const event of['resize','calendar-lounge-hours-changed','calendar-data-applied','dashboard-typography-changed'])window.addEventListener(event,scheduleFit);
+ document.fonts?.ready.then(scheduleFit);document.fonts?.addEventListener('loadingdone',scheduleFit);
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+ window.CalendarLoungeHours=Object.freeze({open});
+})();
+
 </script>
