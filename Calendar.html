@@ -28,9 +28,20 @@
  function defaultTimes(site,day){return [...(defaults.find(g=>g.id===groupForSite(site))?.days[day]||[])];}
  function weeklyTimes(site,day,data=read()){return override('week',site,day,data)??defaultTimes(site,day);}
  function times(date,site,data=read()){const day=weekday(date);if(day<0)return [];return override('date',site,date,data)??weeklyTimes(site,day,data);}
- function configurationRecord(mode,site,target,values){
+ function configurationRecord(mode,site,target,values,capacities){
   const id=groupForSite(site),hours=normalizeTimes(values);return {kind:'date-color',service:SERVICE,version:2,loungeGroup:id,operating:hours.length>0,slotCount:hours.length,
-    ...(mode==='date'?{date:target}:{date:'',weekday:Number(target)}),times:hours};
+    ...(mode==='date'?{date:target}:{date:'',weekday:Number(target)}),times:hours,...(capacities?{capacities:Object.fromEntries(hours.map(t=>[t,validCapacity(capacities[t])?capacities[t]:-1]))}:{})};
+ }
+ function validCapacity(value){return typeof value==='number'&&Number.isInteger(value)&&value>=0&&value<=9999;}
+ function weeklyCapacity(site,day,start,data=read()){
+  const record=data[keyFor('week',site,day)];
+  return weeklyTimes(site,day,data).includes(start)&&record?.service===SERVICE&&validCapacity(record.capacities?.[start])?record.capacities[start]:null;
+ }
+ function capacity(date,site,start,data=read()){
+  if(!times(date,site,data).includes(start))return null;
+  const record=data[keyFor('date',site,date)];
+  if(override('date',site,date,data)!==null&&record?.capacities&&Object.prototype.hasOwnProperty.call(record.capacities,start))return validCapacity(record.capacities[start])?record.capacities[start]:null;
+  return weeklyCapacity(site,weekday(date),start,data);
  }
  const groups=defaults.map(base=>({id:base.id,site:base.site,
   get days(){return Object.fromEntries(dayNames.map((_,day)=>[day,weeklyTimes(base.id,day)]).filter(([,hours])=>hours.length));},
@@ -48,8 +59,8 @@
  }
  function isGroupSelection(site){return ['1단지','14단지','그외단지','그외','타현장','타사업지'].includes(normalize(site));}
  function message(date,site){const g=group(site),hours=times(date,site);return g?g.id+' · '+(hours.length?hours.join(' / '):'운영 없음')+(override('date',site,date)!==null?' · 날짜별 설정':''):'라운지 단지를 선택해주세요.';}
- window.CalendarLoungePolicy=Object.freeze({version:'2026-12-07.custom-hours.2',groups,groupForSite,group,times,weekday,operatingGroups,recordGroup,state,isGroupSelection,message,
-  read,keyFor,override,weeklyTimes,defaultTimes,configurationRecord,normalizeTimes,validTime});
+ window.CalendarLoungePolicy=Object.freeze({version:'2026-12-07.lounge-seats.1',groups,groupForSite,group,times,weekday,operatingGroups,recordGroup,state,isGroupSelection,message,
+  read,keyFor,override,weeklyTimes,defaultTimes,configurationRecord,normalizeTimes,validTime,validCapacity,weeklyCapacity,capacity});
 })();
 
 </script>
@@ -103,7 +114,51 @@ window.addEventListener('click',function(event){const button=event.target.closes
  }
  function circled(value){const n=Math.max(0,Math.trunc(Number(value)||0));return n===0?'⓪':n<=20?String.fromCodePoint(0x2460+n-1):n<=35?String.fromCodePoint(0x3251+n-21):n<=50?String.fromCodePoint(0x32b1+n-36):String(n);}
  function quantityHtml(value){const n=Math.max(0,Math.trunc(Number(value)||0));if(!n)return '';return '<span class="lounge-people-count'+(n?' has-people':'')+(n>99?' large-count':'')+'" aria-label="동반 포함 '+n+'명" title="예약·참석 '+n+'명 · 동반 포함 · 불참 제외">'+n+'명</span>';}
- function slotHtml(date,group,slot){const n=count(date,group,slot.start),full=slot.full===true||slot.loungeFull===true;return '<div class="fd-spread-slot lounge-number-slot" data-lounge-time="'+escape(slot.start)+'"><time>'+escape(slot.start)+'</time><span class="fd-spread-values">'+quantityHtml(n)+(full?'<span class="lounge-full-badge">마감</span>':slot.status==='closed'?'<span class="lounge-blocked-label">불가</span>':'')+'</span></div>';}
+ function seatState(date,group,start,slot={}){
+  const fullDate=iso(date),id=CalendarLoungePolicy.groupForSite(group),capacity=CalendarLoungePolicy.capacity(fullDate,id,start),used=count(fullDate,id,start);
+  const remaining=capacity===null?null:Math.max(0,capacity-used);
+  const manuallyFull=slot.full===true||slot.loungeFull===true;
+  const label=manuallyFull?'마감':['closed','off','other'].includes(slot.status)?'불가':remaining===null?'':remaining===0?'마감':remaining+'명 가능';
+  return {capacity,used,remaining,label};
+ }
+ function seatHtml(date,group,start,slot={}){
+  if(past(date))return '';const s=seatState(date,group,start,slot);if(!s.label)return '';
+  const cls=s.label==='마감'?'lounge-full-badge':s.label==='불가'?'lounge-blocked-label':'lounge-seat-remaining';
+  const title=s.capacity===null?s.label:'정원 '+s.capacity+'명 · 예약 '+s.used+'명 · 남은 좌석 '+s.remaining+'명';
+  return '<span class="'+cls+'" title="'+escape(title)+'" aria-label="'+escape(s.label)+'">'+escape(s.label)+'</span>';
+ }
+ function reservationError(date,site,start,plus,original){
+  const P=CalendarLoungePolicy,fullDate=iso(date),group=P.groupForSite(site),at=window.CalendarAvailability?.normalizeTime(start)||start,limit=P.capacity(fullDate,group,at);
+  if(limit===null)return '';
+  const used=count(fullDate,group,at),wanted=1+parseCompanionCount(plus);let previous=0;
+  if(original){
+   const originalKey=original.key||iso(original.date).slice(5).split('-').map(Number).join('-'),row=calendarServiceStore('lounge')[originalKey]?.[original.index];
+   if(row){
+    const status=checkState['lounge_'+originalKey+'_'+original.index];
+    if(status==='noshow'||(status===false&&isPast(originalKey)))return '';
+    if(iso(original.date)===fullDate&&P.groupForSite(row[1])===group&&(window.CalendarAvailability?.normalizeTime(row[0])||row[0])===at)previous=1+parseCompanionCount(row[4]);
+   }
+  }
+  // Existing reservations remain editable when a lower limit is applied later.
+  if(previous&&wanted<=previous)return '';
+  const available=Math.max(0,limit-used+previous);
+  return wanted<=available?'':available?'남은 좌석은 '+available+'명입니다. 동반 포함 '+wanted+'명으로 예약할 수 없습니다.':'선택한 라운지 시간은 정원이 차서 마감되었습니다.';
+ }
+ function slotHtml(date,group,slot){return '<div class="fd-spread-slot lounge-number-slot lounge-seat-slot" data-lounge-time="'+escape(slot.start)+'"><time>'+escape(slot.start)+'</time><span class="fd-spread-values">'+seatHtml(date,group,slot.start,slot)+'</span></div>';}
+ function past(date){
+  const today=CalendarFoundation.today(),current=today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0')+'-'+String(today.getDate()).padStart(2,'0');
+  return iso(date)<current;
+ }
+ function recordVisible(event){const status=checkState[event.kind+'_'+event.key+'_'+event.idx];return status!==false&&status!=='noshow';}
+ function historyMarkup(key,date){
+  return ['lounge','gallery','tour'].filter(kind=>calendarServiceVisible(kind)&&!hidden(date,kind)).map(kind=>{
+   const booked=calendarSharedBookingEvents(kind,key).filter(recordVisible),groups=new Map();
+   for(const item of booked){const start=CalendarAvailability.normalizeTime(item.time)||item.time,label=String(item.site||'현장 미지정').replace(/^목동/,''),id=label+'|'+start;if(!groups.has(id))groups.set(id,{start,label});}
+   if(!groups.size)return '';
+   const slots=[...groups.values()].sort((a,b)=>a.start.localeCompare(b.start)||a.label.localeCompare(b.label,'ko')).map(v=>'<div class="availability-slot booked"><b>'+escape(v.start)+'</b><span>'+escape(v.label)+'</span></div>').join('');
+   return '<section class="availability-service" data-service="'+kind+'"><strong><span class="availability-service-icon" aria-hidden="true">'+calendarServiceIcon(kind)+'</span><span class="availability-service-name">'+escape(calendarServiceLabel(kind))+'</span></strong><div class="availability-slot-grid">'+slots+'</div></section>';
+  }).join('');
+ }
  function memoHtml(value){
   const text=String(value??'').replace(/\r\n?/g,'\n');
   const paragraphs=[];for(const block of text.split(/\n\s*\n/)){
@@ -124,7 +179,7 @@ window.addEventListener('click',function(event){const button=event.target.closes
   if(action!=='clear')for(const start of selected)data['lounge-group:'+date+':'+group+':'+start]={date,kind:'lounge',loungeGroup:group,start,end:'',site:P.group(group).site,note:action==='closed'?'마감':'',status:action==='blue'?'available':'closed',...(action==='closed'?{loungeFull:true}:{})};
   return selected;
  }
- window.CalendarLoungeDisplay={read,iso,hidden,setHidden,visibility,count,circled,quantityHtml,slotHtml,memoHtml,applyLounge};
+ window.CalendarLoungeDisplay={read,iso,hidden,setHidden,visibility,count,circled,quantityHtml,slotHtml,seatState,seatHtml,reservationError,past,recordVisible,historyMarkup,memoHtml,applyLounge};
 })();
 
 </script>
@@ -9895,14 +9950,14 @@ function paint(){
  const data=Object.values(read()).filter(v=>v.kind!=='date-color'&&calendarServiceVisible(v.kind)&&!CalendarLoungeDisplay.hidden(v.date,v.kind)),site=(matchMedia('(max-width:760px)').matches?document.getElementById('proSiteSelect')?.value:document.querySelector('#fdFilters [data-site].on')?.dataset.site)||'';
  document.querySelectorAll('.pro-day,#fdDays .fd-day:not(.other)').forEach(b=>{
   const k=b.dataset.key||b.dataset.availabilityKey;if(!k)return;const day=dateISO(k),rows=data.filter(v=>v.date===day&&status(v)==='available'&&(!site||v.site===site));
-  const visible=rows.filter(v=>v.kind!=='lounge'&&(v.kind!=='gallery'||!blockFor(day,v.start))).concat(calendarServiceVisible('lounge')?loungeSlots(day,site).filter(v=>v.status==='available').map(v=>({...v,kind:'lounge',site:v.loungeGroup})):[]);const blocks=data.filter(v=>v.date===day&&status(v)!=='available'&&(v.kind!=='lounge'||!site||!CalendarLoungePolicy.recordGroup(v)||CalendarLoungePolicy.recordGroup(v)===CalendarLoungePolicy.groupForSite(site)));b.classList.toggle('has-site-availability',visible.length>0);b.classList.toggle('has-gallery-external',blocks.some(v=>status(v)==='other'));b.classList.toggle('has-gallery-slot-closure',blocks.some(v=>status(v)==='closed'));
+  const visible=CalendarLoungeDisplay.past(day)?[]:rows.filter(v=>v.kind!=='lounge'&&(v.kind!=='gallery'||!blockFor(day,v.start))).concat(calendarServiceVisible('lounge')?loungeSlots(day,site).filter(v=>v.status==='available').map(v=>({...v,kind:'lounge',site:v.loungeGroup})):[]);const blocks=CalendarLoungeDisplay.past(day)?[]:data.filter(v=>v.date===day&&status(v)!=='available'&&(v.kind!=='lounge'||!site||!CalendarLoungePolicy.recordGroup(v)||CalendarLoungePolicy.recordGroup(v)===CalendarLoungePolicy.groupForSite(site)));b.classList.toggle('has-site-availability',visible.length>0);b.classList.toggle('has-gallery-external',blocks.some(v=>status(v)==='other'));b.classList.toggle('has-gallery-slot-closure',blocks.some(v=>status(v)==='closed'));
   const title=[...visible.map(v=>v.site+' '+(calendarServiceLabel(v.kind))+' '+v.start+(v.end?'–'+v.end:'')),...blocks.map(v=>v.start+' '+(status(v)==='other'?'타현장 사용 · '+v.site:'휴관')+(v.note?' · '+v.note:''))].join('\n');if(b.dataset.availabilityTitle!==title){b.dataset.availabilityTitle=title;if(title)b.title=title;else b.removeAttribute('title');}
  });
 
  const key=selected(),date=dateISO(key),all=data.filter(v=>v.date===date);
  const stateText=v=>v.status==='other'?'타현장':v.status==='closed'?'불가':v.status==='booked'?v.summary:v.status==='available'?(v.site? v.site+' 가능':'가능'):'미설정';
  const chip=(v,gallery=false)=>{
-  if(v.loungeGroup){const n=CalendarLoungeDisplay.count(date,v.loungeGroup,v.start);return '<div class="availability-slot '+esc(v.status)+'"><b>'+esc(v.start)+'</b>'+CalendarLoungeDisplay.quantityHtml(n)+(v.full||v.loungeFull?'<small class="lounge-full-badge">마감</small>':v.status==='closed'?'<small class="lounge-blocked-label">불가</small>':'')+'</div>';}
+  if(v.loungeGroup)return '<div class="availability-slot '+esc(v.status)+'"><b>'+esc(v.start)+'</b>'+CalendarLoungeDisplay.seatHtml(date,v.loungeGroup,v.start,v)+'</div>';
   return '<div '+(gallery?'data-slot-date="'+esc(date)+'" data-slot-start="'+esc(v.start)+'" ':'')+'class="availability-slot '+esc(v.status)+(v.end?' availability-range':'')+'"'+(v.note?' title="'+esc(v.note)+'"':'')+'><b>'+esc(v.start==='all'?'종일':v.start+(v.end?'–'+v.end:''))+'</b><span>'+esc(calendarBookingDisplayText(stateText(v)))+'</span></div>';
  };
  const visitSlots=kind=>{
@@ -9916,7 +9971,7 @@ function paint(){
   for(const v of booked.values()){const other=site&&v.site!==site;result.push({start:v.start,status:other?'other':'booked',summary:String(v.site).replace(/^목동/,'')+' '+(other?'사용 · 불가':v.count+'명 · 사용')});}
   return result.sort((a,b)=>(a.start==='all'?'00:00':a.start).localeCompare(b.start==='all'?'00:00':b.start));
  };
- const markup=['lounge','gallery','tour'].filter(kind=>calendarServiceVisible(kind)&&!CalendarLoungeDisplay.hidden(date,kind)).map(kind=>{
+ const markup=CalendarLoungeDisplay.past(date)?CalendarLoungeDisplay.historyMarkup(key,date):['lounge','gallery','tour'].filter(kind=>calendarServiceVisible(kind)&&!CalendarLoungeDisplay.hidden(date,kind)).map(kind=>{
   if(kind==='lounge'){
    const groups=loungeGroups(date,site);
    return '<section class="availability-service" data-service="lounge"><strong><span class="availability-service-icon" aria-hidden="true">'+calendarServiceIcon('lounge')+'</span><span class="availability-service-name">라운지</span></strong><div class="availability-lounge-groups">'+(groups.length?groups.map(g=>'<section class="availability-lounge-group" data-lounge-group="'+esc(g.id)+'"><b class="availability-lounge-label">'+esc(g.label)+'</b><div class="availability-slot-grid">'+g.slots.map(v=>chip(v)).join('')+'</div></section>').join(''):'<span class="availability-empty">운영 없음</span>')+'</div></section>';
@@ -9968,11 +10023,11 @@ function read(){try{return JSON.parse(localStorage.getItem(KEY)||'{}')}catch{ret
 function iso(key){return CalendarFoundation.year+'-'+key.split('-').map(x=>x.padStart(2,'0')).join('-');}
 function loungeGroupForDay(key){return panel?.querySelector('[data-lounge-choice]')?.value||loungeGroup||CalendarLoungePolicy.groupForSite(calendarSelectedSite())||CalendarLoungePolicy.operatingGroups(iso(key))[0]||'1단지';}
 function summary(events,key){
- const date=iso(key),data=read(),mark=calendarServiceVisible('gallery')&&!CalendarLoungeDisplay.hidden(date,'gallery')?data['date-color:'+date]:null;
- const records=Object.values(data).filter(v=>v.date===date&&v.kind!=='date-color'&&calendarServiceVisible(v.kind)&&!CalendarLoungeDisplay.hidden(date,v.kind));
- const gallery=calendarServiceVisible('gallery')?calendarSharedBookingEvents('gallery',key):[];
- const tour=calendarServiceVisible('tour')?calendarSharedBookingEvents('tour',key):[];
- const lounge=calendarServiceVisible('lounge')?calendarSharedBookingEvents('lounge',key):[];
+ const date=iso(key),past=CalendarLoungeDisplay.past(date),data=read(),mark=!past&&calendarServiceVisible('gallery')&&!CalendarLoungeDisplay.hidden(date,'gallery')?data['date-color:'+date]:null;
+ const records=Object.values(data).filter(v=>!past&&v.date===date&&v.kind!=='date-color'&&calendarServiceVisible(v.kind)&&!CalendarLoungeDisplay.hidden(date,v.kind));
+ const gallery=calendarServiceVisible('gallery')?calendarSharedBookingEvents('gallery',key).filter(v=>!past||CalendarLoungeDisplay.recordVisible(v)):[];
+ const tour=calendarServiceVisible('tour')?calendarSharedBookingEvents('tour',key).filter(v=>!past||CalendarLoungeDisplay.recordVisible(v)):[];
+ const lounge=calendarServiceVisible('lounge')?calendarSharedBookingEvents('lounge',key).filter(v=>!past||CalendarLoungeDisplay.recordVisible(v)):[];
  const hasGallery=calendarServiceVisible('gallery')&&!CalendarLoungeDisplay.hidden(date,'gallery')&&(gallery.length||mark&&mark.color!=='none'||mark?.slots&&Object.keys(mark.slots).length||records.some(v=>v.kind==='gallery')||window.GALLERY_CLOSED?.[key]);
  const selectedSite=calendarSelectedSite();
  const tone=value=>/타현장|불가|휴관/.test(String(value))?'red':/\d+\s*단지/.test(String(value))?'blue':'normal';
@@ -10001,7 +10056,7 @@ function summary(events,key){
  if(hasGallery){
   for(const time of [...new Set([...TIMES,...gallery.map(v=>CalendarAvailability.normalizeTime(v.time)||v.time)])].sort()){
    const booked=gallery.filter(v=>(CalendarAvailability.normalizeTime(v.time)||v.time)===time);
-   const block=CalendarAvailability.blockFor(date,time),color=mark?.slots?.[time]||mark?.color;
+   const block=past?null:CalendarAvailability.blockFor(date,time),color=mark?.slots?.[time]||mark?.color;
    let state='unset',values=[];
    if(block){state='red';values=[String(block.note||'').trim()||(block.status==='other'?'타현장':'불가')];}
    else if(booked.length){values=bookedValues(booked);state='booked';}
@@ -10022,7 +10077,7 @@ function summary(events,key){
  }
  function serviceRows(kind,booked){
   if(CalendarLoungeDisplay.hidden(date,kind))return [];
-  if(kind==='lounge')return CalendarAvailability.loungeGroups(date,selectedSite).filter(g=>g.slots.some(v=>v.status==='available'||v.status==='booked'||v.status==='other'||v.full||v.loungeFull)).map(g=>'<div class="fd-spread-lounge-group" data-lounge-group="'+esc(g.id)+'"><div class="fd-lounge-group-title"><span class="fd-lounge-icon" aria-hidden="true">🏢</span> 라운지</div><strong class="fd-spread-lounge-label">'+esc(g.label)+'</strong>'+g.slots.map(v=>CalendarLoungeDisplay.slotHtml(date,g.id,v)).join('')+'</div>');
+  if(kind==='lounge')return CalendarAvailability.loungeGroups(date,selectedSite).map(g=>({...g,slots:past?g.slots.filter(v=>booked.some(b=>CalendarLoungePolicy.groupForSite(b.site)===g.id&&(CalendarAvailability.normalizeTime(b.time)||b.time)===v.start)):g.slots})).filter(g=>g.slots.some(v=>v.status==='available'||v.status==='booked'||v.status==='other'||v.full||v.loungeFull)).map(g=>'<div class="fd-spread-lounge-group" data-lounge-group="'+esc(g.id)+'"><div class="fd-lounge-group-title"><span class="fd-lounge-icon" aria-hidden="true">🏢</span> 라운지</div><strong class="fd-spread-lounge-label">'+esc(g.label)+'</strong>'+g.slots.map(v=>CalendarLoungeDisplay.slotHtml(date,g.id,v)).join('')+'</div>');
   const result=[];
   for(const v of records.filter(v=>v.kind===kind)){
    const time=v.start==='all'?'종일':v.start+(v.end?'~'+v.end:'');
@@ -10036,11 +10091,11 @@ function summary(events,key){
   return result.sort((a,b)=>a.sort.localeCompare(b.sort)).map(v=>slot(v.time,v.values));
  }
  const tourLines=serviceRows('tour',tour),loungeLines=serviceRows('lounge',lounge);
- const closed=mark?.closed===true&&mark?.closedBy==='user';
+ const closed=!past&&mark?.closed===true&&mark?.closedBy==='user';
  const hasAny=galleryLines.length||tourLines.length||loungeLines.length||closed;
  const section=(kind,title,rows)=>'<section class="fd-spread-section fd-spread-'+kind+'"><div class="fd-spread-title">'+title+'</div><div class="fd-spread-rows">'+(rows.length?rows.join(''):'<span class="fd-spread-empty" aria-hidden="true"></span>')+'</div></section>';
- const galleryShow=calendarServiceVisible('gallery')&&!CalendarLoungeDisplay.hidden(date,'gallery');
- const tourShow=calendarServiceVisible('tour')&&!CalendarLoungeDisplay.hidden(date,'tour');
+ const galleryShow=calendarServiceVisible('gallery')&&!CalendarLoungeDisplay.hidden(date,'gallery')&&(!past||galleryLines.length>0);
+ const tourShow=calendarServiceVisible('tour')&&!CalendarLoungeDisplay.hidden(date,'tour')&&(!past||tourLines.length>0);
  const tourPreview=tourLines.length?[tourLines[0].slice(0,-13)+(tourLines.length>1?'<span class="fd-tour-more"> · 외 '+(tourLines.length-1)+'개</span>':'')+'</span></div>']:[];
  const html=hasAny?'<div class="fd-spread-layout">'+
    (loungeLines.length?section('lounge','<span class="fd-lounge-icon" aria-hidden="true">🏢</span> 라운지',loungeLines):'')+
@@ -10757,6 +10812,10 @@ html.calendar-unlocked #lockScreen{display:none!important;}
       const targetKey=dateKey(v.date);if(!targetKey){alert('현재 달력 연도 안에서 날짜를 선택해 주세요.');return;}
       if(kind==='gallery'&&(!editing||v.time!==current.time)&&!['10:30','13:30','15:00'].includes(window.CalendarAvailability?.normalizeTime(v.time))){alert('갤러리는 10:30, 13:30, 15:00 중에서 선택해주세요.');return;}
       if(kind==='lounge'&&(!editing||v.time!==current.time||targetKey!==key||v.danji!==current.danji)&&!CalendarLoungePolicy.times(v.date,v.danji).includes(window.CalendarAvailability?.normalizeTime(v.time))){alert(CalendarLoungePolicy.message(v.date,v.danji)+' · 운영 시간 중에서 선택해주세요.');return;}
+      if(kind==='lounge'){
+       const capacityError=CalendarLoungeDisplay.reservationError(v.date,v.danji,v.time,v.plus,editing?{date:current.date,site:current.danji,time:current.time,key,index}:null);
+       if(capacityError){alert(capacityError);return;}
+      }
       const galleryBlock=window.CalendarAvailability?.blockFor(v.date,v.time,kind,v.danji);
       if(galleryBlock&&(!editing||targetKey!==key||v.time!==current.time||(kind==='lounge'&&v.danji!==current.danji))){alert('선택한 '+(calendarServiceLabel(kind))+' 타임은 '+(galleryBlock.status==='other'?'타현장 사용 ('+galleryBlock.site+')':'휴관 / 이용불가')+'으로 지정됐습니다. 다른 타임을 선택해주세요.');return;}
       if(editing&&JSON.stringify(targetStore[key]?.[index])!==original){alert('편집 중 이 일정이 변경되었습니다. 최신 일정을 다시 열어 수정해 주세요.');return;}
@@ -10786,7 +10845,7 @@ html.calendar-unlocked #lockScreen{display:none!important;}
       window.CalendarAdapter?.refresh();
       // Stay on the selected date; do not reopen a second preview over the editor.
     });
-    if(kind==='lounge')window.CalendarLoungeBookingUI?.attach({original:editing?{date:current.date,site:current.danji,time:current.time}:null});
+    if(kind==='lounge')window.CalendarLoungeBookingUI?.attach({original:editing?{date:current.date,site:current.danji,time:current.time,key,index}:null});
     const overlay=document.getElementById('formOverlay'),actions=overlay.querySelector('.modal-actions');
     actions.querySelectorAll('[data-booking-editor-action]').forEach(button=>button.remove());
     const save=actions.querySelector('button[onclick="submitForm()"]');
@@ -15198,13 +15257,14 @@ html body #proCalendarApp .pro-day .pro-v27-badge.closed{display:none!important;
   if(!media.matches){root.querySelectorAll('.m-day-marks,.m-calendar-key').forEach(e=>e.remove());return;}
   if(!window.CalendarAvailability)return;
   const data=CalendarAvailability.read(),site=calendarSelectedSite(),buttons=[...days.querySelectorAll('button.pro-day[data-key]')];
-  const input=JSON.stringify([buttons.map(b=>[b.dataset.y,b.dataset.key]),data,site,kinds.map(kind=>[kind,calendarServiceVisible(kind),buttons.map(b=>calendarSharedBookingEvents(kind,b.dataset.key).map(r=>[r.time,r.site,r.manager]))]),GALLERY_CLOSED]);
+  const input=JSON.stringify([buttons.map(b=>[b.dataset.y,b.dataset.key]),data,site,kinds.map(kind=>[kind,calendarServiceVisible(kind),buttons.map(b=>calendarSharedBookingEvents(kind,b.dataset.key).map(r=>[r.time,r.site,r.manager]))]),GALLERY_CLOSED,checkState,CalendarFoundation.today().toDateString()]);
   if(lastInput!==input){
    lastInput=input;cache=new Map();
    for(const b of buttons){
     const key=b.dataset.key,date=b.dataset.y+'-'+key.split('-').map(x=>x.padStart(2,'0')).join('-'),items=[];
     for(const kind of kinds){
      if(!calendarServiceVisible(kind)||CalendarLoungeDisplay.hidden(date,kind))continue;
+     if(CalendarLoungeDisplay.past(date)){const visits=calendarSharedBookingEvents(kind,key).filter(CalendarLoungeDisplay.recordVisible).filter(r=>calendarSiteMatches(r.site,site));if(visits.length)items.push({kind,state:'booked',label:labels[kind]+' 방문 '+visits.length+'건'});continue;}
      const booked=calendarSharedBookingEvents(kind,key).filter(r=>calendarSiteMatches(r.site,site));
      const foreign=calendarSharedBookingEvents(kind,key).filter(r=>site&&!calendarSiteMatches(r.site,site));
      const slots=kind==='gallery'?CalendarAvailability.slots(date):kind==='lounge'?CalendarAvailability.loungeSlots(date,site):Object.values(data).filter(v=>v.date===date&&v.kind==='tour'&&(v.status!=='available'||!site||!v.site||calendarSiteMatches(v.site,site)));
@@ -15294,6 +15354,7 @@ html body #proCalendarApp .pro-day .pro-v27-badge.closed{display:none!important;
   const c=active;if(c&&document.getElementById('ff-danji')===c.site&&document.getElementById('formOverlay')?.classList.contains('on')){
    const site=c.site.value.trim(),date=c.date.value,at=CalendarAvailability.normalizeTime(c.time.value),same=c.original&&c.original.date===date&&c.original.site===site&&c.original.time===c.time.value.trim();
    let message='';if(!site)message='실제 방문 현장명을 입력해주세요.';else if(!same&&!P.times(date,site).includes(at))message=P.message(date,site)+' · 운영 시간 중에서 선택해주세요.';else if(!same&&CalendarAvailability.blockFor(date,at,'lounge',site))message='선택한 '+P.groupForSite(site)+' 라운지 시간은 '+(CalendarAvailability.blockFor(date,at,'lounge',site)?.loungeFull?'마감':'불가')+'으로 지정되어 있습니다.';
+   if(!message)message=CalendarLoungeDisplay.reservationError(date,site,at,document.getElementById('ff-plus')?.value,c.original);
    if(message){c.error.textContent=message;(!site?c.site:c.time).focus();return;}
   }
   return nativeSubmit.apply(this,arguments);
@@ -15857,8 +15918,11 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  function baseValues(t){return t.mode==='date'?P.weeklyTimes(t.group,P.weekday(t.target),preview()):P.defaultTimes(t.group,t.target);}
  function values(t){const pending=state.pending.get(key(t));return pending?pending.reset?baseValues(t):[...pending.values]:t.mode==='date'?P.times(t.target,t.group,preview()):P.weeklyTimes(t.group,t.target,preview());}
  function inputValues(){return [...dialog.querySelectorAll('[data-lh-time]')].map(n=>n.value);}
- function remember(v=inputValues(),reset=false){const t=target();if(!targetValid(t))return;state.pending.set(key(t),{...t,values:[...v],reset});dialog.querySelector('[data-lh-message]').textContent='';status();}
- function preview(){const data=copy(P.read());for(const [id,t]of state.pending){if(t.reset)delete data[id];else if(t.values.every(P.validTime)&&new Set(t.values).size===t.values.length)data[id]=P.configurationRecord(t.mode,t.group,t.target,t.values);}return data;}
+ function inputLimits(){return [...dialog.querySelectorAll('[data-lh-capacity]')].map(n=>n.value);}
+ function capacityMap(v,limits){return Object.fromEntries(v.map((at,i)=>[at,limits?.[i]===''||limits?.[i]==null?-1:Number(limits[i])]));}
+ function limits(t){const draft=state.pending.get(key(t));if(draft&&!draft.reset)return [...draft.limits];const data=preview();return values(t).map(at=>{const n=t.mode==='date'?P.capacity(t.target,t.group,at,data):P.weeklyCapacity(t.group,t.target,at,data);return n===null?'':String(n);});}
+ function remember(v=inputValues(),reset=false,limits=inputLimits()){const t=target();if(!targetValid(t))return;state.pending.set(key(t),{...t,values:[...v],limits:[...limits],reset});dialog.querySelector('[data-lh-message]').textContent='';status();}
+ function preview(){const data=copy(P.read());for(const [id,t]of state.pending){if(t.reset)delete data[id];else if(t.values.every(P.validTime)&&new Set(t.values).size===t.values.length)data[id]=P.configurationRecord(t.mode,t.group,t.target,t.values,capacityMap(t.values,t.limits));}return data;}
  function displaced(){
   if(!state.pending.size)return [];const data=preview(),rows=typeof calendarServiceStore==='function'?calendarServiceStore('lounge'):{},found=[];
   for(const [dateKey,list]of Object.entries(rows||{})){const date=dateISO(dateKey),day=P.weekday(date);if(day<0)continue;
@@ -15880,11 +15944,12 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
   dialog.querySelector('[data-lh-context]').textContent=context+(pending&&!pending.reset&&!pending.values.length?' 저장하면 운영 없음으로 유지됩니다.':'');
  }
  function renderClocks(){
-  const t=target(),list=dialog.querySelector('[data-lh-times]'),v=targetValid(t)?values(t):[];
+  const t=target(),list=dialog.querySelector('[data-lh-times]'),v=targetValid(t)?values(t):[],seats=targetValid(t)?limits(t):[];
   list.replaceChildren();if(!v.length)list.append(el('p','lh-empty','운영 시간이 없습니다. 시간을 추가하거나 운영 없음으로 저장할 수 있습니다.'));
   v.forEach((at,index)=>{const row=el('div','lh-clock-row'),number=el('span','lh-clock-index',index+1),input=document.createElement('input'),remove=el('button','','삭제');
-   input.type='time';input.step='60';input.value=at;input.dataset.lhTime='';input.setAttribute('aria-label',description(t)+' '+(index+1)+'번째 시간');input.addEventListener('input',()=>remember());input.addEventListener('change',()=>remember());
-   remove.type='button';remove.setAttribute('aria-label',(at||index+1+'번째')+' 시간 삭제');remove.onclick=()=>{const next=inputValues();next.splice(index,1);remember(next);renderClocks();};row.append(number,input,remove);list.append(row);
+   input.type='time';input.step='60';input.value=at;input.dataset.lhTime='';input.setAttribute('aria-label',description(t)+' '+(index+1)+'번째 시간');const changed=()=>{if(state&&row.isConnected&&key(target())===key(t))remember();};input.addEventListener('input',changed);input.addEventListener('change',changed);
+   const capacity=document.createElement('input');capacity.type='number';capacity.min='0';capacity.max='9999';capacity.step='1';capacity.inputMode='numeric';capacity.placeholder='미설정';capacity.value=seats[index]??'';capacity.dataset.lhCapacity='';capacity.setAttribute('aria-label',description(t)+' '+(at||index+1+'번째 시간')+' 정원 (명)');capacity.addEventListener('input',changed);capacity.addEventListener('change',changed);
+   remove.type='button';remove.setAttribute('aria-label',(at||index+1+'번째')+' 시간 삭제');remove.onclick=()=>{const next=inputValues(),nextLimits=inputLimits();next.splice(index,1);nextLimits.splice(index,1);remember(next,false,nextLimits);renderClocks();};row.append(number,input,capacity,remove);list.append(row);
   });dialog.querySelector('[data-lh-add]').disabled=!targetValid(t);dialog.querySelector('[data-lh-reset]').textContent=state.mode==='date'?'이 날짜도 기본 시간 사용':'이 요일의 초기 시간으로';status();
  }
  function render(){
@@ -15900,12 +15965,13 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
   for(const t of current.pending.values()){
    if(!targetValid(t)){message.textContent=description(t)+' · 날짜를 확인해 주세요.';return;}
    if(!t.reset&&t.values.some(v=>!P.validTime(v))){message.textContent=description(t)+' · 비어 있는 시간을 선택해 주세요.';return;}
+   if(!t.reset&&t.limits.some(n=>n!==''&&!P.validCapacity(Number(n)))){message.textContent=description(t)+' · 정원은 0~9999 사이의 정수로 입력해 주세요.';return;}
    if(!t.reset&&new Set(t.values).size!==t.values.length){message.textContent=description(t)+' · 같은 시간이 중복되어 있습니다.';return;}
   }
   const latest=copy(P.read());for(const id of current.pending.keys())if(!same(latest[id],current.initial[id])){message.textContent='다른 창이나 기기에서 이 운영 시간이 변경됐습니다. 닫고 다시 열어 확인해 주세요.';return;}
   current.saving=true;const button=dialog.querySelector('[data-lh-save]');button.disabled=true;button.textContent='저장 중…';
   try{
-   for(const [id,t]of current.pending){if(t.reset)delete latest[id];else latest[id]=P.configurationRecord(t.mode,t.group,t.target,t.values);}
+   for(const [id,t]of current.pending){if(t.reset)delete latest[id];else latest[id]=P.configurationRecord(t.mode,t.group,t.target,t.values,capacityMap(t.values,t.limits));}
    localStorage.setItem(KEY,JSON.stringify(latest));await window.CalendarOverflowStorage?.flush?.();
    window.CalendarAdapter?.refresh();window.CalendarAvailability?.paint();window.dispatchEvent(new Event('calendar-lounge-hours-changed'));
    const availability=document.querySelector('#calendarAvailabilityEditor[open] [name="kind"]');availability?.dispatchEvent(new Event('change',{bubbles:true}));
@@ -15915,14 +15981,14 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  }
  function create(){
   if(dialog)return;dialog=el('dialog');dialog.id='loungeOperatingHoursDialog';dialog.setAttribute('aria-labelledby','loungeOperatingHoursTitle');
-  dialog.innerHTML='<header class="lh-head"><h2 id="loungeOperatingHoursTitle">라운지 운영 시간</h2><button type="button" class="lh-close" data-lh-close aria-label="라운지 운영 시간 닫기">닫기</button></header><div class="lh-body"><nav class="lh-modes" role="tablist" aria-label="운영 시간 적용 범위"><button type="button" role="tab" data-lh-mode="week">기본 운영 시간</button><button type="button" role="tab" data-lh-mode="date">특정 날짜</button></nav><div class="lh-scope"><label>라운지 구분<select data-lh-group aria-label="라운지 구분"></select></label><label data-lh-weekday-label>요일<select data-lh-weekday aria-label="적용 요일"></select></label><label data-lh-date-label hidden>날짜<input type="date" data-lh-date aria-label="적용 날짜"></label></div><p class="lh-context" data-lh-context></p><div class="lh-list-head"><strong>운영 시간</strong><span data-lh-count></span></div><div class="lh-clock-list" data-lh-times></div><button type="button" class="lh-add" data-lh-add>+ 시간 추가</button><button type="button" class="lh-reset" data-lh-reset></button><details class="lh-reservations" data-lh-reservations hidden><summary></summary><ul></ul></details><p class="lh-message" data-lh-message role="alert"></p></div><footer class="lh-foot"><small data-lh-pending></small><button type="button" data-lh-close>취소</button><button type="button" class="lh-save" data-lh-save>저장</button></footer>';
+  dialog.innerHTML='<header class="lh-head"><h2 id="loungeOperatingHoursTitle">라운지 운영 시간</h2><button type="button" class="lh-close" data-lh-close aria-label="라운지 운영 시간 닫기">닫기</button></header><div class="lh-body"><nav class="lh-modes" role="tablist" aria-label="운영 시간 적용 범위"><button type="button" role="tab" data-lh-mode="week">기본 운영 시간</button><button type="button" role="tab" data-lh-mode="date">특정 날짜</button></nav><div class="lh-scope"><label>라운지 구분<select data-lh-group aria-label="라운지 구분"></select></label><label data-lh-weekday-label>요일<select data-lh-weekday aria-label="적용 요일"></select></label><label data-lh-date-label hidden>날짜<input type="date" data-lh-date aria-label="적용 날짜"></label></div><p class="lh-context" data-lh-context></p><div class="lh-list-head"><strong>운영 시간</strong><span data-lh-count></span></div><div class="lh-clock-head"><span></span><span>시간</span><span>정원 (명)</span><span></span></div><div class="lh-clock-list" data-lh-times></div><p class="lh-seat-help">정원을 입력하면 남은 좌석을 표시합니다. 빈칸은 시간만 표시합니다.</p><button type="button" class="lh-add" data-lh-add>+ 시간 추가</button><button type="button" class="lh-reset" data-lh-reset></button><details class="lh-reservations" data-lh-reservations hidden><summary></summary><ul></ul></details><p class="lh-message" data-lh-message role="alert"></p></div><footer class="lh-foot"><small data-lh-pending></small><button type="button" data-lh-close>취소</button><button type="button" class="lh-save" data-lh-save>저장</button></footer>';
   const groups=dialog.querySelector('[data-lh-group]');for(const g of P.groups){const option=el('option','',g.id);option.value=g.id;groups.append(option);}
   const days=dialog.querySelector('[data-lh-weekday]');for(const day of[1,2,3,4,5,6,0]){const option=el('option','',names[day]+'요일');option.value=day;days.append(option);}
   const date=dialog.querySelector('[data-lh-date]');date.min=CalendarFoundation.year+'-01-01';date.max=CalendarFoundation.year+'-12-31';
   for(const n of[groups,days,date])n.addEventListener('change',render);
   dialog.querySelectorAll('[data-lh-mode]').forEach(n=>n.onclick=()=>{state.mode=n.dataset.lhMode;render();});
   dialog.querySelectorAll('[data-lh-close]').forEach(n=>n.onclick=()=>dialog.close());
-  dialog.querySelector('[data-lh-add]').onclick=()=>{remember([...inputValues(),'']);renderClocks();dialog.querySelector('[data-lh-times] .lh-clock-row:last-child input')?.focus();};
+  dialog.querySelector('[data-lh-add]').onclick=()=>{remember([...inputValues(),''],false,[...inputLimits(),'']);renderClocks();dialog.querySelector('[data-lh-times] .lh-clock-row:last-child input')?.focus();};
   dialog.querySelector('[data-lh-reset]').onclick=()=>{remember(baseValues(target()),true);renderClocks();};
   dialog.querySelector('[data-lh-save]').onclick=save;dialog.addEventListener('close',()=>{state=null;});dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});document.body.append(dialog);
  }
@@ -15937,7 +16003,7 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  function fitDesktop(){
   fitPending=false;const root=document.getElementById('fdDays');if(!root)return;if(observedRoot!==root){fitObserver.disconnect();fitObserver.observe(root,{childList:true,subtree:true});observedRoot=root;}let minimum=0;
   if(matchMedia('(min-width:761px)').matches)for(const day of root.querySelectorAll('.fd-day:not(.other)')){
-   const lounge=day.querySelector('.fd-spread-lounge');if(!lounge||![...lounge.querySelectorAll('.fd-spread-lounge-group')].some(g=>g.querySelectorAll(':scope>.fd-spread-slot').length>3))continue;
+   const lounge=day.querySelector('.fd-spread-lounge');if(!lounge||(!lounge.querySelector('.lounge-seat-remaining')&&![...lounge.querySelectorAll('.fd-spread-lounge-group')].some(g=>g.querySelectorAll(':scope>.fd-spread-slot').length>3)))continue;
    const rows=lounge.querySelector(':scope>.fd-spread-rows'),title=lounge.querySelector(':scope>.fd-spread-title'),tour=day.querySelector('.fd-spread-tour'),number=day.querySelector('.fd-daynum'),style=getComputedStyle(lounge);
    const required=(number?.getBoundingClientRect().height||18)+(title?.getBoundingClientRect().height||0)+(rows?.scrollHeight||0)+(tour?.getBoundingClientRect().height||0)+(parseFloat(style.paddingTop)||0)+(parseFloat(style.paddingBottom)||0)+(parseFloat(style.rowGap)||0)+14;
    minimum=Math.max(minimum,Math.ceil(required));
@@ -15968,5 +16034,32 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  /* A gallery-only day no longer has the full cell width for parallel site groups. */
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-layout:not(:has(>.fd-spread-lounge))>.fd-spread-gallery>.fd-spread-rows:has(>.fd-spread-gallery-group~.fd-spread-gallery-group){display:block!important;}
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-layout:not(:has(>.fd-spread-lounge))>.fd-spread-gallery>.fd-spread-rows>.fd-spread-gallery-group+.fd-spread-gallery-group{margin-top:3px!important;}
+}
+</style>
+
+<style id="lounge-capacity-style-1207">
+#loungeOperatingHoursDialog .lh-clock-row,#loungeOperatingHoursDialog .lh-clock-head{display:grid;grid-template-columns:18px minmax(100px,1fr) 88px 54px;gap:8px;align-items:center;}
+#loungeOperatingHoursDialog .lh-clock-head{margin:0 0 6px;font-size:12px;color:var(--text-dim,#74858c);text-align:center;}
+#loungeOperatingHoursDialog .lh-clock-row [data-lh-capacity]{font-size:15px;padding:7px 4px;}
+#loungeOperatingHoursDialog .lh-seat-help{margin:9px 0 0;font-size:12px;line-height:1.5;color:var(--text-dim,#74858c);}
+.lounge-seat-remaining{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:11px;line-height:17px;color:var(--text-main,#345a68)!important;font-weight:600;}
+@media(min-width:761px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays .fd-spread-layout .fd-spread-lounge .lounge-seat-slot{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;align-items:center!important;justify-content:flex-start!important;gap:0 3px!important;height:auto!important;overflow:visible!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays .fd-spread-layout .fd-spread-lounge .lounge-seat-slot>.fd-spread-values{display:inline-flex!important;flex:0 0 auto!important;min-width:0!important;width:auto!important;max-width:100%!important;overflow:visible!important;white-space:nowrap!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays .fd-spread-values>.lounge-seat-remaining{display:inline-block!important;font-size:10px!important;line-height:17px!important;white-space:nowrap!important;color:var(--text-main,#345a68)!important;}
+}
+@media(max-width:420px){#loungeOperatingHoursDialog .lh-clock-row,#loungeOperatingHoursDialog .lh-clock-head{grid-template-columns:14px minmax(90px,1fr) 73px 47px;gap:6px;}#loungeOperatingHoursDialog .lh-clock-row button{padding:5px;}}
+
+</style>
+
+<style id="calendar-history-alignment-1207">
+@media screen and (min-width:761px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-day:not(.other){outline:none!important;box-shadow:none!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-day.selected,html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-day:focus{outline:none!important;box-shadow:none!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-day:focus-visible{border-color:#367c87!important;outline:none!important;box-shadow:none!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-layout>.fd-spread-gallery{padding-left:clamp(7px,.6vw,11px)!important;padding-right:0!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-lounge-group>.fd-spread-lounge-label{margin-bottom:3px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-gallery-group>.fd-spread-slot,html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .fd-spread-lounge-group>.fd-spread-slot{align-items:baseline!important;line-height:17px!important;min-height:17px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays .lounge-seat-slot>.fd-spread-values{align-items:baseline!important;}
 }
 </style>
