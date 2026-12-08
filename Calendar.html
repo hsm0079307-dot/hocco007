@@ -4273,7 +4273,12 @@ function calendarServiceAttendanceSummary(key,events){
     return {kind,...calendarAttendanceSummary(key,rows)};
   }).filter(item=>item.primary>0);
 }
-function calendarAttendanceLabel(key,events){const n=calendarAttendanceSummary(key,events);return '총 참석 '+n.total+'명 (동반 '+n.companions+'명 포함)';}
+function calendarAttendanceLabel(key,events){
+  return calendarServiceAttendanceSummary(key,events).map(n=>({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]+' 참석: 총 '+n.total+'명 ('+n.primary+'팀 + 동반 '+n.companions+'명)').join(' · ');
+}
+function calendarServiceAttendanceMarkup(key,events){
+  return calendarServiceAttendanceSummary(key,events).map(n=>'<span class="mobile-service-attendance" data-mobile-attendance-kind="'+n.kind+'"><span>'+({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]+' 참석:</span> <b>총 '+n.total+'명</b> <small>('+n.primary+'팀 + 동반 '+n.companions+'명)</small></span>').join('');
+}
 function computeDateHeadcount(key){
   let total = 0;
   (GALLERY_ROWS[key]||[]).forEach(r=>{ total += 1 + parseCompanionCount(r[3]); }); // r=[time,spot,name,plus,manager]
@@ -7169,7 +7174,7 @@ body.pro-show-legacy .checklist-section,body.pro-show-legacy .car{display:block!
   const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
   const key=d=>(d.getMonth()+1)+'-'+d.getDate();
   const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-  let selectedKey=null;
+  let selectedKey=null,detailKind=null,detailFilter=null;
   let built=false;
 
   function sourceTitle(){
@@ -7357,16 +7362,19 @@ body.pro-show-legacy .checklist-section,body.pro-show-legacy .car{display:block!
     document.getElementById('proMiniOpen').onclick=()=>openSheet();
   }
   function renderDetail(){
-    const body=document.getElementById('proDetailBody');if(!body)return;const ev=dayEvents(selectedKey),g=ev.filter(x=>x.kind==='gallery'),t=ev.filter(x=>x.kind==='tour'),head=headcount(selectedKey),cap=capacity(selectedKey),closed=GALLERY_CLOSED?.[selectedKey];
-    const group=(arr,kind,title)=>arr.length?`<section class="pro-group"><div class="pro-group-title ${kind}"><i class="pro-dot ${kind}"></i>${title} · ${arr.length}건</div><div class="pro-eventlist">${arr.map(e=>`<div class="pro-event ${kind}"><div class="pro-time">${esc(e.time)}</div><div><div class="pro-event-title">${esc(e.site)} &nbsp; ${esc(e.name)}</div><div class="pro-event-meta">${esc(e.meta||'상세 정보 없음')}</div></div><button class="pro-event-arr pro-booking-edit" type="button" data-pro-record-kind="${e.kind}" data-pro-record-key="${esc(selectedKey)}" data-pro-record-index="${e.idx}" aria-label="${esc(e.name)} 일정 수정">›</button><button class="pro-event-comment" type="button" aria-label="코멘트 수정" data-pro-comment-kind="${e.kind}" data-pro-record-key="${esc(selectedKey)}" data-pro-record-index="${e.idx}"><span>${esc(personMemos[e.kind+'_'+selectedKey+'_'+e.idx]||'')}</span></button></div>`).join('')}</div></section>`:'';
-    body.innerHTML=`<div class="pro-detail-date">${esc(label(selectedKey))}</div><div class="pro-statrow"><div class="pro-stat">${svg.cal}<span>일정 <b>${ev.length}건</b></span></div><div class="pro-stat">${svg.people}<span>${esc(calendarAttendanceLabel(selectedKey,ev))}</span></div></div>${closed?`<div class="pro-group"><div class="pro-group-title" style="color:#bd6074">휴관 / 이용불가</div><div class="pro-empty" style="padding:16px">${esc(closed)}</div></div>`:''}${group(g,'gallery','갤러리')}${group(t,'tour','투어')}${!ev.length&&!closed?'<div class="pro-empty">등록된 일정이 없습니다.</div>':''}<div class="pro-capacity"><span>정원 &nbsp;<b>${cap>0?cap+'명':'미설정'}${head>0?' · 현재 '+head+'명':''}</b></span><button type="button" id="proCapBtn">이 날짜 정원 설정 ›</button></div><div class="pro-actions"><button class="pro-add-gallery" id="proAddG" type="button">+ 갤러리 일정</button><button class="pro-add-tour" id="proAddT" type="button">+ 투어 일정</button><button class="pro-open-check" id="proOpenCheck" type="button">체크리스트 열기</button></div><div class="pro-secondary"><button id="proClosedBtn" type="button">${closed?'휴관 해제':'휴관 / 이용불가 지정'}</button></div>`;
+    const body=document.getElementById('proDetailBody');if(!body)return;
+    const source=detailKind&&detailFilter&&window.CalendarMobileBrowse?CalendarMobileBrowse.records(detailKind,detailFilter).filter(row=>row.key===selectedKey).map(row=>({...row,idx:row.index,raw:calendarServiceStore(row.kind)[selectedKey]?.[row.index]})):dayEvents(selectedKey);
+    const ev=source.filter(row=>!detailKind||row.kind===detailKind),g=ev.filter(x=>x.kind==='gallery'),l=ev.filter(x=>x.kind==='lounge'),t=ev.filter(x=>x.kind==='tour'),head=calendarAttendanceSummary(selectedKey,g).total,cap=capacity(selectedKey),closed=(!detailKind||detailKind==='gallery')?GALLERY_CLOSED?.[selectedKey]:'';
+    body.dataset.serviceKind=detailKind||'all';
+    const group=(arr,kind,title)=>arr.length?`<section class="pro-group" data-kind="${kind}"><div class="pro-group-title ${kind}"><i class="pro-dot ${kind}"></i>${title} · ${arr.length}건</div><div class="pro-eventlist">${arr.map(e=>`<div class="pro-event ${kind}"><div class="pro-time">${esc(e.time)}</div><div><div class="pro-event-title">${esc(e.site)} &nbsp; ${esc(e.name)}</div><div class="pro-event-meta">${esc(e.meta||'상세 정보 없음')}</div></div><button class="pro-event-arr pro-booking-edit" type="button" data-pro-record-kind="${e.kind}" data-pro-record-key="${esc(selectedKey)}" data-pro-record-index="${e.idx}" aria-label="${esc(e.name)} 일정 수정">›</button><button class="pro-event-comment" type="button" aria-label="코멘트 수정" data-pro-comment-kind="${e.kind}" data-pro-record-key="${esc(selectedKey)}" data-pro-record-index="${e.idx}"><span>${esc(personMemos[e.kind+'_'+selectedKey+'_'+e.idx]||'')}</span></button></div>`).join('')}</div></section>`:'';
+    body.innerHTML=`<div class="pro-detail-date">${esc(label(selectedKey))}${detailKind?' · '+calendarServiceLabel(detailKind):''}</div><div class="pro-statrow"><div class="pro-stat">${svg.cal}<span>일정 <b>${ev.length}건</b></span></div><div class="pro-stat">${svg.people}<span>${calendarServiceAttendanceMarkup(selectedKey,ev)}</span></div></div>${closed?`<div class="pro-group"><div class="pro-group-title" style="color:#bd6074">휴관 / 이용불가</div><div class="pro-empty" style="padding:16px">${esc(closed)}</div></div>`:''}${group(g,'gallery','갤러리')}${group(l,'lounge','라운지')}${group(t,'tour','투어')}${!ev.length&&!closed?'<div class="pro-empty">등록된 일정이 없습니다.</div>':''}<div class="pro-capacity"${detailKind&&detailKind!=='gallery'?' hidden':''}><span>갤러리 정원 &nbsp;<b>${cap>0?cap+'명':'미설정'}${head>0?' · 현재 '+head+'명':''}</b></span><button type="button" id="proCapBtn">이 날짜 정원 설정 ›</button></div><div class="pro-actions"><button class="pro-add-gallery" id="proAddG" type="button">+ 갤러리 일정</button><button class="pro-add-tour" id="proAddT" type="button">+ 투어 일정</button><button class="pro-open-check" id="proOpenCheck" type="button">체크리스트 열기</button></div><div class="pro-secondary"><button id="proClosedBtn" type="button">${closed?'휴관 해제':'휴관 / 이용불가 지정'}</button></div>`;
     document.getElementById('proCapBtn').onclick=()=>{previewKey=selectedKey;if(typeof openDateCapacitySettings==='function')openDateCapacitySettings()};
     document.getElementById('proAddG').onclick=()=>{previewKey=selectedKey;if(typeof addEntryFlow==='function')addEntryFlow('gallery')};
     document.getElementById('proAddT').onclick=()=>{previewKey=selectedKey;if(typeof addEntryFlow==='function')addEntryFlow('tour')};
     document.getElementById('proOpenCheck').onclick=openChecklist;
     document.getElementById('proClosedBtn').onclick=()=>{previewKey=selectedKey;if(typeof toggleClosedDay==='function')toggleClosedDay()};
   }
-  function select(k,open){selectedKey=k;previewKey=k;currentDateKey=k;try{if(typeof selectDate==='function')selectDate(k,false)}catch(e){}render();if(open&&matchMedia('(max-width:760px)').matches)openSheet()}
+  function select(k,open,kind=null,filter=null){detailKind=['gallery','lounge','tour'].includes(kind)?kind:null;detailFilter=filter;selectedKey=k;previewKey=k;currentDateKey=k;try{if(typeof selectDate==='function')selectDate(k,false)}catch(e){}render();if(open&&matchMedia('(max-width:760px)').matches)openSheet()}
   function openSheet(){document.body.classList.add('pro-sheet-open')}
   function closeSheet(){document.body.classList.remove('pro-sheet-open')}
   function openChecklist(){closeSheet();document.body.classList.add('pro-show-legacy');try{if(typeof selectDate==='function')selectDate(selectedKey,true)}catch(e){}}
@@ -7402,7 +7410,7 @@ body.pro-show-legacy .checklist-section,body.pro-show-legacy .car{display:block!
   function init(){
     ['applyRange','setThisMonth','setNextMonth','toggleCategory','toggleClosedFilter','onScheduleDataChanged','deleteEntry'].forEach(wrap);
     const originalPreview=window.openPreview;
-    window.openPreview=function(k){selectedKey=k;previewKey=k;currentDateKey=k;render();if(matchMedia('(max-width:760px)').matches)openSheet();};window.openPreview.__pro20=true;
+    window.openPreview=function(k,kind=null,filter=null){select(k,true,kind,filter);};window.openPreview.__pro20=true;
     render();window.addEventListener('resize',refreshSharedMobile);
   }
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
@@ -8630,11 +8638,11 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     box.dataset.v27AgendaSignature=signature;
     const groups=new Map();
     rows.forEach(x=>{const time=window.CalendarAvailability?.normalizeTime(x.time)||x.time,key=JSON.stringify([x.kind,time,x.site]);if(!groups.has(key))groups.set(key,{...x,time,visitors:[]});groups.get(key).visitors.push(x)});
-    const items=Array.from(groups.values()).sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(g=>`<section class="pro-time-group"><header><span class="pro-v27-kind ${g.kind}">${calendarServiceLabel(g.kind)}</span><time>${esc(g.time)}</time><strong>${esc(g.site)}</strong><small>${g.visitors.length}건</small></header><div>${g.visitors.map(x=>`<button type="button" class="pro-v27-agenda-row"><span class="pro-v27-agenda-main"><b>${esc(x.name)}</b><small>${esc(x.meta||'')}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}</div></section>`).join('');
-    const up=ups.length?`<div class="pro-v27-up-head"><strong>다가오는 일정</strong><span>다음 일정</span></div>${ups.map(x=>`<button type="button" class="pro-v27-up-row" data-key="${esc(x.key)}"><span class="pro-v27-up-date">${esc(compact(x.date))}</span><span class="pro-v27-kind ${x.kind}">${calendarServiceLabel(x.kind)}</span><span class="pro-v27-agenda-main"><b>${esc(x.time)} · ${esc(x.site)}</b><small>${esc(x.name)}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}`:'';
-    box.innerHTML=`<div class="pro-v27-agenda-head"><div class="pro-v27-agenda-title">${isToday?'<span class="pro-v27-today-chip">오늘</span>':''}<strong>${esc(fmt(d))}</strong><small class="pro-day-attendance-total">${esc(calendarAttendanceLabel(k,rows))}</small></div><span class="pro-v27-count">${rows.length}건</span></div>${closure}<div class="pro-v27-agenda-list">${items||'<div class="pro-v27-empty">등록된 일정이 없습니다.</div>'}${up}</div>`;
-    qa('.pro-v27-agenda-row',box).forEach(b=>b.onclick=()=>document.body.classList.add('pro-sheet-open'));
-    qa('.pro-v27-up-row',box).forEach(b=>b.onclick=()=>{const key=b.dataset.key,day=q(`.pro-day[data-key="${CSS.escape(key)}"]`);if(day){day.click()}else{try{const [m]=key.split('-').map(Number),base=d;let y=base.getFullYear();if(m<base.getMonth()+1)y++;const s=q('#rangeStart'),e=q('#rangeEnd');if(s)s.value=`${y}-${String(m).padStart(2,'0')}-01`;if(e)e.value=`${y}-${String(m).padStart(2,'0')}-${String(new Date(y,m,0).getDate()).padStart(2,'0')}`;if(typeof applyRange==='function')applyRange();setTimeout(()=>q(`.pro-day[data-key="${CSS.escape(key)}"]`)?.click(),100)}catch(err){}}});
+    const items=Array.from(groups.values()).sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(g=>`<section class="pro-time-group"><header><span class="pro-v27-kind ${g.kind}">${calendarServiceLabel(g.kind)}</span><time>${esc(g.time)}</time><strong>${esc(g.site)}</strong><small>${g.visitors.length}건</small></header><div>${g.visitors.map(x=>`<button type="button" class="pro-v27-agenda-row" data-service-kind="${x.kind}"><span class="pro-v27-agenda-main"><b>${esc(x.name)}</b><small>${esc(x.meta||'')}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}</div></section>`).join('');
+    const up=ups.length?`<div class="pro-v27-up-head"><strong>다가오는 일정</strong><span>다음 일정</span></div>${ups.map(x=>`<button type="button" class="pro-v27-up-row" data-key="${esc(x.key)}" data-service-kind="${x.kind}"><span class="pro-v27-up-date">${esc(compact(x.date))}</span><span class="pro-v27-kind ${x.kind}">${calendarServiceLabel(x.kind)}</span><span class="pro-v27-agenda-main"><b>${esc(x.time)} · ${esc(x.site)}</b><small>${esc(x.name)}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}`:'';
+    box.innerHTML=`<div class="pro-v27-agenda-head"><div class="pro-v27-agenda-title">${isToday?'<span class="pro-v27-today-chip">오늘</span>':''}<strong>${esc(fmt(d))}</strong><small class="pro-day-attendance-total">${calendarServiceAttendanceMarkup(k,rows)}</small></div><span class="pro-v27-count">${rows.length}건</span></div>${closure}<div class="pro-v27-agenda-list">${items||'<div class="pro-v27-empty">등록된 일정이 없습니다.</div>'}${up}</div>`;
+    qa('.pro-v27-agenda-row',box).forEach(b=>b.onclick=()=>window.openPreview?.(k,b.dataset.serviceKind));
+    qa('.pro-v27-up-row',box).forEach(b=>b.onclick=()=>{const key=b.dataset.key,day=q(`.pro-day[data-key="${CSS.escape(key)}"]`);if(day){day.click();window.openPreview?.(key,b.dataset.serviceKind)}else{try{const [m]=key.split('-').map(Number),base=d;let y=base.getFullYear();if(m<base.getMonth()+1)y++;const s=q('#rangeStart'),e=q('#rangeEnd');if(s)s.value=`${y}-${String(m).padStart(2,'0')}-01`;if(e)e.value=`${y}-${String(m).padStart(2,'0')}-${String(new Date(y,m,0).getDate()).padStart(2,'0')}`;if(typeof applyRange==='function')applyRange();setTimeout(()=>{q(`.pro-day[data-key="${CSS.escape(key)}"]`)?.click();window.openPreview?.(key,b.dataset.serviceKind)},100)}catch(err){}}});
   }
   function refresh(){if(!mobile()||busy)return;busy=true;try{decorateDays();renderAgenda()}finally{busy=false}}
   function schedule(){clearTimeout(timer);timer=setTimeout(refresh,30)}
@@ -12369,11 +12377,11 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
  function agenda(rows){
   if(!rows.length)return '<p class="mobile-browse-empty">해당 일정이 없습니다.</p>';
   const dates=new Map();rows.forEach(row=>{if(!dates.has(row.key))dates.set(row.key,[]);dates.get(row.key).push(row);});
-  return '<div class="mobile-browse-summary"><span>일정 '+rows.length+'건 · 방문일 '+dates.size+'일</span><span>'+esc(calendarAttendanceLabel('',rows))+'</span></div>'+[...dates].map(([key,items])=>{
+  return '<div class="mobile-browse-summary"><span>일정 '+rows.length+'건 · 방문일 '+dates.size+'일</span><span>'+calendarServiceAttendanceMarkup('',rows)+'</span></div>'+[...dates].map(([key,items])=>{
    const groups=new Map();items.forEach(item=>{const k=item.kind+'|'+item.site;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(item);});
-   return '<section class="mobile-browse-date"><h3>'+esc(key.replace('-','월 ')+'일')+'<small>'+esc(calendarAttendanceLabel(key,items))+' · '+items.length+'건</small></h3>'+[...groups.values()].map(group=>{
+   return '<section class="mobile-browse-date"><h3>'+esc(key.replace('-','월 ')+'일')+'<small>'+calendarServiceAttendanceMarkup(key,items)+' · '+items.length+'건</small></h3>'+[...groups.values()].map(group=>{
     const slots=new Map();group.forEach(row=>{const key=String(window.calendarTimeOrder?.(row.time)??row.time);if(!slots.has(key))slots.set(key,[]);slots.get(key).push(row);});
-    return '<section class="mobile-browse-site"><div class="mobile-browse-site-head"><b>'+esc(group[0].site)+'</b><span>'+ (calendarServiceLabel(group[0].kind))+'</span></div>'+[...slots.values()].map(slot=>'<div class="mobile-browse-time"><div><time>'+esc(window.calendarTimeLabel?.(slot[0].time)||slot[0].time)+'</time><small>'+slot.length+'건</small></div>'+slot.map(row=>'<div class="mobile-browse-entry" role="button" tabindex="0" data-list-day="'+esc(row.key)+'"><span><b>'+esc(row.name)+'</b><small>'+esc(row.meta)+'</small>'+(row.memo?'<small class="mobile-browse-memo">'+esc(row.memo)+'</small>':'')+'</span></div>').join('')+'</div>').join('')+'</section>';
+    return '<section class="mobile-browse-site"><div class="mobile-browse-site-head"><b>'+esc(group[0].site)+'</b><span>'+ (calendarServiceLabel(group[0].kind))+'</span></div>'+[...slots.values()].map(slot=>'<div class="mobile-browse-time"><div><time>'+esc(window.calendarTimeLabel?.(slot[0].time)||slot[0].time)+'</time><small>'+slot.length+'건</small></div>'+slot.map(row=>'<div class="mobile-browse-entry" role="button" tabindex="0" data-list-day="'+esc(row.key)+'" data-list-kind="'+row.kind+'"><span><b>'+esc(row.name)+'</b><small>'+esc(row.meta)+'</small>'+(row.memo?'<small class="mobile-browse-memo">'+esc(row.memo)+'</small>':'')+'</span></div>').join('')+'</div>').join('')+'</section>';
    }).join('')+'</section>';
   }).join('');
  }
@@ -12393,12 +12401,12 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
   let dialog=document.getElementById('mobileCategoryDateList');
   if(!dialog){dialog=document.createElement('dialog');dialog.id='mobileCategoryDateList';document.body.appendChild(dialog);}
   const rows=window.CalendarMobileBrowse.records(kind,filter);
-  const label=kind==='managers'?'담당별 현황':kind==='gallery'?'전체 갤러리 일정':kind==='tour'?'전체 투어 일정':kind==='lounge'?'🚗 전체 라운지 일정':'전체 일정';
+  const label=kind==='managers'?'담당별 현황':kind==='gallery'?'전체 갤러리 일정':kind==='tour'?'전체 투어 일정':kind==='lounge'?'🏢 전체 라운지 일정':'전체 일정';
   dialog.innerHTML='<div class="mobile-category-list-head"><strong>'+label+'</strong><button type="button" aria-label="닫기">×</button></div><div class="mobile-category-dates">'+(kind==='managers'?window.CalendarMobileBrowse.managers(rows):window.CalendarMobileBrowse.agenda(rows))+'</div>';
   dialog.querySelectorAll('[data-browse-manager]').forEach(button=>button.onclick=()=>window.calendarMobileDateList(button.dataset.browseKind,{manager:button.dataset.browseManager,site:button.dataset.browseSite,status:button.dataset.browseStatus}));
   dialog.querySelector('.mobile-category-list-head button').onclick=()=>dialog.close();
   dialog.querySelectorAll('[data-list-day]').forEach(row=>{
-   row.onclick=()=>{dialog.close();window.openPreview?.(row.dataset.listDay);};
+   row.onclick=()=>{dialog.close();window.openPreview?.(row.dataset.listDay,row.dataset.listKind,filter);};
    row.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();row.click();}};
   });
   if(!dialog.open){
@@ -16527,4 +16535,24 @@ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedul
 html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 12px!important;}
 html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl>div{min-width:0!important;grid-template-columns:42px minmax(0,1fr)!important;column-gap:6px!important;}
 html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dd{min-width:0!important;word-break:keep-all!important;overflow-wrap:break-word!important;}
+</style>
+
+<style id="mobile-lounge-detail-1208">
+@media(max-width:760px){
+ html body #proV27Schedule .pro-v27-agenda-head{align-items:flex-start!important;gap:8px!important;}
+ html body #proV27Schedule .pro-v27-agenda-title{min-width:0!important;flex:1 1 auto!important;flex-wrap:wrap!important;row-gap:5px!important;}
+ html body #proV27Schedule .pro-day-attendance-total{display:block!important;flex:1 0 100%!important;width:100%!important;max-width:100%!important;margin:0!important;white-space:normal!important;overflow:visible!important;text-overflow:clip!important;line-height:1.5!important;}
+ html body #proV27Schedule .pro-v27-count{flex:0 0 auto!important;white-space:nowrap!important;}
+ html body :is(#proV27Schedule,#proDetailBody,#mobileCategoryDateList) .mobile-service-attendance{display:flex!important;flex-wrap:wrap!important;align-items:baseline!important;gap:0 4px!important;min-width:0!important;max-width:100%!important;font-family:inherit!important;font-size:12px!important;font-weight:400!important;line-height:1.6!important;white-space:normal!important;word-break:keep-all!important;overflow-wrap:break-word!important;color:inherit!important;}
+ html body :is(#proV27Schedule,#proDetailBody,#mobileCategoryDateList) .mobile-service-attendance b{font-family:inherit!important;font-size:inherit!important;font-weight:600!important;}
+ html body :is(#proV27Schedule,#proDetailBody,#mobileCategoryDateList) .mobile-service-attendance small{font-family:inherit!important;font-size:inherit!important;font-weight:400!important;line-height:inherit!important;white-space:normal!important;color:inherit!important;}
+ html body #proDetailBody .pro-statrow{display:flex!important;flex-wrap:wrap!important;align-items:flex-start!important;gap:8px!important;}
+ html body #proDetailBody .pro-statrow>.pro-stat:has(.mobile-service-attendance){flex:1 0 100%!important;min-width:0!important;max-width:100%!important;height:auto!important;align-items:flex-start!important;border-radius:10px!important;}
+ html body #proDetailBody .pro-statrow>.pro-stat:has(.mobile-service-attendance)>span{display:block!important;min-width:0!important;white-space:normal!important;}
+ html body #proDetailBody .pro-capacity[hidden]{display:none!important;}
+ html body #mobileCategoryDateList .mobile-browse-summary{align-items:flex-start!important;flex-wrap:wrap!important;gap:7px!important;}
+ html body #mobileCategoryDateList .mobile-browse-summary>span:last-child{flex:1 0 100%!important;}
+ html body #mobileCategoryDateList .mobile-browse-date>h3{flex-wrap:wrap!important;gap:5px!important;}
+ html body #mobileCategoryDateList .mobile-browse-date>h3>small{min-width:0!important;white-space:normal!important;}
+}
 </style>
