@@ -9141,26 +9141,30 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   }
   function dayScheduleMarkup(date,events){
     if(!events.length)return '<div class="fd-summary-empty">등록된 일정이 없습니다.</div>';
-    const dayKey=(date.getMonth()+1)+'-'+date.getDate();
-    const sites=new Map();
-    events.forEach(event=>{
-      const site=String(event.site||'현장 미입력').trim();
-      if(!sites.has(site))sites.set(site,new Map());
-      const slots=sites.get(site),time=String(event.time||'시간 미입력').trim();
-      // Keep the stored time label; group equivalent Korean/colon time formats.
-      const normalized=time.replace(/시\s*/g,':').replace(/분/g,'').replace(/\s+/g,'').replace(/:$/,':00');
-      const key=event.kind+'|'+normalized;
-      if(!slots.has(key))slots.set(key,{time,kind:event.kind,events:[]});
-      slots.get(key).events.push(event);
-    });
-    const serviceTitle=kind=>{const icon=calendarServiceIcon(kind),label=String(calendarServiceLabel(kind));return label.includes(icon.replace(/\uFE0F/g,''))?label:icon+' '+label;};
-    const groupOf=site=>window.CalendarLoungePolicy?.groupForSite(site)||'';
-    const siteOrder=site=>groupOf(site)==='1단지'?0:groupOf(site)==='14단지'?1:2;
-    return [...sites].sort(([a],[b])=>siteOrder(a)-siteOrder(b)).map(([site,slots])=>{
-      const total=[...slots.values()].reduce((n,slot)=>n+slot.events.length,0);
-      return `<section class="day-site-group" data-site-group="${esc(groupOf(site))}"><div class="day-site-heading"><h3>${esc(site)}</h3><span>${total}건</span></div><div class="day-roster-columns"><span>시간</span><span>방문자 명단</span></div>${[...slots.values()].map(slot=>`<section class="day-time-group ${esc(slot.kind)}"><h4><time>${esc(slot.time)}</time><span class="day-service-label" data-service-kind="${esc(slot.kind)}">${esc(serviceTitle(slot.kind))}</span><small>${slot.events.length}건</small></h4><div class="day-time-members">${slot.events.map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true})).join('')}</div></section>`).join('')}</section>`;
-    }).join('');
+    const dayKey=(date.getMonth()+1)+'-'+date.getDate(),cards=new Map();
+    const closures=events.filter(event=>event.kind==='closed').map(event=>`<section class="day-compact-closure"><strong>${esc(event.site)} · 휴관</strong><p>${esc(event.name)}</p></section>`).join('');
+    for(const event of events){
+      if(!['gallery','lounge','tour'].includes(event.kind))continue;
+      const site=String(event.site||'현장 미입력').trim(),id=JSON.stringify([site,event.kind]);
+      if(!cards.has(id))cards.set(id,{site,kind:event.kind,slots:new Map()});
+      const card=cards.get(id),time=String(event.time||'시간 미입력').trim(),normalized=window.CalendarAvailability?.normalizeTime(time)||time;
+      if(!card.slots.has(normalized))card.slots.set(normalized,{time,events:[]});card.slots.get(normalized).events.push(event);
+    }
+    const siteOrder=site=>{const group=window.CalendarLoungePolicy?.groupForSite(site);return group==='1단지'?0:group==='14단지'?1:2;};
+    const kindOrder={gallery:0,lounge:1,tour:2},labels={gallery:'갤러리',lounge:'라운지',tour:'투어'};
+    const ordered=items=>{
+      if(!window.CalendarVisitorOrder)return items;
+      const rows=items.map(event=>{const row=document.createElement('tr');row.dataset.rowkey=event.kind+'_'+dayKey+'_'+event.idx;row.__visitorEvent=event;return row;});
+      CalendarVisitorOrder.sortRows(rows);return rows.map(row=>row.__visitorEvent);
+    };
+    return closures+[...cards.values()].sort((a,b)=>siteOrder(a.site)-siteOrder(b.site)||a.site.localeCompare(b.site,'ko')||kindOrder[a.kind]-kindOrder[b.kind]).map(card=>
+      `<section class="day-compact-site" data-site="${esc(card.site)}" data-kind="${card.kind}"><header><h3>${esc(card.site)}</h3><span>${calendarServiceIcon(card.kind)} ${labels[card.kind]}</span></header>${[...card.slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(slot=>{
+        const n=calendarAttendanceSummary(dayKey,slot.events);
+        return `<section class="day-compact-time"><h4><time>${esc(slot.time)}</time><span>${n.primary}팀 · <b>${n.total}명</b></span></h4><div class="day-compact-list">${ordered(slot.events).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true})).join('')}</div></section>`;
+      }).join('')}</section>`
+    ).join('');
   }
+
   function openDaySchedule(k){
     const date=parseKey(k,viewDate.getFullYear()),events=rawEvents(k);
     let dialog=document.getElementById('fdDaySchedulePopup');
@@ -10915,16 +10919,16 @@ html.calendar-unlocked #lockScreen{display:none!important;}
     const sub=v?[value(v.ho),value(v.plus)?'동반 '+v.plus:'',value(v.spot),value(v.manager)?'담당 '+v.manager:''].filter(Boolean):[event.meta||''];
     const attrs=editable?` data-booking-kind="${kind}" data-booking-key="${escape(key)}" data-booking-index="${event.idx}" title="더블클릭하여 일정 수정"`:'';
     if(options.dayRoster){
-      const field=(label,text)=>value(text)?`<span class="day-visitor-field"><small>${escape(label)}</small><span>${escape(value(text))}</span></span>`:'';
-      const companion=parseCompanionCount(v?.plus)>0?String(value(v?.plus)).replace(/(\d)\s*명\s*\(/g,'$1명 ('):'';
-      const reader=memo&&window.CalendarMemoReader?CalendarMemoReader.markup(memo,CalendarMemoReader.identity(kind,key,v))
-        .replace('booking-memo calendar-memo-reader','booking-memo calendar-memo-reader day-visitor-memo')
-        .replace(/<summary>[\s\S]*?<\/summary>/,`<summary aria-label="${escape(event.name)} 메모"><span class="day-memo-closed-label">메모 보기</span><span class="day-memo-open-label">메모 닫기</span></summary>`):'';
-      return `<article class="booking-event booking-event-wide day-visitor-card ${escape(kind)}${reader?' has-visitor-memo':''}">
-        <div class="booking-copy"><div class="day-visitor-header"><b class="day-visitor-name">${escape(event.name)}</b>${value(v?.spot)?`<span class="day-visitor-transport">${escape(value(v.spot))}</span>`:''}</div>
-        <div class="day-visitor-info">${field('동호수',v?.ho)}${field('담당',v?.manager)}</div>
-        ${companion?`<div class="day-visitor-companion"><small>동반</small><span>${escape(companion)}</span></div>`:''}</div>${reader}
-      </article>`;
+      const extra=parseCompanionCount(v?.plus),head=1+extra,companion=extra?String(value(v?.plus)).replace(/(\d)\s*명\s*\(/g,'$1명 ('):'';
+      const method=String(value(v?.spot)||'—'),manager=String(value(v?.manager)||'미지정');
+      const field=(label,text)=>`<div><dt>${escape(label)}</dt><dd>${escape(value(text)||'—')}</dd></div>`;
+      const memoId=memo?window.CalendarMemoReader?.identity(kind,key,v):'';
+      return `<details class="day-compact-visitor" data-visitor-kind="${kind}" data-visitor-index="${event.idx}">
+        <summary><b class="day-compact-name">${escape(event.name)}</b><span class="day-compact-meta"><span class="day-compact-method">${escape(method)}</span> <span class="day-compact-manager">담당 ${escape(manager)}</span></span><span class="day-compact-count"><b>${head}명</b>${extra?`<small>동반 ${extra}명</small>`:''}</span><span class="day-compact-chevron" aria-hidden="true">›</span></summary>
+        <div class="day-compact-detail"><dl>${field('동호수',v?.ho)}${field('담당',v?.manager)}${field('방법',v?.spot)}${field('동반',companion)}</dl>
+          ${memo?`<section class="day-compact-note" data-memo-id="${escape(memoId||'')}"><h5>메모·비고</h5><div class="calendar-memo-copy">${CalendarLoungeDisplay.memoHtml(memo)}</div></section>`:''}
+        </div>
+      </details>`;
     }
 
     return `<article class="booking-event ${date?'booking-event-wide':'booking-event-compact'} ${escape(kind)}"${attrs}>
@@ -16288,4 +16292,239 @@ html body #fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo[open] .day-me
 html body #fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo:not([open])>.calendar-memo-panel{display:none!important;}
 html body #fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo[open]>.calendar-memo-panel{display:block!important;margin-top:9px!important;padding:10px 12px!important;border:1px solid #dce7eb!important;border-radius:6px!important;background:#f7fafb!important;}
 html body #fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo .calendar-memo-copy{font-size:12px!important;line-height:1.8!important;color:#536f80!important;}
+</style>
+
+<style id="calendar-day-roster-table-1208">
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup{
+ width:min(840px,calc(100vw - 32px))!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-head{
+ position:relative!important;padding:16px 64px 16px 18px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-head>button[aria-label]{
+ position:absolute!important;top:14px!important;right:14px!important;margin:0!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup #fdDayScheduleTitle{
+ font-size:20px!important;line-height:28px!important;row-gap:10px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-attendance-total{
+ gap:6px 24px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-service-attendance,
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-service-attendance>span{
+ font-size:14px!important;line-height:24px!important;color:#405d70!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-service-attendance>b{
+ font-size:17px!important;line-height:24px!important;color:#23495f!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-service-attendance>small{
+ font-size:12px!important;line-height:24px!important;color:#637c8c!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body{
+ display:grid!important;grid-template-columns:minmax(0,1fr)!important;padding:14px!important;gap:14px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-roster-columns{display:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-group{
+ display:block!important;background:#fff!important;border-bottom:0!important;
+ --visitor-cols:minmax(160px,1fr) 106px 86px 54px 64px;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-group>h4{
+ display:flex!important;flex-direction:row!important;align-items:center!important;justify-content:flex-start!important;
+ gap:10px!important;margin:0!important;padding:10px 14px!important;border:0!important;border-bottom:1px solid #dae4eb!important;
+ background:#eef4f7!important;text-align:left!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-group>h4 .day-service-label{
+ order:0!important;font-size:14px!important;font-weight:650!important;line-height:22px!important;color:#315c70!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-group>h4 time{
+ order:1!important;font-size:16px!important;font-weight:650!important;line-height:22px!important;color:#28536a!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-group>h4 small{
+ display:inline!important;order:2!important;margin-left:auto!important;font-size:12px!important;font-weight:400!important;line-height:22px!important;color:#6b8291!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-members{padding:0!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-column-head{
+ display:grid!important;grid-template-columns:var(--visitor-cols)!important;column-gap:12px!important;
+ box-sizing:border-box!important;padding:8px 14px!important;border-bottom:1px solid #e0e7ec!important;
+ background:#fafcfd!important;font-size:12px!important;font-weight:500!important;line-height:20px!important;color:#718591!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-column-head>span:not(:first-child){text-align:center!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-members .day-visitor-card{
+ display:grid!important;grid-template-columns:var(--visitor-cols)!important;align-items:center!important;
+ gap:0 12px!important;min-height:58px!important;position:relative!important;box-sizing:border-box!important;
+ margin:0!important;padding:12px 14px!important;border:0!important;border-bottom:1px solid #e5ebef!important;background:#fff!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-members .day-visitor-card:nth-of-type(even){background:#f8fafc!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-card>.booking-copy{display:contents!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-header{
+ display:block!important;grid-column:1!important;grid-row:1!important;min-width:0!important;min-height:0!important;padding:0!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-name{
+ display:block!important;font-size:16px!important;font-weight:700!important;line-height:24px!important;color:#203f54!important;
+ overflow-wrap:anywhere!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-companion{
+ display:flex!important;align-items:baseline!important;gap:5px!important;margin:3px 0 0!important;
+ font-size:13px!important;font-weight:400!important;line-height:21px!important;color:#546f80!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-companion>small{
+ font-size:12px!important;line-height:21px!important;color:#7c8e9a!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-visitor-unit,.day-visitor-manager,.day-visitor-transport){
+ display:block!important;grid-row:1!important;min-width:0!important;width:auto!important;margin:0!important;padding:0!important;
+ border:0!important;border-radius:0!important;background:none!important;text-align:center!important;
+ font-size:14px!important;font-weight:400!important;line-height:22px!important;color:#3e5c6e!important;overflow-wrap:anywhere!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-unit{grid-column:2!important;font-variant-numeric:tabular-nums!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-manager{grid-column:3!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-transport{grid-column:4!important;font-size:13px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-visitor-unit,.day-visitor-manager,.day-visitor-transport)>small{display:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-visitor-unit,.day-visitor-manager,.day-visitor-transport)>span{font-size:inherit!important;line-height:inherit!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-no-memo{
+ grid-column:5!important;grid-row:1!important;display:block!important;text-align:center!important;font-size:13px!important;color:#b0bdc6!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo{
+ display:block!important;grid-column:5!important;grid-row:1!important;width:100%!important;
+ min-height:28px!important;margin:0!important;padding:0!important;border:0!important;background:none!important;box-shadow:none!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo>summary{
+ position:absolute!important;top:12px!important;right:14px!important;display:flex!important;justify-content:center!important;align-items:center!important;
+ box-sizing:border-box!important;width:64px!important;height:28px!important;min-height:28px!important;margin:0!important;padding:0 5px!important;
+ border:1px solid #cbd8e1!important;border-radius:5px!important;background:#fff!important;color:#4f6c80!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo>summary>span{
+ font-size:12px!important;line-height:26px!important;color:#4f6c80!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo[open]{
+ grid-column:1/-1!important;grid-row:2!important;min-height:0!important;margin-top:10px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo[open]>.calendar-memo-panel{
+ margin:0!important;padding:12px 14px!important;background:#fff!important;border-color:#d4e1e9!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo .calendar-memo-copy{
+ font-size:14px!important;line-height:1.85!important;color:#405f72!important;
+}
+@media(max-width:680px){
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup{width:calc(100vw - 20px)!important;max-width:calc(100vw - 20px)!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-head{padding:12px 58px 12px 14px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-head>button[aria-label]{top:12px!important;right:12px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup #fdDayScheduleTitle{font-size:18px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-attendance-total{gap:4px!important;flex-direction:column!important;align-items:flex-start!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body{padding:10px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-column-head{display:none!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-time-members .day-visitor-card{grid-template-columns:minmax(0,1fr) 64px!important;column-gap:8px!important;padding:12px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-card>.booking-copy{display:grid!important;grid-column:1/-1!important;grid-row:1!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;gap:3px 10px!important;min-width:0!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-header{grid-column:1/-1!important;padding-right:72px!important;margin-bottom:2px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-unit{grid-column:1!important;grid-row:2!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-manager{grid-column:2!important;grid-row:2!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-transport{grid-column:1/-1!important;grid-row:3!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-visitor-unit,.day-visitor-manager,.day-visitor-transport){text-align:left!important;font-size:13px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-visitor-unit,.day-visitor-manager,.day-visitor-transport)>small{display:inline!important;margin-right:5px!important;color:#8596a2!important;font-size:12px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-no-memo{grid-column:2!important;grid-row:1!important;align-self:start!important;line-height:28px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo{grid-column:2!important;grid-row:1!important;min-width:0!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo>summary{right:12px!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo>summary>span::before{content:'메모 '!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-visitor-memo[open]{grid-column:1/-1!important;grid-row:2!important;}
+}
+
+</style>
+
+<style id="calendar-day-compact-1208">
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup{
+ width:min(840px,calc(100vw - 32px))!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup:has(.day-compact-site:only-child){width:min(620px,calc(100vw - 32px))!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup:has(.fd-summary-empty){width:min(480px,calc(100vw - 32px))!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body{
+ display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;align-items:start!important;
+ gap:14px!important;padding:14px!important;background:#f5f8fa!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body:has(>.day-compact-site:only-child){grid-template-columns:minmax(0,1fr)!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site{
+ min-width:0!important;box-sizing:border-box!important;border:1px solid #d4e0e8!important;border-radius:7px!important;
+ background:#fff!important;overflow:hidden!important;box-shadow:none!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header{
+ display:flex!important;flex-direction:row!important;flex-wrap:nowrap!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;text-align:left!important;
+ position:static!important;width:100%!important;min-height:36px!important;height:auto!important;box-sizing:border-box!important;margin:0!important;padding:8px 11px!important;
+ border:0!important;border-bottom:1px solid #dce5ec!important;border-radius:0!important;background:#edf3f7!important;background-image:none!important;box-shadow:none!important;overflow:visible!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header::before,
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header::after,
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header h3::before,
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header h3::after{display:none!important;content:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site h3{
+ display:block!important;position:static!important;margin:0!important;padding:0!important;min-width:0!important;border:0!important;border-radius:0!important;background:none!important;box-shadow:none!important;font-size:14px!important;font-weight:650!important;line-height:20px!important;color:#35566c!important;overflow-wrap:anywhere!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header>span{
+ flex:0 0 auto!important;margin:0!important;padding:0!important;font-size:12px!important;line-height:20px!important;color:#617b8b!important;white-space:nowrap!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time{margin:0!important;padding:0!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time>h4{
+ display:flex!important;align-items:center!important;justify-content:space-between!important;gap:10px!important;
+ margin:0!important;padding:8px 11px!important;border-bottom:1px solid #e5ebef!important;background:#fff!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time+ .day-compact-time{border-top:1px solid #dce5ec!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time>h4>time{
+ font-size:14px!important;font-weight:650!important;line-height:20px!important;color:#315b72!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time>h4>span{
+ font-size:11px!important;font-weight:400!important;line-height:20px!important;color:#8496a2!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-time>h4 b{font-size:12px!important;font-weight:600!important;color:#426a80!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-list{padding:0 10px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor{
+ display:block!important;min-width:0!important;margin:0!important;padding:0!important;border:0!important;border-bottom:1px solid #e9eef2!important;background:#fff!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor:last-child{border-bottom:0!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary{
+ display:grid!important;grid-template-columns:minmax(72px,1fr) minmax(0,1.45fr) max-content 10px!important;
+ align-items:center!important;gap:7px!important;min-height:46px!important;box-sizing:border-box!important;
+ position:relative!important;margin:0!important;padding:9px 0!important;border:0!important;list-style:none!important;cursor:pointer!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary::-webkit-details-marker{display:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary::marker{content:''!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary:hover{background:#f8fbfd!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary:focus-visible{outline:2px solid #6a97b3!important;outline-offset:-2px!important;border-radius:4px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-name{
+ min-width:0!important;font-size:15px!important;font-weight:650!important;line-height:22px!important;color:#284b62!important;word-break:keep-all!important;overflow-wrap:anywhere!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-meta{
+ min-width:0!important;font-size:12px!important;font-weight:400!important;line-height:20px!important;color:#6c8392!important;word-break:keep-all!important;overflow-wrap:anywhere!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-count{
+ display:flex!important;flex-direction:column!important;align-items:flex-end!important;gap:0!important;font-variant-numeric:tabular-nums!important;white-space:nowrap!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-count>b{font-size:14px!important;font-weight:600!important;line-height:21px!important;color:#426a80!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-count>small{font-size:10px!important;font-weight:400!important;line-height:16px!important;color:#879aa6!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-chevron{font-size:20px!important;line-height:22px!important;color:#a1b1bb!important;transform-origin:center!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor[open] .day-compact-chevron{transform:rotate(90deg)!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor:not([open])>.day-compact-detail{display:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail{
+ display:block!important;box-sizing:border-box!important;min-width:0!important;margin:0 0 10px!important;padding:11px!important;
+ border:1px solid #e0e8ee!important;border-radius:5px!important;background:#f8fbfd!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl{display:grid!important;gap:6px!important;margin:0!important;padding:0!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl>div{display:grid!important;grid-template-columns:48px minmax(0,1fr)!important;gap:7px!important;align-items:baseline!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dt{font-size:12px!important;line-height:20px!important;font-weight:400!important;color:#8396a3!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dd{margin:0!important;font-size:13px!important;line-height:20px!important;color:#47687c!important;overflow-wrap:anywhere!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-note{margin:10px 0 0!important;padding-top:10px!important;border-top:1px solid #dfe8ee!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-note h5{margin:0 0 5px!important;font-size:12px!important;line-height:20px!important;font-weight:600!important;color:#6c8594!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-note .calendar-memo-copy{font-size:13px!important;line-height:1.85!important;color:#45667b!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-closure{grid-column:1/-1!important;padding:12px!important;border:1px solid #ead7db!important;border-radius:6px!important;background:#fbf5f6!important;color:#99616e!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-closure p{margin:5px 0 0!important;}
+@media(max-width:700px){
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup{width:calc(100vw - 20px)!important;max-width:calc(100vw - 20px)!important;}
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body{grid-template-columns:minmax(0,1fr)!important;padding:10px!important;}
+}
+
+</style>
+
+<style id="calendar-day-compact-align-1208">
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-visitor>summary{grid-template-columns:minmax(72px,1fr) minmax(0,1.45fr) 48px 10px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-meta{display:grid!important;grid-template-columns:28px minmax(0,1fr)!important;align-items:baseline!important;gap:7px!important;text-align:left!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-compact-method,.day-compact-manager){display:block!important;min-width:0!important;font-size:inherit!important;line-height:inherit!important;text-align:left!important;overflow-wrap:anywhere!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:8px 12px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dl>div{min-width:0!important;grid-template-columns:42px minmax(0,1fr)!important;column-gap:6px!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-detail dd{min-width:0!important;word-break:keep-all!important;overflow-wrap:break-word!important;}
 </style>
