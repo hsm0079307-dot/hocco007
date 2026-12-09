@@ -196,11 +196,12 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
  const json=new Set(keys.slice(0,6).concat('calendar_site_availability_v1','calendar_memo_marks_v1','calendar_visitor_order_v1'));
  const native={get:Storage.prototype.getItem,set:Storage.prototype.setItem,remove:Storage.prototype.removeItem};
  const today=()=>{const s=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());return new Date(s+'T12:00:00');};
- let initial=today();
- try{const requested=sessionStorage.getItem('calendar_open_month_v1');sessionStorage.removeItem('calendar_open_month_v1');if(/^\d{4}-\d{2}-\d{2}$/.test(requested||''))initial=new Date(requested+'T12:00:00');}catch{}
+ let initial=today(),requestedMonth='';
+ try{const requested=sessionStorage.getItem('calendar_open_month_v1');sessionStorage.removeItem('calendar_open_month_v1');if(/^\d{4}-\d{2}-\d{2}$/.test(requested||'')){initial=new Date(requested+'T12:00:00');requestedMonth=requested;}}catch{}
  const year=initial.getFullYear(),yearly=new Set(keys.slice(0,3).concat('capacity_date_override_v1','calendar_site_availability_v1','calendar_memo_marks_v1','calendar_visitor_order_v1'));
  const actual=k=>yearly.has(k)?'calendar_year_'+year+':'+k:k,missing='__calendar_cloud_removed_v1__';
- const F={keys,json,native,year,initial,today,applying:false,ready:false,onChange:null};
+ const F={keys,json,native,year,initial,today,requestedMonth,applying:false,ready:false,onChange:null};
+ try{const saved=JSON.parse(sessionStorage.getItem('calendar_month_navigation_view_v1')||'null');sessionStorage.removeItem('calendar_month_navigation_view_v1');if(requestedMonth&&saved?.date===requestedMonth)F.navigationView=saved;}catch{}
  Storage.prototype.getItem=function(k){
   if(this!==localStorage||!keys.includes(String(k)))return native.get.call(this,k);
   const value=native.get.call(this,actual(String(k)));
@@ -217,7 +218,7 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
  };
  F.readValues=()=>{const out={};for(const key of keys){const raw=localStorage.getItem(key);if(raw!==null){try{out[key]=json.has(key)?JSON.parse(raw):raw;}catch{throw Error('이 기기에 저장된 자료 형식을 확인해주세요.');}}}return out;};
  F.writeValues=values=>{for(const key of keys){if(Object.hasOwn(values,key))localStorage.setItem(key,json.has(key)?JSON.stringify(values[key]):String(values[key]));else localStorage.removeItem(key);}};
- F.navigateYear=date=>{try{sessionStorage.setItem('calendar_open_month_v1',date);}catch{}location.reload();};
+ F.navigateYear=date=>{if(F.navigating)return;F.navigating=true;try{sessionStorage.setItem('calendar_open_month_v1',date);sessionStorage.setItem('calendar_month_navigation_view_v1',JSON.stringify({date,site:window.calendarDesktopSiteFilter?.()||'',services:window.calendarDesktopFilterState?.()||{}}));}catch{}location.reload();};
  window.CalendarFoundation=F;
  window.calendarToday=()=>new Date(F.initial);
 })();
@@ -439,6 +440,11 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
 })(typeof window==='undefined'?globalThis:window);
 
 </script>
+<style id="calendar-month-startup-1209">
+html.calendar-month-starting{background:#edf3f6!important;}
+html.calendar-month-starting body{opacity:0!important;pointer-events:none!important;}
+@media screen and (min-width:761px){#adminToolbar{display:none!important;}}
+</style>
 <script id="calendar-auth">(()=>{
  'use strict';
  const viewKey='calendar_view_session_v1',ownerKey='calendar_owner_session_v1',endpoint='https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/password-access';
@@ -455,6 +461,23 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
  function rememberOwner(session){sessionStorage.setItem(ownerKey,JSON.stringify(session));window.dispatchEvent(new Event('calendar-access-changed'));return session;}
  async function authenticate(password){const result=await login('calendar',password);sessionStorage.removeItem(ownerKey);sessionStorage.setItem(viewKey,JSON.stringify(result));window.dispatchEvent(new Event('calendar-access-changed'));return result;}
  window.CalendarAuthentication={current,authenticate,authorizeOwner:async password=>rememberOwner(await login('admin',password)),rememberOwner,logoutOwner(){sessionStorage.removeItem(ownerKey);window.dispatchEvent(new Event('calendar-access-changed'));}};
+
+ // Resume only an intentional year/month navigation with an existing valid session.
+ if(window.CalendarFoundation?.requestedMonth&&current()){
+  document.documentElement.classList.add('calendar-unlocked','calendar-month-starting');document.documentElement.setAttribute('data-calendar-unlocked','1');
+  document.addEventListener('DOMContentLoaded',()=>{
+   if(!current()){document.documentElement.classList.remove('calendar-unlocked','calendar-month-starting');document.documentElement.removeAttribute('data-calendar-unlocked');return;}
+   const lock=document.getElementById('lockScreen'),app=document.getElementById('appRoot');
+   if(lock){if(lock.open)lock.close();lock.hidden=true;lock.setAttribute('aria-hidden','true');}
+   if(app){app.hidden=false;app.style.removeProperty('display');}
+   window.dispatchEvent(new Event('calendar-access-changed'));window.dispatchEvent(new Event('calendar-entrance-unlocked'));window.dispatchEvent(new Event('resize'));
+   // Every inline layout patch and DOMContentLoaded initializer finishes before revealing the new month.
+   requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    document.documentElement.classList.remove('calendar-month-starting');
+    window.dispatchEvent(new Event('calendar-month-ready'));
+   }));
+  },{once:true});
+ }
 })();</script>
 
 
@@ -3167,6 +3190,7 @@ function applyRange(){
   if(s > e){ errEl.textContent = "종료일이 시작일보다 빠릅니다."; return; }
   if(s.slice(0,4)!==e.slice(0,4)){errEl.textContent="연도가 다른 기간은 연도별로 선택해주세요.";return;}
   errEl.textContent = "";
+  if(Number(s.slice(0,4))!==CalendarFoundation.year){CalendarFoundation.navigateYear(s);return;}
   range = {start:s, end:e};
   persistRange();
   buildCalendarArea();
@@ -8941,6 +8965,8 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     empty:'<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2.3"></rect><path d="M8 3v4M16 3v4M4 10h16"></path></svg>'
   };
   let app,selectedKey='',viewDate=null,siteFilter='',showGallery=true,showTour=true,showLounge=true;
+  const restoredView=window.CalendarFoundation?.navigationView;
+  if(restoredView){siteFilter=['목동1단지','목동14단지','타현장'].includes(restoredView.site)?restoredView.site:'';showGallery=restoredView.services?.gallery!==false;showTour=restoredView.services?.tour!==false;showLounge=restoredView.services?.lounge!==false;}
   const fdLegendPreferenceKey='calendar_desktop_legend_visible_v1';
   let fdShowLegend=true;try{fdShowLegend=localStorage.getItem(fdLegendPreferenceKey)!=='0';}catch{}
   window.calendarDesktopFilterState=()=>({gallery:showGallery,tour:showTour,lounge:showLounge});
@@ -8992,7 +9018,10 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   function expected(k){try{return typeof computeDateHeadcount==='function'?computeDateHeadcount(k):((GALLERY_ROWS?.[k]||[]).length+(TOUR_ROWS?.[k]||[]).length+(LOUNGE_ROWS?.[k]||[]).length)}catch(e){return 0}}
   function monthKeys(y,m){const out=[];const n=new Date(y,m+1,0).getDate();for(let d=1;d<=n;d++)out.push((m+1)+'-'+d);return out}
   function setMonth(d){
-    viewDate=new Date(d.getFullYear(),d.getMonth(),1);
+    if(CalendarFoundation.navigating)return;
+    const next=new Date(d.getFullYear(),d.getMonth(),1);
+    if(next.getFullYear()!==CalendarFoundation.year){CalendarFoundation.navigateYear(iso(next));return;}
+    viewDate=next;
     const s=q('#rangeStart'),e=q('#rangeEnd');
     if(s&&e){s.value=iso(viewDate);e.value=iso(new Date(viewDate.getFullYear(),viewDate.getMonth()+1,0));try{if(typeof applyRange==='function')applyRange()}catch(err){}}
     const keys=monthKeys(viewDate.getFullYear(),viewDate.getMonth());
@@ -9001,6 +9030,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     render();
   }
   function select(k){
+    if(CalendarFoundation.navigating)return;
     selectedKey=k;currentDateKey=k;previewKey=k;
     renderCalendar();renderDetail();renderSummary();
     selectDate(k,false);
@@ -9038,7 +9068,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       <main class="fd-content">
         <div class="fd-grid">
           <div class="fd-left-stack"><section class="fd-panel fd-calendar-panel"><div class="fd-cal-top">        <div class="fd-controlbar">
-          <div class="fd-month-nav"><button class="fd-iconbtn" id="fdPrev" type="button">‹</button><div class="fd-month-title" id="fdMonthTitle"></div><button class="fd-iconbtn" id="fdNext" type="button">›</button><button class="fd-today" id="fdToday" type="button">오늘</button></div>
+          <div class="fd-calendar-heading"><div id="fdSelectedSite"></div><div class="fd-month-nav"><button class="fd-iconbtn" id="fdPrev" type="button" aria-label="이전 달">‹</button><div class="fd-month-title" id="fdMonthTitle"></div><button class="fd-iconbtn" id="fdNext" type="button" aria-label="다음 달">›</button><button class="fd-today" id="fdToday" type="button">오늘</button></div><div id="fdHeadingLegend"></div></div>
           <div class="fd-filterline"><button type="button" id="fdFoldPastBtn" aria-pressed="false" aria-controls="fdDays">지난 날짜 접기</button><button type="button" id="fdAvailableBtn" title="가능 날짜와 시간 설정"><i aria-hidden="true"></i>가능</button><div class="fd-filter-wrap"><button type="button" class="fd-filter-btn" id="fdFilterBtn">${icons.tune}<span>필터</span><i class="fd-filter-dot" aria-hidden="true"></i></button><div class="fd-filter-menu" id="fdFilterMenu"><div id="fdFilters"></div></div></div></div>
         </div>
 <span id="fdMonthHint"></span></div><div class="fd-cal"><div class="fd-weekdays"><div class="fd-weekday">월</div><div class="fd-weekday">화</div><div class="fd-weekday">수</div><div class="fd-weekday">목</div><div class="fd-weekday">금</div><div class="fd-weekday sat">토</div><div class="fd-weekday sun">일</div></div><div class="fd-days" id="fdDays"></div></div></section></div>
@@ -9110,7 +9140,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     return {...info,selected};
   }
   function renderCalendar(){
-    const days=q('#fdDays');if(!days||!viewDate)return;days.classList.toggle('fd-single-site',!!siteFilter&&siteFilter!=='타현장');days.innerHTML='';const next=renderNextWeekControls();days.classList.toggle('has-extra-weeks',next.selected.size>0);days.style.removeProperty('grid-template-rows');
+    const days=q('#fdDays');if(!days||!viewDate)return;days.classList.toggle('fd-single-site',!!siteFilter&&siteFilter!=='타현장');const visibleServices=Object.entries(calendarDesktopFilterState()).filter(([,visible])=>visible).map(([kind])=>kind);days.dataset.singleService=visibleServices.length===1?visibleServices[0]:'';days.innerHTML='';const next=renderNextWeekControls();days.classList.toggle('has-extra-weeks',next.selected.size>0);days.style.removeProperty('grid-template-rows');
     const y=viewDate.getFullYear(),m=viewDate.getMonth(),first=new Date(y,m,1),start=new Date(y,m,1-(first.getDay()+6)%7),todayD=new Date();todayD.setHours(0,0,0,0);
     const weeks=Math.max(5,Math.ceil(((first.getDay()+6)%7+new Date(y,m+1,0).getDate())/7));
     const toggle=q('#fdFoldPastBtn');
@@ -9255,7 +9285,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     const fmenu=q('#fdFilterMenu');q('#fdFilterBtn').onclick=e=>{e.stopPropagation();fmenu.classList.toggle('on')};
     const admin=q('#fdAdminMenu');q('#fdAdminBtn').onclick=e=>{e.stopPropagation();admin.classList.toggle('on')};admin.addEventListener('click',e=>{const b=e.target.closest('[data-admin]');if(!b)return;admin.classList.remove('on');const a=b.dataset.admin;try{if(a==='save')saveCalendarData();else if(a==='capacity')openCapacitySettings();else if(a==='excel')exportExcel();else if(a==='print')window.print();else if(a==='backup')backupScheduleData();else if(a==='restore')restoreScheduleDataPrompt();else if(a==='password')changePassword();else if(a==='print-all')printAllDates();else if(a==='home-guide')showHomeScreenGuide()}catch(err){}});document.addEventListener('click',e=>{if(!e.target.closest('.fd-admin-wrap'))admin.classList.remove('on');if(!e.target.closest('.fd-search-wrap'))q('#fdSearchResults')?.classList.remove('on');if(!e.target.closest('.fd-filter-wrap'))fmenu?.classList.remove('on');if(!e.composedPath().includes(q('#fdNextWeekControls'))){const next=q('#fdNextWeekControls');if(next)next.open=false}});
   }
-  function render(){if(!desktop())return;Object.assign(activeCategories,window.calendarDesktopFilterState());build();if(currentDateKey)selectedKey=currentDateKey;if(!viewDate)viewDate=monthFromHidden();q('#fdMonthTitle').innerHTML=`<span class="fd-month-site"><span class="fd-month-site-icon" aria-hidden="true">🏢</span><span class="fd-month-site-name">${esc(siteFilter||'전체 현장')}</span></span><span class="fd-month-caption">${viewDate.getFullYear()}년 ${viewDate.getMonth()+1}월</span><span class="fd-month-legend"${fdShowLegend?'':' hidden'} aria-label="가능·불가 표시 안내"><span class="fd-legend-piece">${'<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="5.9" fill="none" stroke="#075dbb" stroke-width="2.1"/></svg>'} 가능</span><span class="fd-legend-piece">${'<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3.7 3.7 12.3 12.3 M12.3 3.7 3.7 12.3" fill="none" stroke="#d33b46" stroke-width="2.25" stroke-linecap="round"/></svg>'} 불가</span></span>`;const s=monthCount();q('#fdMonthHint').textContent=`전체 ${s.total}건 · 예상 ${s.head}명`;renderFilters();renderCalendar();renderDetail();renderSummary();try{if(selectedKey)selectDate(selectedKey,false)}catch(e){}}
+  function render(){if(!desktop())return;Object.assign(activeCategories,window.calendarDesktopFilterState());build();if(currentDateKey)selectedKey=currentDateKey;if(!viewDate)viewDate=monthFromHidden();q('#fdSelectedSite').innerHTML=`<span class="fd-month-site"><span class="fd-month-site-icon" aria-hidden="true">🏢</span><span class="fd-month-site-name">${esc(siteFilter||'전체 현장')}</span></span>`;q('#fdMonthTitle').innerHTML=`<span class="fd-month-caption">${viewDate.getFullYear()}년 ${viewDate.getMonth()+1}월</span>`;q('#fdHeadingLegend').innerHTML=`<span class="fd-month-legend"${fdShowLegend?'':' hidden'} aria-label="가능·불가 표시 안내"><span class="fd-legend-piece">${'<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="5.9" fill="none" stroke="#075dbb" stroke-width="2.1"/></svg>'} 가능</span><span class="fd-legend-piece">${'<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3.7 3.7 12.3 12.3 M12.3 3.7 3.7 12.3" fill="none" stroke="#d33b46" stroke-width="2.25" stroke-linecap="round"/></svg>'} 불가</span></span>`;const s=monthCount();q('#fdMonthHint').textContent=`전체 ${s.total}건 · 예상 ${s.head}명`;renderFilters();renderCalendar();renderDetail();renderSummary();try{if(selectedKey)selectDate(selectedKey,false)}catch(e){}}
   function init(){if(!desktop())return;build();viewDate=monthFromHidden();const now=new Date();let preferred='';if(now.getFullYear()===viewDate.getFullYear()&&now.getMonth()===viewDate.getMonth())preferred=key(now);if(!preferred){const ks=monthKeys(viewDate.getFullYear(),viewDate.getMonth());preferred=ks.find(k=>{const x=totalRawEvents(k);return x.total>0})||((viewDate.getMonth()+1)+'-1')}selectedKey=preferred;try{currentDateKey=selectedKey;previewKey=selectedKey}catch(e){};render();
     const oldChange=window.onScheduleDataChanged;if(typeof oldChange==='function'&&!oldChange.__fd){const f=function(){const r=oldChange.apply(this,arguments);setTimeout(render,0);return r};f.__fd=true;window.onScheduleDataChanged=f}
     const oldApply=window.applyRange;if(typeof oldApply==='function'&&!oldApply.__fd){const f=function(){const r=oldApply.apply(this,arguments);setTimeout(()=>{viewDate=monthFromHidden();render()},0);return r};f.__fd=true;window.applyRange=f}
@@ -16617,5 +16647,49 @@ html body .mobile-entry-card .memo-dot{
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdMonthTitle#fdMonthTitle#fdMonthTitle#fdMonthTitle .fd-month-site{grid-column:1!important;grid-row:1/3!important;}
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdMonthTitle#fdMonthTitle#fdMonthTitle#fdMonthTitle .fd-month-caption{grid-row:1!important;}
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdMonthTitle#fdMonthTitle#fdMonthTitle#fdMonthTitle .fd-month-legend{grid-column:2!important;grid-row:2!important;}
+}
+</style>
+
+<style id="calendar-month-navigation-1209">
+@media screen and (min-width:761px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp .fd-calendar-heading{display:grid!important;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)!important;align-items:center!important;gap:10px!important;flex:1 1 440px!important;min-width:0!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite{grid-column:1!important;justify-self:start!important;min-width:0!important;max-width:100%!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite .fd-month-site{display:inline-flex!important;align-items:center!important;gap:7px!important;margin:0!important;padding:0!important;border:0!important;background:none!important;min-width:0!important;max-width:100%!important;white-space:nowrap!important;line-height:30px!important;color:var(--text-main,#2e495e)!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite .fd-month-site-name{display:block!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important;font-size:var(--ui-type-calendar-site-name,22px)!important;line-height:30px!important;font-weight:700!important;color:inherit!important;-webkit-text-fill-color:currentColor!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite .fd-month-site-icon{flex:none!important;font-size:var(--ui-type-calendar-site-icon,22px)!important;line-height:1!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp .fd-month-nav{grid-column:2!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;gap:6px!important;flex:0 0 auto!important;width:auto!important;min-width:0!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdMonthTitle#fdMonthTitle#fdMonthTitle#fdMonthTitle{display:flex!important;align-items:center!important;justify-content:center!important;gap:0!important;flex:0 0 auto!important;width:auto!important;min-width:0!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdMonthTitle#fdMonthTitle#fdMonthTitle#fdMonthTitle .fd-month-caption{display:block!important;grid-column:auto!important;white-space:nowrap!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp :is(#fdPrev,#fdNext){box-sizing:border-box!important;width:26px!important;min-width:26px!important;max-width:26px!important;height:26px!important;min-height:26px!important;max-height:26px!important;padding:0!important;line-height:24px!important;font-size:var(--ui-type-calendar-nav-arrow,16px)!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend{grid-column:3!important;justify-self:end!important;min-width:0!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend .fd-month-legend{display:inline-flex!important;align-items:center!important;gap:8px!important;position:static!important;margin:0!important;padding:2px 8px!important;border:0!important;border-radius:12px!important;background:#f8fafc!important;white-space:nowrap!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend .fd-legend-piece{display:inline-flex!important;align-items:center!important;gap:4px!important;font-size:var(--ui-type-calendar-legend,10px)!important;font-weight:500!important;color:#637a8b!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend .fd-legend-piece svg{display:block!important;flex:none!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend .fd-month-legend[hidden]{display:none!important;}
+}
+@media screen and (min-width:761px) and (max-width:1200px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp .fd-calendar-heading{flex-basis:100%!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite .fd-month-site-name,html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite .fd-month-site-icon{font-size:var(--ui-type-calendar-site-name-compact,20px)!important;}
+}
+@media screen and (min-width:761px) and (max-width:900px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp .fd-calendar-heading{grid-template-columns:minmax(0,1fr) auto!important;gap:2px 8px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdSelectedSite{grid-row:1!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdHeadingLegend{grid-column:2!important;grid-row:2!important;}
+}
+</style>
+
+<style id="calendar-single-service-1209">
+@media screen and (min-width:761px){
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-layout>:is(.fd-spread-gallery,.fd-spread-lounge){grid-column:1/-1!important;grid-row:1/2!important;padding-left:0!important;padding-right:0!important;text-align:left!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) :is(.fd-spread-title,.fd-lounge-group-title){font-size:var(--ui-type-single-service-heading,16px)!important;line-height:22px!important;min-height:22px!important;height:auto!important;text-align:left!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-lounge-icon{font-size:var(--ui-type-single-service-icon,16px)!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) :is(.fd-spread-gallery-label,.fd-spread-lounge-label){font-size:var(--ui-type-single-service-label,14px)!important;line-height:20px!important;min-height:20px!important;height:auto!important;margin-bottom:4px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-layout>:is(.fd-spread-gallery,.fd-spread-lounge)>.fd-spread-rows{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(100%,75px),1fr))!important;gap:7px 8px!important;align-items:start!important;text-align:left!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-rows>.fd-spread-slot{grid-column:1/-1!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) :is(.fd-spread-gallery-group,.fd-spread-lounge-group){min-width:0!important;margin-top:0!important;container-type:inline-size!important;text-align:left!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-slot{display:flex!important;align-items:baseline!important;justify-content:flex-start!important;flex-wrap:nowrap!important;gap:0 3px!important;min-height:23px!important;height:auto!important;line-height:23px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-slot>time{display:inline-block!important;flex:0 0 auto!important;min-width:0!important;max-width:none!important;width:auto!important;white-space:nowrap!important;line-height:23px!important;font-size:var(--ui-type-single-service-clock,16px)!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .fd-spread-slot>.fd-spread-values{display:inline-flex!important;flex:0 0 auto!important;align-items:baseline!important;min-width:0!important;width:auto!important;max-width:none!important;white-space:nowrap!important;line-height:23px!important;}
+ html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .lounge-seat-slot>time,html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays#fdDays:is([data-single-service="gallery"],[data-single-service="lounge"]) .lounge-seat-slot :is(.lounge-seat-remaining,.lounge-full-badge,.lounge-people-count,.lounge-blocked-label){font-size:var(--ui-type-single-service-seats,clamp(10px,14cqi,16px))!important;line-height:23px!important;white-space:nowrap!important;}
 }
 </style>
