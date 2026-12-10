@@ -3852,7 +3852,8 @@ function openForm(title, fields, callback){
     const safe=s=>escText(String(s??'')).replace(/'/g,'&#39;').replace(/"/g,'&quot;');
     const label="<label class='field-label' for='ff-"+f.id+"'>"+safe(f.label)+"</label>";
     let control;
-    if(f.options)control="<input type='text' id='ff-"+f.id+"' list='ff-options-"+f.id+"' required placeholder='"+safe(f.placeholder||'현장 선택 또는 입력')+"' value='"+safe(f.value)+"'><datalist id='ff-options-"+f.id+"'>"+f.options.map(x=>"<option value='"+safe(x)+"'></option>").join('')+"</datalist>";
+    if(f.options&&f.selectOnly)control="<select id='ff-"+f.id+"' required>"+f.options.map(x=>"<option value='"+safe(x)+"'"+(String(x)===String(f.value??'')?" selected":"")+">"+safe(x)+"</option>").join('')+"</select>";
+    else if(f.options)control="<input type='text' id='ff-"+f.id+"' list='ff-options-"+f.id+"' required placeholder='"+safe(f.placeholder||'현장 선택 또는 입력')+"' value='"+safe(f.value)+"'><datalist id='ff-options-"+f.id+"'>"+f.options.map(x=>"<option value='"+safe(x)+"'></option>").join('')+"</datalist>";
     else if(f.multiline)control="<textarea id='ff-"+f.id+"' placeholder='"+safe(f.placeholder)+"' rows='2'>"+escText(f.value||'')+"</textarea>";
     else control="<input type='"+(f.type==='date'?'date':'text')+"' id='ff-"+f.id+"' placeholder='"+safe(f.placeholder)+"' value='"+safe(f.value)+"'>";
     return "<div class='"+(booking?'booking-field booking-field-'+f.id:'form-field')+"'>"+label+control+"</div>";
@@ -3870,7 +3871,7 @@ function closeFormOverlay(){
 // Input dialogs close only with their close or save button; dragging outside must not discard a draft.
 function submitForm(){
   if(!formCallback) return;
-  const inputs = document.querySelectorAll("#formFields input, #formFields textarea");
+  const inputs = document.querySelectorAll("#formFields input, #formFields textarea, #formFields select[id^='ff-']");
   const values = {};
   inputs.forEach(inp=>{ values[inp.id.replace("ff-","")] = inp.value.trim(); });
   const invalid=[...inputs].find(input=>input.required&&!input.value.trim());
@@ -10900,7 +10901,7 @@ html.calendar-unlocked #lockScreen{display:none!important;}
     };
     for(const id of ['fdScheduleDetails','fdDaySchedulePopup','fdMonthDetailsDialog']){const dialog=document.getElementById(id);if(dialog?.open)dialog.close();}
     previewKey=key;
-    openForm((calendarServiceLabel(kind))+' 일정 '+(editing?'수정':'추가'),fields(current).map(field=>['gallery','lounge'].includes(kind)&&field.id==='time'?{...field,options:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지'):['10:30','13:30','15:00'],placeholder:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지').join(' / '):field.placeholder}:field),v=>{
+    openForm((calendarServiceLabel(kind))+' 일정 '+(editing?'수정':'추가'),fields(current).map(field=>['gallery','lounge'].includes(kind)&&field.id==='time'?{...field,selectOnly:kind==='lounge',options:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지'):['10:30','13:30','15:00'],placeholder:kind==='lounge'?CalendarLoungePolicy.times(current.date,current.danji||CalendarLoungePolicy.operatingGroups(current.date)[0]||'1단지').join(' / '):field.placeholder}:field),v=>{
       const targetStore=calendarServiceStore(kind);
       const targetKey=dateKey(v.date);if(!targetKey){alert('현재 달력 연도 안에서 날짜를 선택해 주세요.');return;}
       if(kind==='gallery'&&(!editing||v.time!==current.time)&&!['10:30','13:30','15:00'].includes(window.CalendarAvailability?.normalizeTime(v.time))){alert('갤러리는 10:30, 13:30, 15:00 중에서 선택해주세요.');return;}
@@ -15447,13 +15448,24 @@ html body #proCalendarApp .pro-day .pro-v27-badge.closed{display:none!important;
   const original=options.original,initial=P.groupForSite(site.value)||P.operatingGroups(date.value)[0]||'1단지';select.value=initial;
   if(!original&&!site.value&&initial!=='그외단지')site.value=P.group(initial).site;
   if(!original&&initial==='그외단지'&&P.isGroupSelection(site.value))site.value='';
-  site.required=true;time.required=true;
+  site.required=true;time.required=true;let initialized=false;
   function update(){
    const group=P.groupForSite(site.value)||select.value;select.value=group;select.disabled=site.readOnly;
    const choices=P.times(date.value,group),same=original&&original.date===date.value&&original.site===site.value;
-   let list=document.getElementById(time.getAttribute('list'));if(!list){list=document.createElement('datalist');list.id='loungeBookingTimes';fields.append(list);time.setAttribute('list',list.id);}list.replaceChildren();
-   for(const t of [...new Set([...choices,...(same&&original.time?[original.time]:[])])]){const option=document.createElement('option');option.value=t;if(!choices.includes(t))option.label='기존 예약 시간';list.append(option);}
-   if(!original&&(!time.value||!choices.includes(CalendarAvailability.normalizeTime(time.value))))time.value=choices[0]||'';
+   const available=[...new Set([...choices,...(same&&original.time?[original.time]:[])])];
+   if(time.tagName==='SELECT'){
+    const previous=!initialized&&same?original.time:time.value,normalized=CalendarAvailability.normalizeTime(previous);
+    time.replaceChildren();
+    for(const t of available){const option=new Option(t+(choices.includes(t)?'':' (기존)'),t);if(!choices.includes(t))option.title='기존 예약 시간';time.append(option);}
+    if(!available.length){const option=new Option('운영 시간 없음','');option.disabled=true;option.selected=true;time.append(option);}
+    time.disabled=!available.length;
+    time.value=available.includes(previous)?previous:choices.includes(normalized)?normalized:(available[0]||'');
+   }else{
+    let list=document.getElementById(time.getAttribute('list'));if(!list){list=document.createElement('datalist');list.id='loungeBookingTimes';fields.append(list);time.setAttribute('list',list.id);}list.replaceChildren();
+    for(const t of available){const option=document.createElement('option');option.value=t;if(!choices.includes(t))option.label='기존 예약 시간';list.append(option);}
+    if(!original&&(!time.value||!choices.includes(CalendarAvailability.normalizeTime(time.value))))time.value=choices[0]||'';
+   }
+   initialized=true;
    hint.textContent=P.message(date.value,group);time.placeholder=choices.length?choices.join(' / '):'운영 시간 없음';error.textContent='';
   }
   select.onchange=()=>{const g=P.group(select.value);if(g.id!=='그외단지')site.value=g.site;else if(P.groupForSite(site.value)!=='그외단지')site.value='';update();};
@@ -16753,4 +16765,10 @@ html body #calendarOwnerLogin#calendarOwnerLogin .owner-password-settings-action
  html body #freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp#freshDesktopApp #fdToolsToggle:focus-visible{outline:2px solid var(--fd-teal,#087f86)!important;outline-offset:2px!important;}
 }
 @media screen and (max-width:760px){#freshDesktopApp #fdToolsToggle{display:none!important;}}
+</style>
+
+<style id="lounge-time-native-select-1210">
+html body #formOverlay.booking-editor #formFields select#ff-time{display:block!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;max-width:100%!important;height:38px!important;min-height:38px!important;max-height:38px!important;margin:0!important;padding:0 9px!important;border:1px solid #e0e8e1!important;border-radius:8px!important;background:#fff!important;color:#304f40!important;font-family:inherit!important;font-size:var(--ui-type-title,18px)!important;font-weight:400!important;line-height:normal!important;appearance:auto!important;-webkit-appearance:menulist!important;}
+html body #formOverlay.booking-editor #formFields select#ff-time:focus{outline:2px solid #b7d3be!important;outline-offset:1px!important;border-color:#8db59b!important;}
+html body #formOverlay.booking-editor #formFields select#ff-time:disabled{color:#7d8c86!important;background:#f5f8f6!important;}
 </style>
