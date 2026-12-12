@@ -17703,7 +17703,7 @@ function rcOrderRelatedNodes(data){
 const RC_RELATION_ROUTES=new Map();
 function rcRelationRoute(a,b,nodes,fromAnchor=null,toAnchor=null){
  const obstacles=(nodes||[]).filter(n=>!n.hidden&&[n.x,n.y,n.w,n.h].every(Number.isFinite)&&n.w>0&&n.h>0);
- const cacheKey=JSON.stringify(['center-gutter-v2',fromAnchor,toAnchor,a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h,obstacles.map(n=>[n.x,n.y,n.w,n.h,n.kind||''])]);
+ const cacheKey=JSON.stringify(['aligned-attachments-v3',fromAnchor,toAnchor,a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h,obstacles.map(n=>[n.x,n.y,n.w,n.h,n.kind||''])]);
  if(RC_RELATION_ROUTES.has(cacheKey))return RC_RELATION_ROUTES.get(cacheKey);
  const ports=(n,anchor)=>{
   const f=(anchor?.at??50)/100;
@@ -17737,6 +17737,22 @@ function rcRelationRoute(a,b,nodes,fromAnchor=null,toAnchor=null){
  function lanes(xx,yy){for(const s of sourcePorts)for(const t of targetPorts){for(const x of xx)score([s.edge,s,{x,y:s.y},{x,y:t.y},t,t.edge]);for(const y of yy)score([s.edge,s,{x:s.x,y},{x:t.x,y},t,t.edge]);}}
  // A genuinely straight connection should remain straight. Bent connections
  // use the middle of the free space, rather than the 3px card-edge escape.
+ // Cards that are almost aligned can share an attachment coordinate.
+ // Never move a user-pinned endpoint, and never draw through another card.
+ function closeStraight(axis,aSide,bSide){
+  const perpendicular=axis==='x'?'y':'x',size=axis==='x'?'w':'h';
+  if(fromAnchor&&fromAnchor.side!==aSide||toAnchor&&toAnchor.side!==bSide)return;
+  const ap=sourcePorts.find(p=>axis==='x'?(aSide==='bottom'?p.y>p.edge.y:p.y<p.edge.y):(aSide==='right'?p.x>p.edge.x:p.x<p.edge.x));
+  const bp=targetPorts.find(p=>axis==='x'?(bSide==='bottom'?p.y>p.edge.y:p.y<p.edge.y):(bSide==='right'?p.x>p.edge.x:p.x<p.edge.x));
+  if(!ap||!bp||Math.abs(ap.edge[axis]-bp.edge[axis])>8||fromAnchor&&toAnchor)return;
+  const at=fromAnchor?ap.edge[axis]:toAnchor?bp.edge[axis]:(ap.edge[axis]+bp.edge[axis])/2;
+  if(at<Math.max(a[axis],b[axis])+6||at>Math.min(a[axis]+a[size],b[axis]+b[size])-6)return;
+  score([{[axis]:at,[perpendicular]:ap.edge[perpendicular]},{[axis]:at,[perpendicular]:bp.edge[perpendicular]}]);
+ }
+ if(a.y+a.h+6<=b.y)closeStraight('x','bottom','top');
+ else if(b.y+b.h+6<=a.y)closeStraight('x','top','bottom');
+ if(a.x+a.w+6<=b.x)closeStraight('y','right','left');
+ else if(b.x+b.w+6<=a.x)closeStraight('y','left','right');
  const along=(p,q)=>((p.x-p.edge.x)*(q.edge.x-p.edge.x)+(p.y-p.edge.y)*(q.edge.y-p.edge.y))>0;
  for(const s of sourcePorts)for(const t of targetPorts)if((s.edge.x===t.edge.x||s.edge.y===t.edge.y)&&(!fromAnchor||along(s,t))&&(!toAnchor||along(t,s)))score([s.edge,t.edge]);
  lanes(xs,ys);
