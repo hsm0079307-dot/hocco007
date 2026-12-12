@@ -17642,7 +17642,23 @@ async function openProjectProcedureBatch(){
 
 // Site relationship chart: separate editable records, never rewrites the owner ledger.
 function rcRouteAnchor(v){
- const side=String(v?.side||'');return ['top','right','bottom','left'].includes(side)?{side,at:rcNumber(v.at,50,15,85)}:null;
+ const side=String(v?.side||'');return ['top','right','bottom','left'].includes(side)?{side,at:rcNumber(v.at,50,0,100)}:null;
+}
+// Keep the connection on its own card. The mouse can pick any part of all four edges.
+function rcAnchorAtPoint(n,point,previous=null){
+ const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+ const x=clamp(point.x,n.x,n.x+n.w),y=clamp(point.y,n.y,n.y+n.h);
+ const dx=Math.min(5,n.w/4),dy=Math.min(5,n.h/4);
+ const px=clamp(x,n.x+dx,n.x+n.w-dx),py=clamp(y,n.y+dy,n.y+n.h-dy);
+ const candidates=[['top',x,n.y,100*(px-n.x)/n.w],['right',n.x+n.w,y,100*(py-n.y)/n.h],['bottom',x,n.y+n.h,100*(px-n.x)/n.w],['left',n.x,y,100*(py-n.y)/n.h]];
+ const best=candidates.reduce((a,c)=>{
+  const distance=t=>Math.hypot(point.x-t[1],point.y-t[2])-(t[0]===previous?1.5:0);
+  return distance(c)<distance(a)?c:a;
+ });
+ return {side:best[0],at:Math.round(best[3]*10)/10};
+}
+function rcAnchorPointer(event,svg){
+ return new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
 }
 function rcRouteSettings(old,next){
  if(!old)return {};const flip=old.from!==next.from&&old.to===next.from;
@@ -17819,12 +17835,15 @@ function rcFocusPick(value,preferred){
  let id=null,count=0;for(const person of people){const info=rcFocusInfo(value,person.id);if(info.count>count){id=person.id;count=info.count;}}
  return id;
 }
-function rcAdjustRelationRoute(base,value,page){
+function rcAdjustRelationRoute(base,value,page,pins=null){
  const pts=base.points||[],segments=pts.slice(0,-1).map((p,i)=>{const q=pts[i+1];return {i,axis:p.y===q.y?'y':'x',len:Math.hypot(q.x-p.x,q.y-p.y)};});
  const segment=segments.filter(s=>s.len>0).sort((a,b)=>b.len-a.len)[0];
  if(!segment)return base;
  const {i,axis}=segment,p=pts[i],q=pts[i+1],offset=Math.max(8-p[axis],Math.min((axis==='y'?page.area.bottom:page.width)-8-p[axis],Number(value)||0));
  const p2={...p,[axis]:p[axis]+offset},q2={...q,[axis]:q[axis]+offset};
+ const travel=axis==='x'?'y':'x',lead=Math.min(7,segment.len/3),sign=Math.sign(q[travel]-p[travel]);
+ if(offset&&i===0&&pins?.routeFrom)p2[travel]+=sign*lead;
+ if(offset&&i===pts.length-2&&pins?.routeTo)q2[travel]-=sign*lead;
  let path=pts;
  if(offset){
   const other=axis==='x'?'y':'x',pre=pts[i-1],post=pts[i+2];
@@ -17846,7 +17865,7 @@ function rcAdjustRelationRoute(base,value,page){
 function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,interactive=false,focusId=null,routeSelection=null){
  const simple=rcThreeMode(data),focus=rcFocusInfo(data,focusId),focusOn=!!focus.id;
  if(!simple&&!(data.relations||[]).some(r=>data.nodes.some(n=>n.id===r.from&&!n.hidden)&&data.nodes.some(n=>n.id===r.to&&!n.hidden)))return '';
- const nodes=data.nodes.filter(n=>!n.hidden&&['person','title'].includes(n.kind)),map=new Map(nodes.map(n=>[n.id,n])),out=[],e=escapeHtml,marker=reader?'rc-reader-ai-arrow':'rc-sheet-ai-arrow',page=rcPage(data),occupied=[],valid=(data.relations||[]).filter(r=>map.has(r.from)&&map.has(r.to)&&(!simple||RC_SIMPLE_TYPES.includes(r.type))&&(!focusOn||r.from!==r.to&&(r.from===focus.id||r.to===focus.id))),routes=valid.map(r=>{
+ const nodes=data.nodes.filter(n=>!n.hidden&&['person','title'].includes(n.kind)),map=new Map(nodes.map(n=>[n.id,n])),out=[],endpoints=[],e=escapeHtml,marker=reader?'rc-reader-ai-arrow':'rc-sheet-ai-arrow',page=rcPage(data),occupied=[],valid=(data.relations||[]).filter(r=>map.has(r.from)&&map.has(r.to)&&(!simple||RC_SIMPLE_TYPES.includes(r.type))&&(!focusOn||r.from!==r.to&&(r.from===focus.id||r.to===focus.id))),routes=valid.map(r=>{
    const source=map.get(r.from),target=map.get(r.to);
    const sameColumn=(a,b)=>Math.abs(a.x+a.w/2-b.x-b.w/2)<=Math.min(a.w,b.w)*.3;
    if(!focusOn&&!r.routeFrom&&!r.routeTo&&r.manual&&(source.kind==='title'||sameColumn(source,target))&&source.y+source.h<=target.y){
@@ -17863,13 +17882,19 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
      if(!blocked&&(left<right||previous===source))return {points,d:points.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' ')};
    }
    return rcRelationRoute(source,target,nodes,rcRouteAnchor(r.routeFrom),rcRouteAnchor(r.routeTo));
- }).map((path,index)=>simple?rcAdjustRelationRoute(path,valid[index].routeShift,page):path);
+ }).map((path,index)=>simple?rcAdjustRelationRoute(path,valid[index].routeShift,page,valid[index]):path);
  out.push('<defs><marker id="'+marker+'" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L7 3.5L0 7Z" fill="#A37B43" style="fill:context-stroke"/></marker></defs>');
  for(const [index,r] of valid.entries()){const a=map.get(r.from),b=map.get(r.to),active=focusOn||!!selectedId&&(r.from===selectedId||r.to===selectedId),quiet=!focusOn&&screen&&!!selectedId&&!active&&!r.manual,opacity=focusOn?1:screen?(active?1:quiet?0.12:0.75):0.85,showLabel=!focusOn&&!simple&&(r.manual?!!r.label&&(r.caption||r.label!==r.type):!screen||active||!selectedId&&data.relations.length<=6),edge=routes[index],color=simple?rcThreeStyle(r.type,data).color:r.lineColor||rcRelationStyle(r.type).color,dash=focusOn&&r.type==='친분'?'':simple?rcThreeStyle(r.type).dash:rcRelationDash(r),caption=showLabel?rcRelationCaption(edge,r.label||r.type,nodes,occupied,routes,index,page,r.type,r.manual):null;
- const handle=interactive&&routeSelection===r.id&&edge.routeHandle?edge.routeHandle:null;
+ const chosen=interactive&&routeSelection===r.id;
+ const handle=chosen&&edge.routeHandle?edge.routeHandle:null;
+ if(chosen&&edge.points.length>1){
+  for(const [key,node,point,label] of [['routeFrom',a,edge.points[0],'시작점'],['routeTo',b,edge.points.at(-1),'끝점']]){
+   endpoints.push(`<g class="rc-drag-endpoint" data-rc-drag-endpoint="${key}" data-rc-drag-relation="${e(r.id)}" data-anchor-x="${point.x}" data-anchor-y="${point.y}"><title>${e(node.name+' · '+label+' 끌어서 이동')}</title><circle cx="${point.x}" cy="${point.y}" r="12" fill="transparent"/><circle class="rc-drag-endpoint-dot" cx="${point.x}" cy="${point.y}" r="5" fill="${key==='routeFrom'?'#fff':'#285DC4'}" stroke="${key==='routeFrom'?'#285DC4':'#fff'}" stroke-width="2" vector-effect="non-scaling-stroke"/></g>`);
+  }
+ }
  const box=caption&&{...caption,x:Math.max(28,Math.min(page.width-28-caption.w,caption.x+(r.captionDx||0))),y:Math.max(28,Math.min(page.area.bottom-caption.h,caption.y+(r.captionDy||0)))};
  out.push(`<g class="rc-ai-relation${active?' is-focused':''}" data-rc-ai-relation="${e(r.id)}" data-rc-route-axis="${edge.routeHandle?.axis||""}" data-rc-relation-focus="${active?'active':quiet?'muted':'overview'}" opacity="${opacity}"><title>${e(a.name+' · '+b.name+' / '+(simple?r.type:r.label||r.type))}</title><path d="${edge.d}" fill="none" stroke="transparent" stroke-width="14"/><path d="${edge.d}" fill="none" stroke="${color}" stroke-width="${focusOn&&r.type==='친분'?(r.lineWidth??1.6):(simple?2.2:(r.lineWidth??(active?1.8:screen?1.1:1.4)))}" stroke-linecap="round" stroke-linejoin="round"${dash?' stroke-dasharray="'+dash+'"':''}${r.type==='소개'?' marker-end="url(#'+marker+')"':''}/>${box?`<g class="rc-relation-caption" data-rc-caption-direction="${box.rotated?'vertical':'horizontal'}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="#FFFFFF" stroke="${color}" stroke-opacity=".25"/><text x="${box.x+box.w/2}" y="${box.y+11}" text-anchor="middle" style="font-family:Pretendard,SUIT,system-ui,sans-serif!important;font-size:10px!important;fill:${color}!important">${box.rotated?Array.from(box.label.replace(/\s/g,'')).map((ch,i)=>`<tspan x="${box.x+box.w/2}" y="${box.y+11+i*11}">${e(ch)}</tspan>`).join(''):e(box.label)}</text></g>`:''}${handle?`<circle data-rc-route-handle="${e(r.id)}" data-rc-route-axis="${handle.axis}" cx="${handle.x}" cy="${handle.y}" r="10" vector-effect="non-scaling-stroke" style="cursor:${handle.axis==='y'?'ns':'ew'}-resize;touch-action:none" fill="#fff" stroke="#7948bc" stroke-width="2"><title>선 가운데를 끌어 위치 조절</title></circle>`:''}</g>`);}
- if(!reader)return out.join('')+rcRelationLegend(data,false,interactive);return rcRelationLegend(data,true)+`<svg class="rc-reader-relations" viewBox="34 100 ${page.width-68} ${page.area.bottom-100}" aria-label="원문 근거 관계선">${out.join('')}</svg>`;
+ if(!reader)return out.join('')+rcRelationLegend(data,false,interactive)+endpoints.join('');return rcRelationLegend(data,true)+`<svg class="rc-reader-relations" viewBox="34 100 ${page.width-68} ${page.area.bottom-100}" aria-label="원문 근거 관계선">${out.join('')}</svg>`;
 }
 function rcRelationInspector(n,data){const items=(data.relations||[]).filter(r=>r.from===n.id||r.to===n.id),e=escapeHtml;if(!items.length)return '';return '<details class="rc-property-section rc-ai-relation-settings" open><summary>연결된 관계 '+items.length+'건</summary><div class="rc-property-fields">'+items.map(r=>{const other=data.nodes.find(p=>p.id===(r.from===n.id?r.to:r.from));return `<article><b>${e(other?.name||'연결 상대')} · ${e(r.type)}${r.type==='소개'?' ('+(r.from===n.id?'소개해 줌':'소개받음')+')':''}${r.manual?' · 직접 수정':''}</b><label>선 위 코멘트<input data-rc-relation-label="${e(r.id)}" maxlength="40" value="${e(r.label)}"></label>${r.type==='소개'?'<button type="button" data-rc-relation-reverse="'+e(r.id)+'">화살표 방향 바꾸기</button>':''}<button type="button" data-rc-relation-delete="${e(r.id)}">연결 삭제</button><details><summary>원문 근거</summary>${r.quotes.map(q=>'<p>'+e(q.text)+'</p>').join('')}</details></article>`;}).join('')+'</div></details>';}
 function rcAIRelationEvidence(result){const items=result.relationProposals||[],data=result.data,e=escapeHtml;if(!items.length)return '';const name=id=>data.nodes.find(n=>n.id===id)?.name||'';return '<details class="rc-ai-evidence"><summary>친분·소개 등 관계 '+items.length+'건 확인</summary>'+items.map(r=>'<article><b>'+e(name(r.from))+(r.type==='소개'?' → ':' ↔ ')+e(name(r.to))+' · '+e(r.label||r.type)+'</b>'+r.quotes.map(q=>'<blockquote>'+e(q.text)+'</blockquote><small>'+e([q.date,q.source].filter(Boolean).join(' · '))+'</small>').join('')+'</article>').join('')+'</details>';}
@@ -20609,21 +20634,9 @@ function renderRelationshipChart(site,free=false){
         const control=document.createElement('section');control.className='rc-route-editor';
         const axis=[...preview.querySelectorAll('svg.rc-sheet [data-rc-ai-relation]')].find(g=>g.dataset.rcAiRelation===r.id)?.dataset.rcRouteAxis||'y';
         const [low,high]=axis==='x'?['←','→']:['↑','↓'];
-        control.innerHTML='<b>선 위치 조절</b><p>선 가운데의 흰 점을 끌어 옮길 수 있어요.</p><div><button type="button" data-route-step="-8" aria-label="선 위치 이전">'+low+'</button><output>'+((r.routeShift||0)>0?'+':'')+(r.routeShift||0)+'</output><button type="button" data-route-step="8" aria-label="선 위치 다음">'+high+'</button><button type="button" data-route-reset>원래 위치</button></div>';
+        control.innerHTML='<b>선 위치 조절</b><p>파란 점을 끌면 선 끝이 박스 테두리를 따라 움직여요. 흰 점은 선 가운데를 옮겨요.</p><div><button type="button" data-route-step="-8" aria-label="선 위치 이전">'+low+'</button><output>'+((r.routeShift||0)>0?'+':'')+(r.routeShift||0)+'</output><button type="button" data-route-step="8" aria-label="선 위치 다음">'+high+'</button><button type="button" data-route-reset>원래 위치</button></div>';
         const anchors=document.createElement('div');anchors.className='rc-anchor-controls';
-        const choices=[['','자동'],['top','위쪽'],['right','오른쪽'],['bottom','아래쪽'],['left','왼쪽']];
-        for(const [key,id,label] of [['routeFrom',r.from,'시작점'],['routeTo',r.to,'끝점']]){
-          const val=rcRouteAnchor(r[key]),labelText=label+' · '+(data.nodes.find(n=>n.id===id)?.name||'');
-          const field=document.createElement('div');field.className='rc-anchor-field';
-          field.innerHTML='<b>'+escapeHtml(labelText)+'</b><div><select data-rc-anchor-side="'+key+'" aria-label="'+label+' 방향">'+choices.map(([side,title])=>'<option value="'+side+'" '+((val?.side||'')===side?'selected':'')+'>'+title+'</option>').join('')+'</select><select data-rc-anchor-at="'+key+'" aria-label="'+label+' 세부 위치" '+(val?'':'disabled')+'><option value="25">앞쪽</option><option value="50">가운데</option><option value="75">뒤쪽</option></select></div>';
-          const side=field.querySelector('[data-rc-anchor-side]'),at=field.querySelector('[data-rc-anchor-at]');
-          const vertical=side.value==='left'||side.value==='right';at.options[0].text=vertical?'위쪽':'왼쪽';at.options[2].text=vertical?'아래쪽':'오른쪽';
-          const option=String(val?.at??50);if(![...at.options].some(o=>o.value===option))at.add(new Option(option+'%',option));at.value=option;
-          side.onchange=()=>change(()=>{if(side.value)r[key]={side:side.value,at:Number(at.value)||50};else delete r[key];});
-          at.onchange=()=>change(()=>{if(side.value)r[key]={side:side.value,at:Number(at.value)||50};});
-          anchors.append(field);
-        }
-        const reset=document.createElement('button');reset.type='button';reset.textContent='양쪽 연결점 자동';reset.className='rc-anchor-reset';reset.onclick=()=>change(()=>{delete r.routeFrom;delete r.routeTo;});
+        const reset=document.createElement('button');reset.type='button';reset.textContent='끝점 자동 배치';reset.className='rc-anchor-reset';reset.disabled=!r.routeFrom&&!r.routeTo;reset.onclick=()=>change(()=>{delete r.routeFrom;delete r.routeTo;});
         anchors.append(reset);control.append(anchors);
         inspector.querySelector('.rc-simple-pair')?.after(control);
         const fold=document.createElement('details');fold.className='rc-edit-fold';fold.innerHTML='<summary>선 모양 · 색 · 문구</summary>';
@@ -20909,6 +20922,7 @@ function renderRelationshipChart(site,free=false){
     if(event.target.closest('[data-rc-sheet-heading]')&&!busy&&rcAdmin()){
       selectedGroup=null;selectedId=null;selection.clear();selectedPart='sheet-heading';drawInspector();paint();return;
     }
+    if(event.target.closest('[data-rc-drag-endpoint]'))return;
     const relation=event.target.closest('[data-rc-ai-relation]');if(relation&&!busy&&rcAdmin()){const r=data.relations.find(r=>r.id===relation.dataset.rcAiRelation);if(r)choose(r.to,false,'ai:'+r.id);return;}if(ignoreClick){ignoreClick=false;return;}if(busy||!rcAdmin())return;const heading=event.target.closest('[data-rc-group]');if(heading){selectGroup(heading.dataset.rcGroup);return;}const box=event.target.closest('[data-rc-node]'),comment=event.target.closest('[data-rc-comment]'),edge=event.target.closest('[data-rc-link]');if(!box&&!comment&&!edge)return;const id=box?.dataset.rcNode||comment?.dataset.rcComment||edge.dataset.rcLink;
     if(selectMode&&box&&!comment&&!edge){if(selectAdded===id){selectAdded=null;return;}choose(id,true);return;}
     if(linkMode){if(!linkFrom){linkFrom=id;selectedId=id;selection=new Set([id]);paint();status.textContent='이제 연결할 상대 박스를 선택해주세요.';return;}if(linkFrom===id){linkFrom=null;status.textContent='다른 박스를 선택해주세요.';return;}
@@ -20916,8 +20930,51 @@ function renderRelationshipChart(site,free=false){
     choose(id,!!(event.shiftKey||event.ctrlKey||event.metaKey),comment?'comment':edge?'edge':'node');
   }
   preview.onclick=onBoxClick;
-  let routeDrag=null;
+  let routeDrag=null,endpointDrag=null;
+  function updateEndpoint(event){
+    const d=endpointDrag,svg=preview.querySelector('svg'),point=rcAnchorPointer(event,svg);
+    if(!d.moved&&Math.hypot(event.clientX-d.clientX,event.clientY-d.clientY)<3)return;
+    d.moved=true;
+    const wanted={x:point.x-d.grabX,y:point.y-d.grabY};
+    const next=rcAnchorAtPoint(d.node,wanted,d.edge[d.key]?.side);
+    if(d.edge[d.key]?.side===next.side&&d.edge[d.key]?.at===next.at)return;
+    // Freeze the other tip at the visible place so adjusting one end never shifts the other.
+    if(!d.edge[d.other]&&d.otherAnchor)d.edge[d.other]=d.otherAnchor;
+    d.edge[d.key]=next;paint();
+  }
+  function finishEndpoint(event,cancel=false){
+    if(endpointDrag?.id!==event.pointerId)return false;
+    if(!cancel)updateEndpoint(event);
+    const d=endpointDrag;endpointDrag=null;
+    if(cancel){
+      for(const [key,value] of [[d.key,d.original],[d.other,d.originalOther]]){
+       if(value)d.edge[key]=value;else delete d.edge[key];
+      }
+    }else if(d.moved&&snapshot()!==d.before){
+      undo.push(d.before);if(undo.length>40)undo.shift();redo.length=0;mark();
+      ignoreClick=true;setTimeout(()=>ignoreClick=false,0);
+    }
+    try{preview.releasePointerCapture(event.pointerId);}catch{}
+    paint();drawInspector();return true;
+  }
   preview.onpointerdown=event=>{
+    const tip=event.target.closest('[data-rc-drag-endpoint]');
+    if(tip&&free&&!busy&&!linkMode&&!selectMode&&!endpointDrag&&rcAdmin()&&event.button===0){
+      const edge=data.relations.find(r=>r.id===tip.dataset.rcDragRelation),key=tip.dataset.rcDragEndpoint,other=key==='routeFrom'?'routeTo':'routeFrom';
+      const node=data.nodes.find(n=>n.id===(key==='routeFrom'?edge?.from:edge?.to));
+      const otherNode=data.nodes.find(n=>n.id===(key==='routeFrom'?edge?.to:edge?.from));
+      const otherTip=[...preview.querySelectorAll('[data-rc-drag-endpoint]')].find(t=>t.dataset.rcDragRelation===edge?.id&&t.dataset.rcDragEndpoint===other);
+      if(edge&&node&&otherNode&&otherTip){
+        const point=rcAnchorPointer(event,preview.querySelector('svg'));
+        const otherAnchor=rcAnchorAtPoint(otherNode,{x:Number(otherTip.dataset.anchorX),y:Number(otherTip.dataset.anchorY)});
+        const opposite=Number((otherAnchor.side==='left'||otherAnchor.side==='right')?otherTip.dataset.anchorY:otherTip.dataset.anchorX);
+        const origin=otherAnchor.side==='left'||otherAnchor.side==='right'?otherNode.y:otherNode.x;
+        const length=otherAnchor.side==='left'||otherAnchor.side==='right'?otherNode.h:otherNode.w;
+        otherAnchor.at=Math.min(100,Math.max(0,100*(opposite-origin)/length));
+        endpointDrag={id:event.pointerId,edge,node,key,other,otherAnchor,original:edge[key],originalOther:edge[other],before:snapshot(),clientX:event.clientX,clientY:event.clientY,grabX:point.x-Number(tip.dataset.anchorX),grabY:point.y-Number(tip.dataset.anchorY),moved:false};
+        preview.setPointerCapture(event.pointerId);event.preventDefault();return;
+      }
+    }
     const handle=event.target.closest('[data-rc-route-handle]');
     if(handle&&free&&!busy&&rcAdmin()&&event.button===0){
       const edge=data.relations.find(r=>r.id===handle.dataset.rcRouteHandle);
@@ -20946,6 +21003,7 @@ function renderRelationshipChart(site,free=false){
     drag={id,ids:[...selection],original:rcClone(data.nodes),pointerId:event.pointerId,start:point,x:n.x,y:n.y,w:n.w,h:n.h,commentDx:n.lineCommentDx,commentDy:n.lineCommentDy,commentBox:comment?rcCommentBox(n,rcEdgeGeometry(data.nodes.find(p=>p.id===n.parentId),n)):null,kind:event.target.closest('[data-rc-comment-resize]')?'comment-resize':comment?'comment':event.target.closest('[data-rc-resize]')?'resize':'move',before:snapshot(),layout:rcLayoutPlan(data),freePlacement:s7Canvas||n.kind==='title'||n.groupTitle||data.nodes.some(p=>p.id===n.parentId&&p.groupTitle),moved:false};preview.setPointerCapture(event.pointerId);event.preventDefault();paint();
   };
   preview.onpointermove=event=>{
+    if(endpointDrag?.id===event.pointerId){updateEndpoint(event);event.preventDefault();return;}
     if(routeDrag?.id===event.pointerId){
       const d=routeDrag,p=rcPointerPoint(event,preview.querySelector('svg'))[d.axis];
       d.edge.routeShift=rcNumber(d.value+Math.round(p-d.point),0,-240,240);paint();event.preventDefault();return;
@@ -20981,7 +21039,7 @@ function renderRelationshipChart(site,free=false){
     if(moved.some(n=>people.some(other=>other!==n&&rcOverlaps(n,other,2)))){data=JSON.parse(done.before);paint();return;}
   }undo.push(done.before);redo.length=0;ignoreClick=true;setTimeout(()=>ignoreClick=false,0);mark();drawInspector();}paint();};
   preview.addEventListener('pointercancel',event=>{if(routeDrag?.id!==event.pointerId)return;routeDrag.edge.routeShift=routeDrag.value;routeDrag=null;paint();});
-  preview.onpointerup=event=>{if(routeDrag?.id===event.pointerId){const d=routeDrag;routeDrag=null;try{preview.releasePointerCapture(event.pointerId);}catch{}if((d.edge.routeShift||0)!==d.value){undo.push(d.before);if(undo.length>40)undo.shift();redo.length=0;mark();}paint();drawInspector();return;}if(marquee){marquee=null;try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}if(groupDrag&&event.pointerId===groupDrag.pointerId){const moving=groupDrag;groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));if(moving.kind==='resize'){if(moving.moved){undo.push(moving.before);redo.length=0;mark();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}const point=rcPointerPoint(event,preview.querySelector('svg'));if(Math.abs(point.x-moving.start.x)+Math.abs(point.y-moving.start.y)>5){const groups=rcLayoutPlan(data).groups,target=groups.slice().sort((a,b)=>Math.hypot(point.x-a.x-a.w/2,point.y-a.y-17)-Math.hypot(point.x-b.x-b.w/2,point.y-b.y-17))[0];if(target&&target.key!==moving.key)change(()=>rcReorderGroup(data,moving.key,target.key));}try{preview.releasePointerCapture(event.pointerId);}catch{}return;}finishPointer(event);};preview.onpointercancel=event=>{if(marquee){marquee=null;paint();return;}if(groupDrag){if(groupDrag.kind==='resize'&&groupDrag.moved){data=JSON.parse(groupDrag.before);paint();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));return;}if(drag&&event.pointerId===drag.pointerId){data=JSON.parse(drag.before);drag=null;guideLines=[];try{preview.releasePointerCapture(event.pointerId);}catch{}paint();drawInspector();}};
+  preview.onpointerup=event=>{if(finishEndpoint(event))return;if(routeDrag?.id===event.pointerId){const d=routeDrag;routeDrag=null;try{preview.releasePointerCapture(event.pointerId);}catch{}if((d.edge.routeShift||0)!==d.value){undo.push(d.before);if(undo.length>40)undo.shift();redo.length=0;mark();}paint();drawInspector();return;}if(marquee){marquee=null;try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}if(groupDrag&&event.pointerId===groupDrag.pointerId){const moving=groupDrag;groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));if(moving.kind==='resize'){if(moving.moved){undo.push(moving.before);redo.length=0;mark();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}const point=rcPointerPoint(event,preview.querySelector('svg'));if(Math.abs(point.x-moving.start.x)+Math.abs(point.y-moving.start.y)>5){const groups=rcLayoutPlan(data).groups,target=groups.slice().sort((a,b)=>Math.hypot(point.x-a.x-a.w/2,point.y-a.y-17)-Math.hypot(point.x-b.x-b.w/2,point.y-b.y-17))[0];if(target&&target.key!==moving.key)change(()=>rcReorderGroup(data,moving.key,target.key));}try{preview.releasePointerCapture(event.pointerId);}catch{}return;}finishPointer(event);};preview.onpointercancel=event=>{if(finishEndpoint(event,true))return;if(marquee){marquee=null;paint();return;}if(groupDrag){if(groupDrag.kind==='resize'&&groupDrag.moved){data=JSON.parse(groupDrag.before);paint();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));return;}if(drag&&event.pointerId===drag.pointerId){data=JSON.parse(drag.before);drag=null;guideLines=[];try{preview.releasePointerCapture(event.pointerId);}catch{}paint();drawInspector();}};
   preview.ondblclick=e=>{if(!admin||busy)return;const heading=e.target.closest('[data-rc-group]');if(heading&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const groups=rcGroups(data).map(g=>g[0]),index=groups.indexOf(heading.dataset.rcGroup),delta=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1,target=groups[index+delta];if(target)change(()=>rcReorderGroup(data,heading.dataset.rcGroup,target));preview.querySelector('[data-rc-group="'+heading.dataset.rcGroup+'"]')?.focus({preventScroll:true});return;}const box=e.target.closest('[data-rc-node]');if(!box)return;choose(box.dataset.rcNode);inspector.querySelector('[data-rc-field="name"]')?.focus();};
   preview.onkeydown=e=>{
     if((!admin||narrow()&&!mobileMoving)&&!busy&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onBoxClick(e);return;}
@@ -21121,7 +21179,7 @@ function renderRelationshipChart(site,free=false){
     const drawerButton=inspectorPane?button(free?'인물 정보':'편집 창',()=>{root.classList.toggle('rc-ws-show-inspector');syncInspector();}):null;
     studioInspect=drawerButton;
     function syncInspector(){if(!drawerButton)return;drawerButton.setAttribute('aria-expanded',String(root.classList.contains('rc-ws-show-inspector')));}
-    const toolDock=document.createElement('aside');toolDock.className='rc-edit-tool-dock';toolDock.hidden=true;
+    const toolDock=document.createElement('aside');toolDock.className='rc-edit-tool-dock';toolDock.hidden=true;if(free)toolDock.id='rc-compact-tools';
     if(free&&admin){const h=document.createElement('div');h.className='rc-inspector-head';h.innerHTML='<h4>작업 도구</h4><button type="button" aria-label="작업 도구 닫기">×</button>';h.lastChild.onclick=()=>{options.open=false;summary.focus();};toolDock.append(h);work.append(toolDock);}
     const statusLine=document.createElement('span');statusLine.className='rc-ws-status';statusLine.setAttribute('role','status');
     left.append(heading);right.append(fit,zoomOut,zoomIn);if(drawerButton)right.append(drawerButton);right.append(options);
@@ -21137,6 +21195,29 @@ function renderRelationshipChart(site,free=false){
     root.__nativePanelVisible=()=>media.matches?options.open&&!nativePanel?.hidden:!nativePanel?.hidden;
     root.__revealNativePanel=()=>{if(media.matches){options.open=true;requestAnimationFrame(()=>{top.scrollTop=0;});}else nativePanel?.scrollIntoView({block:'nearest'});};
     const menuStyleMemory=new Map();
+    const compactHomes=new Map();
+    const compactLabels=[];
+    function compactTools(on){
+      if(!free||!admin)return;
+      if(!on){
+        for(const [node,marker] of compactHomes){marker.replaceWith(node);}
+        compactHomes.clear();
+        compactLabels.splice(0).forEach(node=>node.remove());
+        return;
+      }
+      if(compactHomes.size)return;
+      const grid=top.querySelector('.rc-toolbar>.rc-actions');if(!grid)return;
+      const sections=[
+       ['배치',['[data-rc-spacing-open]','[data-rc-fit-tools]','[data-rc-compact-layout]']],
+       ['추가 · 확인',['[data-rc-add-icon]','[data-rc-add-legend]','[data-rc-duplicate-check]','[data-rc-print]']]
+      ];
+      for(const [title,selectors] of sections){
+        const buttons=selectors.map(selector=>grid.querySelector(selector)).filter(Boolean);
+        if(!buttons.length)continue;
+        const label=document.createElement('span');label.className='rc-compact-caption';label.textContent=title;compactLabels.push(label);grid.append(label);
+        for(const button of buttons){const marker=document.createComment('tool original position');button.before(marker);compactHomes.set(button,marker);grid.append(button);}
+      }
+    }
     function verticalMenu(on){
       if(!on){
         for(const [element,values]of menuStyleMemory)for(const [key,[val,priority]]of values){if(val)element.style.setProperty(key,val,priority);else element.style.removeProperty(key);}
@@ -21150,7 +21231,8 @@ function renderRelationshipChart(site,free=false){
         }
       }
       for(const panel of top.querySelectorAll('.rc-control-panel,.rc-toolbar,.rc-actions,.rc-quick-tools,.rc-history-bar,.rc-print-options,.rc-native-report-controls,.rc-fit-actions,.rc-desktop-find-tools')){
-        set(panel,{'display':'flex','flex-direction':'column','flex-wrap':'nowrap','align-items':'stretch','width':'100%','min-width':'0','max-width':'none','height':'auto','min-height':'0','max-height':'none','flex':'0 0 auto','overflow':'visible'});
+        const pair=free&&panel.matches('.rc-toolbar>.rc-actions,.rc-history-bar,.rc-fit-actions');
+        set(panel,{'display':pair?'grid':'flex','flex-direction':'column','flex-wrap':'nowrap','align-items':'stretch','width':'100%','min-width':'0','max-width':'none','height':'auto','min-height':'0','max-height':'none','flex':'0 0 auto','overflow':'visible',...(pair?{'grid-template-columns':'repeat(2,minmax(0,1fr))'}:{})});
       }
       for(const control of top.querySelectorAll('.rc-actions>button,.rc-history-bar>button,.rc-print-options>button,.rc-desktop-find-tools>button,.rc-quick-tools>select,.rc-print-options>label')){
         set(control,{'width':'100%','min-width':'0','max-width':'none','height':'auto','box-sizing':'border-box','align-self':'stretch','margin':'0','flex':'0 0 auto'});
@@ -21177,7 +21259,7 @@ function renderRelationshipChart(site,free=false){
         options.append(top);if(highlights){top.append(highlightsFold);highlightsFold.append(highlights);}verticalMenu(true);
       }else{
         for(const [el,marker]of positions)marker.after(el);
-        highlightsFold.remove();verticalMenu(false);options.open=false;root.classList.remove('rc-ws-show-inspector');root.__dockNativePhone?.();
+        highlightsFold.remove();compactTools(false);verticalMenu(false);options.open=false;root.classList.remove('rc-ws-show-inspector');root.__dockNativePhone?.();
       }
       syncInspector();
     }
@@ -21191,7 +21273,7 @@ function renderRelationshipChart(site,free=false){
     function dockTools(){
       if(!free||!admin)return;
       const on=media.matches&&options.open;toolDock.hidden=!on;root.classList.toggle('rc-edit-tools-open',on);
-      if(on){toolDock.append(top);}else if(media.matches){options.append(top);}
+      compactTools(on);if(on){toolDock.append(top);}else if(media.matches){options.append(top);}
       if(zoom==='fit')requestAnimationFrame(()=>{if(root.isConnected)paint();});
     }
     options.addEventListener('toggle',()=>{dockTools();if(options.open)measure();});
@@ -65482,10 +65564,29 @@ html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#deta
 
 <style id="relationship-anchor-controls-1212">
 .rc-app[data-person-relationship=true] .rc-route-editor>div.rc-anchor-controls{display:grid;grid-template-columns:1fr;gap:7px;border-top:1px solid var(--rc-line,#d9cae8);padding-top:7px;margin-top:3px;}
-.rc-app[data-person-relationship=true] .rc-anchor-field{display:grid;grid-template-columns:1fr;gap:3px;min-width:0;font-size:11px;}
-.rc-app[data-person-relationship=true] .rc-anchor-field>div{display:grid;grid-template-columns:1fr 1fr;gap:4px;min-width:0;}
-.rc-app[data-person-relationship=true] .rc-anchor-field select{min-width:0;width:100%;padding:3px 4px;}
+ .rc-app[data-person-relationship=true] .rc-drag-endpoint{cursor:grab;touch-action:none;}
+.rc-app[data-person-relationship=true] .rc-drag-endpoint:active{cursor:grabbing;}
+.rc-app[data-person-relationship=true] .rc-drag-endpoint-dot{pointer-events:none;}
+.rc-app[data-person-relationship=true] .rc-drag-endpoint:hover .rc-drag-endpoint-dot{r:6.5;}
 .rc-app[data-person-relationship=true] .rc-anchor-reset{justify-self:end;}
-.rc-app[data-person-relationship=true] .rc-anchor-field>b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+</style>
 
+<style id="relationship-tool-density-1212">
+@media screen and (min-width:1000px){
+#detailBody #rc-compact-tools#rc-compact-tools .rc-control-panel{background:transparent!important;border:0!important;border-radius:0!important;padding:0!important;margin:0!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-strip-site{display:none!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-actions{gap:4px!important;}
+#detailBody #rc-compact-tools .rc-compact-caption{grid-column:1/-1;color:var(--text-dim,#685880);font-weight:720;font-size:11px;line-height:16px;padding:4px 0 0;}
+#detailBody #rc-compact-tools .rc-compact-caption:first-of-type{padding-top:0;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-actions>.btn{min-height:28px!important;height:28px!important;font-size:11px!important;line-height:16px!important;padding:3px 4px!important;border:1px solid var(--line,#e4ddee)!important;background:var(--rc-card,#fff)!important;color:var(--rc-ink,#2e2842)!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-actions>.btn:where(:hover,[aria-expanded=true],[aria-pressed=true]){background:var(--bg-side-2,#eee7f7)!important;border-color:var(--accent,#a381c7)!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-actions>[data-rc-compact-layout]{justify-content:center!important;border-color:transparent!important;background:transparent!important;color:var(--text-dim,#685880)!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-toolbar>.rc-actions>[data-rc-compact-layout]:hover{background:var(--bg-side-2,#eee7f7)!important;color:var(--rc-ink,#2e2842)!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-quick-tools .rc-history-bar{position:static!important;gap:3px!important;padding:2px!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-history-bar .rc-history-pair{grid-column:1/-1;display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));min-width:0;width:100%!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-history-bar button{justify-content:center!important;padding:3px!important;font-size:11px!important;min-width:0!important;width:100%!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-history-bar button span{font-size:11px!important;white-space:nowrap;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-history-bar [data-rc-select-mode]{grid-column:1/-1;border-left:0!important;border-top:1px solid var(--line,#e4ddee)!important;}
+#detailBody #rc-compact-tools#rc-compact-tools .rc-more-tools>summary{font-weight:720;}
+}
 </style>
