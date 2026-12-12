@@ -17641,7 +17641,15 @@ async function openProjectProcedureBatch(){
 }
 
 // Site relationship chart: separate editable records, never rewrites the owner ledger.
-function rcRelations(value){return (Array.isArray(value?.relations)?value.relations:[]).slice(0,300).map(r=>({id:rcText(r.id,120),from:rcText(r.from,120),to:rcText(r.to,120),type:['친분','소개','가족','교류'].includes(r.type)?r.type:'친분',label:rcText(r.label,40),manual:r.manual===true,caption:r.caption===true,linePattern:['solid','dash','dot','dash-dot'].includes(r.linePattern)?r.linePattern:'',lineWidth:rcNumber(r.lineWidth,null,.5,8),lineColor:rcColor(r.lineColor),captionDx:rcNumber(r.captionDx,0,-600,600),captionDy:rcNumber(r.captionDy,0,-600,600),...((Number(r.routeShift)||0)!==0?{routeShift:rcNumber(r.routeShift,0,-240,240)}:{}),quotes:(Array.isArray(r.quotes)?r.quotes:[]).slice(0,4).map(q=>({text:rcText(q.text,900),date:rcText(q.date,20),source:rcText(q.source,100)}))})).filter(r=>r.id&&r.from&&r.to&&r.from!==r.to);}
+function rcRouteAnchor(v){
+ const side=String(v?.side||'');return ['top','right','bottom','left'].includes(side)?{side,at:rcNumber(v.at,50,15,85)}:null;
+}
+function rcRouteSettings(old,next){
+ if(!old)return {};const flip=old.from!==next.from&&old.to===next.from;
+ const start=rcRouteAnchor(flip?old.routeTo:old.routeFrom),end=rcRouteAnchor(flip?old.routeFrom:old.routeTo);
+ return {...(old.routeShift?{routeShift:old.routeShift}:{}),...(start?{routeFrom:start}:{}),...(end?{routeTo:end}:{})};
+}
+function rcRelations(value){return (Array.isArray(value?.relations)?value.relations:[]).slice(0,300).map(r=>({id:rcText(r.id,120),from:rcText(r.from,120),to:rcText(r.to,120),type:['친분','소개','가족','교류'].includes(r.type)?r.type:'친분',label:rcText(r.label,40),manual:r.manual===true,caption:r.caption===true,linePattern:['solid','dash','dot','dash-dot'].includes(r.linePattern)?r.linePattern:'',lineWidth:rcNumber(r.lineWidth,null,.5,8),lineColor:rcColor(r.lineColor),captionDx:rcNumber(r.captionDx,0,-600,600),captionDy:rcNumber(r.captionDy,0,-600,600),...((Number(r.routeShift)||0)!==0?{routeShift:rcNumber(r.routeShift,0,-240,240)}:{}),...(rcRouteAnchor(r.routeFrom)?{routeFrom:rcRouteAnchor(r.routeFrom)}:{}),...(rcRouteAnchor(r.routeTo)?{routeTo:rcRouteAnchor(r.routeTo)}:{}),quotes:(Array.isArray(r.quotes)?r.quotes:[]).slice(0,4).map(q=>({text:rcText(q.text,900),date:rcText(q.date,20),source:rcText(q.source,100)}))})).filter(r=>r.id&&r.from&&r.to&&r.from!==r.to);}
 function rcRelationKey(from,to,type){return type==='소개'?type+'|'+from+'|'+to:type+'|'+[from,to].sort().join('|');}
 function rcRelationEntities(scope,records){const text=records.map(r=>r.text).join('\n'),direct=new Set(records.map(r=>r._sourceKey));return scope.pool.candidates.map((p,i)=>({id:'p'+i,name:rcParsedContact(p.name).name,unit:p.unit||'',sourceKey:p.sourceKey,alias:p.alias||rcParsedContact(p.name).name.split(/[\[(（]/)[0].trim()})).filter(p=>direct.has(p.sourceKey)||p.alias.length>=2&&text.includes(p.alias));}
 function rcCheckAIRelations(result,records,candidates){
@@ -17677,11 +17685,16 @@ function rcOrderRelatedNodes(data){
  for(const n of data.nodes)if(!seen.has(n.id))ordered.push(n);data.nodes=ordered;
 }
 const RC_RELATION_ROUTES=new Map();
-function rcRelationRoute(a,b,nodes){
+function rcRelationRoute(a,b,nodes,fromAnchor=null,toAnchor=null){
  const obstacles=(nodes||[]).filter(n=>!n.hidden&&[n.x,n.y,n.w,n.h].every(Number.isFinite)&&n.w>0&&n.h>0);
- const cacheKey=JSON.stringify(['center-gutter-v1',a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h,obstacles.map(n=>[n.x,n.y,n.w,n.h,n.kind||''])]);
+ const cacheKey=JSON.stringify(['center-gutter-v2',fromAnchor,toAnchor,a.x,a.y,a.w,a.h,b.x,b.y,b.w,b.h,obstacles.map(n=>[n.x,n.y,n.w,n.h,n.kind||''])]);
  if(RC_RELATION_ROUTES.has(cacheKey))return RC_RELATION_ROUTES.get(cacheKey);
- const ports=n=>[{x:n.x-3,y:n.y+n.h/2,edge:{x:n.x,y:n.y+n.h/2}},{x:n.x+n.w+3,y:n.y+n.h/2,edge:{x:n.x+n.w,y:n.y+n.h/2}},{x:n.x+n.w/2,y:n.y-3,edge:{x:n.x+n.w/2,y:n.y}},{x:n.x+n.w/2,y:n.y+n.h+3,edge:{x:n.x+n.w/2,y:n.y+n.h}}];
+ const ports=(n,anchor)=>{
+  const f=(anchor?.at??50)/100;
+  const x=n.x+n.w*f,y=n.y+n.h*f;
+  const p={left:{x:n.x-3,y,edge:{x:n.x,y}},right:{x:n.x+n.w+3,y,edge:{x:n.x+n.w,y}},top:{x,y:n.y-3,edge:{x,y:n.y}},bottom:{x,y:n.y+n.h+3,edge:{x,y:n.y+n.h}}};
+  return anchor?[p[anchor.side]]:Object.values(p);
+ };
  const clean=points=>{
   const out=[];for(const point of points){const p={x:point.x,y:point.y};if(out.length&&p.x===out.at(-1).x&&p.y===out.at(-1).y)continue;while(out.length>1){const q=out.at(-1),r=out.at(-2);if((r.x===q.x&&q.x===p.x&&(q.y-r.y)*(p.y-q.y)>=0)||(r.y===q.y&&q.y===p.y&&(q.x-r.x)*(p.x-q.x)>=0))out.pop();else break;}out.push(p);}return out;
  };
@@ -17696,7 +17709,7 @@ function rcRelationRoute(a,b,nodes){
   for(const n of basis){const end=n[axis]+n[length],next=basis.filter(q=>q[axis]-end>=4).sort((u,v)=>u[axis]-v[axis])[0];if(next)values.push((end+next[axis])/2);}
   return [...new Set(values)].sort((u,v)=>u-v);
  };
- const xs=gutters('x'),ys=gutters('y'),sourcePorts=ports(a),targetPorts=ports(b);
+ const xs=gutters('x'),ys=gutters('y'),sourcePorts=ports(a,fromAnchor),targetPorts=ports(b,toAnchor);
  let best=null,bestScore=Infinity,bestFallback=null,fallbackScore=Infinity,centered=true;
  function score(points){
   const path=clean(points);if(path.length<2)return;
@@ -17708,7 +17721,8 @@ function rcRelationRoute(a,b,nodes){
  function lanes(xx,yy){for(const s of sourcePorts)for(const t of targetPorts){for(const x of xx)score([s.edge,s,{x,y:s.y},{x,y:t.y},t,t.edge]);for(const y of yy)score([s.edge,s,{x:s.x,y},{x:t.x,y},t,t.edge]);}}
  // A genuinely straight connection should remain straight. Bent connections
  // use the middle of the free space, rather than the 3px card-edge escape.
- for(const s of sourcePorts)for(const t of targetPorts)if(s.edge.x===t.edge.x||s.edge.y===t.edge.y)score([s.edge,t.edge]);
+ const along=(p,q)=>((p.x-p.edge.x)*(q.edge.x-p.edge.x)+(p.y-p.edge.y)*(q.edge.y-p.edge.y))>0;
+ for(const s of sourcePorts)for(const t of targetPorts)if((s.edge.x===t.edge.x||s.edge.y===t.edge.y)&&(!fromAnchor||along(s,t))&&(!toAnchor||along(t,s)))score([s.edge,t.edge]);
  lanes(xs,ys);
  if(!best){
   const minX=Math.min(...obstacles.map(n=>n.x),a.x,b.x),maxX=Math.max(...obstacles.map(n=>n.x+n.w),a.x+a.w,b.x+b.w),minY=Math.min(...obstacles.map(n=>n.y),a.y,b.y),maxY=Math.max(...obstacles.map(n=>n.y+n.h),a.y+a.h,b.y+b.h);
@@ -17811,7 +17825,22 @@ function rcAdjustRelationRoute(base,value,page){
  if(!segment)return base;
  const {i,axis}=segment,p=pts[i],q=pts[i+1],offset=Math.max(8-p[axis],Math.min((axis==='y'?page.area.bottom:page.width)-8-p[axis],Number(value)||0));
  const p2={...p,[axis]:p[axis]+offset},q2={...q,[axis]:q[axis]+offset};
- const path=offset?[...pts.slice(0,i+1),p2,q2,...pts.slice(i+1)]:pts;
+ let path=pts;
+ if(offset){
+  const other=axis==='x'?'y':'x',pre=pts[i-1],post=pts[i+2];
+  // Replace the old corners instead of leaving a short return stroke.
+  const before=pts.slice(0,i+(pre&&pre[other]===p[other]?0:1));
+  const after=pts.slice(i+(post&&post[other]===q[other]?2:1));
+  path=[];
+  for(const point of [...before,p2,q2,...after]){
+   if(path.length&&point.x===path.at(-1).x&&point.y===path.at(-1).y)continue;
+   if(path.length>1){
+    const first=path.at(-2),middle=path.at(-1);
+    if(first.x===middle.x&&middle.x===point.x||first.y===middle.y&&middle.y===point.y)path.pop();
+   }
+   path.push(point);
+  }
+ }
  return {...base,points:path,d:path.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' '),routeHandle:{x:(p2.x+q2.x)/2,y:(p2.y+q2.y)/2,axis}};
 }
 function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,interactive=false,focusId=null,routeSelection=null){
@@ -17820,7 +17849,7 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
  const nodes=data.nodes.filter(n=>!n.hidden&&['person','title'].includes(n.kind)),map=new Map(nodes.map(n=>[n.id,n])),out=[],e=escapeHtml,marker=reader?'rc-reader-ai-arrow':'rc-sheet-ai-arrow',page=rcPage(data),occupied=[],valid=(data.relations||[]).filter(r=>map.has(r.from)&&map.has(r.to)&&(!simple||RC_SIMPLE_TYPES.includes(r.type))&&(!focusOn||r.from!==r.to&&(r.from===focus.id||r.to===focus.id))),routes=valid.map(r=>{
    const source=map.get(r.from),target=map.get(r.to);
    const sameColumn=(a,b)=>Math.abs(a.x+a.w/2-b.x-b.w/2)<=Math.min(a.w,b.w)*.3;
-   if(!focusOn&&r.manual&&(source.kind==='title'||sameColumn(source,target))&&source.y+source.h<=target.y){
+   if(!focusOn&&!r.routeFrom&&!r.routeTo&&r.manual&&(source.kind==='title'||sameColumn(source,target))&&source.y+source.h<=target.y){
      const previous=source;
      const left=Math.max(previous.x,target.x),right=Math.min(previous.x+previous.w,target.x+target.w);
      const y1=previous.y+previous.h,y2=target.y,mid=(y1+y2)/2;
@@ -17833,7 +17862,7 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
      });
      if(!blocked&&(left<right||previous===source))return {points,d:points.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' ')};
    }
-   return rcRelationRoute(source,target,nodes);
+   return rcRelationRoute(source,target,nodes,rcRouteAnchor(r.routeFrom),rcRouteAnchor(r.routeTo));
  }).map((path,index)=>simple?rcAdjustRelationRoute(path,valid[index].routeShift,page):path);
  out.push('<defs><marker id="'+marker+'" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L7 3.5L0 7Z" fill="#A37B43" style="fill:context-stroke"/></marker></defs>');
  for(const [index,r] of valid.entries()){const a=map.get(r.from),b=map.get(r.to),active=focusOn||!!selectedId&&(r.from===selectedId||r.to===selectedId),quiet=!focusOn&&screen&&!!selectedId&&!active&&!r.manual,opacity=focusOn?1:screen?(active?1:quiet?0.12:0.75):0.85,showLabel=!focusOn&&!simple&&(r.manual?!!r.label&&(r.caption||r.label!==r.type):!screen||active||!selectedId&&data.relations.length<=6),edge=routes[index],color=simple?rcThreeStyle(r.type,data).color:r.lineColor||rcRelationStyle(r.type).color,dash=focusOn&&r.type==='친분'?'':simple?rcThreeStyle(r.type).dash:rcRelationDash(r),caption=showLabel?rcRelationCaption(edge,r.label||r.type,nodes,occupied,routes,index,page,r.type,r.manual):null;
@@ -19613,7 +19642,7 @@ function rcContentPlacement(original,bank,pilot=false){
   // Existing hand-drawn parent links are also protected.
   const addedLinks=plan.proposals.filter(r=>!data.nodes.some(n=>n.edgeSource==='manual'&&((n.id===r.from&&n.parentId===r.to)||(n.id===r.to&&n.parentId===r.from))));
   const replace=new Set(addedLinks.map(r=>r.replaceId).filter(Boolean));
-  data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...addedLinks.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return {...r,lineColor:rcRelationStyle(r.type).color,...(old?.routeShift?{routeShift:old.routeShift}:{})};})];
+  data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...addedLinks.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return {...r,lineColor:rcRelationStyle(r.type).color,...rcRouteSettings(old,r)};})];
   const newUsed=new Set(data.relations.flatMap(r=>[r.from,r.to]));
   data.nodes=data.nodes.filter(n=>old.has(n.id)||newUsed.has(n.id));
   rcValidate(data);
@@ -20406,7 +20435,7 @@ function renderRelationshipChart(site,free=false){
       nativeRepaint();const add=nativePlan.proposals.slice();
       if(!add.length)return;
       if(!confirm('기존 카드와 위치는 그대로 두고, 확인된 관계 '+add.length+'개를 이 계보도에 반영할까요?'))return;
-      change(()=>{const replace=new Set(add.map(r=>r.replaceId).filter(Boolean));data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...add.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return old?.routeShift?{...r,routeShift:old.routeShift}:r;})];});
+      change(()=>{const replace=new Set(add.map(r=>r.replaceId).filter(Boolean));data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...add.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return {...r,...rcRouteSettings(old,r)};})];});
       status.textContent='관계선 '+add.length+'개 반영 · 카드 위치 그대로 · 계보도 저장 전';
     };
     const fresh=()=>{
@@ -20581,6 +20610,21 @@ function renderRelationshipChart(site,free=false){
         const axis=[...preview.querySelectorAll('svg.rc-sheet [data-rc-ai-relation]')].find(g=>g.dataset.rcAiRelation===r.id)?.dataset.rcRouteAxis||'y';
         const [low,high]=axis==='x'?['←','→']:['↑','↓'];
         control.innerHTML='<b>선 위치 조절</b><p>선 가운데의 흰 점을 끌어 옮길 수 있어요.</p><div><button type="button" data-route-step="-8" aria-label="선 위치 이전">'+low+'</button><output>'+((r.routeShift||0)>0?'+':'')+(r.routeShift||0)+'</output><button type="button" data-route-step="8" aria-label="선 위치 다음">'+high+'</button><button type="button" data-route-reset>원래 위치</button></div>';
+        const anchors=document.createElement('div');anchors.className='rc-anchor-controls';
+        const choices=[['','자동'],['top','위쪽'],['right','오른쪽'],['bottom','아래쪽'],['left','왼쪽']];
+        for(const [key,id,label] of [['routeFrom',r.from,'시작점'],['routeTo',r.to,'끝점']]){
+          const val=rcRouteAnchor(r[key]),labelText=label+' · '+(data.nodes.find(n=>n.id===id)?.name||'');
+          const field=document.createElement('div');field.className='rc-anchor-field';
+          field.innerHTML='<b>'+escapeHtml(labelText)+'</b><div><select data-rc-anchor-side="'+key+'" aria-label="'+label+' 방향">'+choices.map(([side,title])=>'<option value="'+side+'" '+((val?.side||'')===side?'selected':'')+'>'+title+'</option>').join('')+'</select><select data-rc-anchor-at="'+key+'" aria-label="'+label+' 세부 위치" '+(val?'':'disabled')+'><option value="25">앞쪽</option><option value="50">가운데</option><option value="75">뒤쪽</option></select></div>';
+          const side=field.querySelector('[data-rc-anchor-side]'),at=field.querySelector('[data-rc-anchor-at]');
+          const vertical=side.value==='left'||side.value==='right';at.options[0].text=vertical?'위쪽':'왼쪽';at.options[2].text=vertical?'아래쪽':'오른쪽';
+          const option=String(val?.at??50);if(![...at.options].some(o=>o.value===option))at.add(new Option(option+'%',option));at.value=option;
+          side.onchange=()=>change(()=>{if(side.value)r[key]={side:side.value,at:Number(at.value)||50};else delete r[key];});
+          at.onchange=()=>change(()=>{if(side.value)r[key]={side:side.value,at:Number(at.value)||50};});
+          anchors.append(field);
+        }
+        const reset=document.createElement('button');reset.type='button';reset.textContent='양쪽 연결점 자동';reset.className='rc-anchor-reset';reset.onclick=()=>change(()=>{delete r.routeFrom;delete r.routeTo;});
+        anchors.append(reset);control.append(anchors);
         inspector.querySelector('.rc-simple-pair')?.after(control);
         const fold=document.createElement('details');fold.className='rc-edit-fold';fold.innerHTML='<summary>선 모양 · 색 · 문구</summary>';
         for(const el of [...inspector.children])if(el.matches('label:has([data-rc-line-pattern],[data-rc-line-width],[data-rc-relation-label]),label:has([data-rc-palette-field="relationLineColor"]),[data-rc-caption-clear],.rc-simple-arrow:has([data-rc-caption-move])'))fold.append(el);
@@ -20763,7 +20807,7 @@ function renderRelationshipChart(site,free=false){
     }));
     inspector.querySelectorAll('[data-rc-relation-label]').forEach(el=>el.onchange=()=>change(()=>{const r=data.relations.find(r=>r.id===el.dataset.rcRelationLabel);if(r){r.label=rcText(el.value,40);r.manual=true;r.caption=true;}}));
     inspector.querySelectorAll('[data-rc-relation-delete]').forEach(el=>el.onclick=()=>change(()=>{const r=data.relations.find(r=>r.id===el.dataset.rcRelationDelete);if(r){data.excludedRelations.push(rcRelationKey(r.from,r.to,r.type));data.relations=data.relations.filter(p=>p.id!==r.id);}}));
-    inspector.querySelectorAll('[data-rc-relation-reverse]').forEach(el=>el.onclick=()=>change(()=>{const r=data.relations.find(r=>r.id===el.dataset.rcRelationReverse);if(r){data.excludedRelations.push(rcRelationKey(r.from,r.to,r.type));[r.from,r.to]=[r.to,r.from];r.manual=true;}}));
+    inspector.querySelectorAll('[data-rc-relation-reverse]').forEach(el=>el.onclick=()=>change(()=>{const r=data.relations.find(r=>r.id===el.dataset.rcRelationReverse);if(r){data.excludedRelations.push(rcRelationKey(r.from,r.to,r.type));[r.from,r.to]=[r.to,r.from];[r.routeFrom,r.routeTo]=[r.routeTo,r.routeFrom];r.manual=true;}}));
     inspector.querySelector('[data-rc-deselect]').onclick=()=>choose(null);
     if(inspector.querySelector('[data-rc-create-group]'))inspector.querySelector('[data-rc-create-group]').onclick=()=>{const label=rcText(inspector.querySelector('[data-rc-new-group]').value,24);if(!label){status.textContent='새 분류 이름을 입력해주세요.';return;}const found=rcGroups(data).find(g=>g[1]===label);change(()=>{const id=found?.[0]||'group-'+rcId();if(!found)data.extraGroups.push({id,label});n.category=id;n.categoryManual=true;n.lane=label;if(!n.color)n.color=RC_COLORS[Math.max(0,rcGroups(data).findIndex(([key])=>key===id))%RC_COLORS.length];rcArrangeLanes(data);});};
     if(inspector.querySelector('[data-rc-rename-group-button]'))inspector.querySelector('[data-rc-rename-group-button]').onclick=()=>{const label=rcText(inspector.querySelector('[data-rc-rename-group]').value,24);if(!label){status.textContent='분류 이름을 입력해주세요.';return;}if(rcGroups(data).some(([id,text])=>id!==n.category&&text===label)){status.textContent='이미 있는 분류 이름입니다.';return;}change(()=>{const extra=data.extraGroups.find(g=>g.id===n.category);if(extra)extra.label=label;else{data.groupLabels[n.category]=label;if(n.category==='committee')data.committeeLabel=label;}data.nodes.filter(p=>p.category===n.category).forEach(p=>p.lane=label);});};
@@ -65385,7 +65429,7 @@ body.theme-dark .rc-app .rc-native-report-panel :is(label,strong,[data-native-co
 .rc-app[data-person-relationship=true] .rc-edit-fold[open]>summary{margin-bottom:6px;}
 .rc-app[data-person-relationship=true] .rc-route-editor{background:color-mix(in srgb,#a881d0 13%,var(--card,#fff));display:grid;gap:5px;}
 .rc-app[data-person-relationship=true] .rc-route-editor p{margin:0;font-size:11px;}
-.rc-app[data-person-relationship=true] .rc-route-editor div{display:grid;grid-template-columns:30px 1fr 30px auto;align-items:center;gap:4px;}
+.rc-app[data-person-relationship=true] .rc-route-editor>div:not(.rc-anchor-controls){display:grid;grid-template-columns:30px 1fr 30px auto;align-items:center;gap:4px;}
 .rc-app[data-person-relationship=true] .rc-route-editor output{text-align:center;font-variant-numeric:tabular-nums;}
 .rc-app[data-person-relationship=true] .rc-route-editor button{padding:3px 6px;}
 .rc-edit-tool-dock[hidden]{display:none!important;}
@@ -65433,5 +65477,15 @@ html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#deta
 @media screen and (min-width:1250px){
 html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-inspector{grid-column:3!important;grid-row:1!important;}
 }
+
+</style>
+
+<style id="relationship-anchor-controls-1212">
+.rc-app[data-person-relationship=true] .rc-route-editor>div.rc-anchor-controls{display:grid;grid-template-columns:1fr;gap:7px;border-top:1px solid var(--rc-line,#d9cae8);padding-top:7px;margin-top:3px;}
+.rc-app[data-person-relationship=true] .rc-anchor-field{display:grid;grid-template-columns:1fr;gap:3px;min-width:0;font-size:11px;}
+.rc-app[data-person-relationship=true] .rc-anchor-field>div{display:grid;grid-template-columns:1fr 1fr;gap:4px;min-width:0;}
+.rc-app[data-person-relationship=true] .rc-anchor-field select{min-width:0;width:100%;padding:3px 4px;}
+.rc-app[data-person-relationship=true] .rc-anchor-reset{justify-self:end;}
+.rc-app[data-person-relationship=true] .rc-anchor-field>b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 
 </style>
