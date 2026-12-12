@@ -17641,7 +17641,7 @@ async function openProjectProcedureBatch(){
 }
 
 // Site relationship chart: separate editable records, never rewrites the owner ledger.
-function rcRelations(value){return (Array.isArray(value?.relations)?value.relations:[]).slice(0,300).map(r=>({id:rcText(r.id,120),from:rcText(r.from,120),to:rcText(r.to,120),type:['친분','소개','가족','교류'].includes(r.type)?r.type:'친분',label:rcText(r.label,40),manual:r.manual===true,caption:r.caption===true,linePattern:['solid','dash','dot','dash-dot'].includes(r.linePattern)?r.linePattern:'',lineWidth:rcNumber(r.lineWidth,null,.5,8),lineColor:rcColor(r.lineColor),captionDx:rcNumber(r.captionDx,0,-600,600),captionDy:rcNumber(r.captionDy,0,-600,600),quotes:(Array.isArray(r.quotes)?r.quotes:[]).slice(0,4).map(q=>({text:rcText(q.text,900),date:rcText(q.date,20),source:rcText(q.source,100)}))})).filter(r=>r.id&&r.from&&r.to&&r.from!==r.to);}
+function rcRelations(value){return (Array.isArray(value?.relations)?value.relations:[]).slice(0,300).map(r=>({id:rcText(r.id,120),from:rcText(r.from,120),to:rcText(r.to,120),type:['친분','소개','가족','교류'].includes(r.type)?r.type:'친분',label:rcText(r.label,40),manual:r.manual===true,caption:r.caption===true,linePattern:['solid','dash','dot','dash-dot'].includes(r.linePattern)?r.linePattern:'',lineWidth:rcNumber(r.lineWidth,null,.5,8),lineColor:rcColor(r.lineColor),captionDx:rcNumber(r.captionDx,0,-600,600),captionDy:rcNumber(r.captionDy,0,-600,600),...((Number(r.routeShift)||0)!==0?{routeShift:rcNumber(r.routeShift,0,-240,240)}:{}),quotes:(Array.isArray(r.quotes)?r.quotes:[]).slice(0,4).map(q=>({text:rcText(q.text,900),date:rcText(q.date,20),source:rcText(q.source,100)}))})).filter(r=>r.id&&r.from&&r.to&&r.from!==r.to);}
 function rcRelationKey(from,to,type){return type==='소개'?type+'|'+from+'|'+to:type+'|'+[from,to].sort().join('|');}
 function rcRelationEntities(scope,records){const text=records.map(r=>r.text).join('\n'),direct=new Set(records.map(r=>r._sourceKey));return scope.pool.candidates.map((p,i)=>({id:'p'+i,name:rcParsedContact(p.name).name,unit:p.unit||'',sourceKey:p.sourceKey,alias:p.alias||rcParsedContact(p.name).name.split(/[\[(（]/)[0].trim()})).filter(p=>direct.has(p.sourceKey)||p.alias.length>=2&&text.includes(p.alias));}
 function rcCheckAIRelations(result,records,candidates){
@@ -17805,7 +17805,16 @@ function rcFocusPick(value,preferred){
  let id=null,count=0;for(const person of people){const info=rcFocusInfo(value,person.id);if(info.count>count){id=person.id;count=info.count;}}
  return id;
 }
-function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,interactive=false,focusId=null){
+function rcAdjustRelationRoute(base,value,page){
+ const pts=base.points||[],segments=pts.slice(0,-1).map((p,i)=>{const q=pts[i+1];return {i,axis:p.y===q.y?'y':'x',len:Math.hypot(q.x-p.x,q.y-p.y)};});
+ const segment=segments.filter(s=>s.len>0).sort((a,b)=>b.len-a.len)[0];
+ if(!segment)return base;
+ const {i,axis}=segment,p=pts[i],q=pts[i+1],offset=Math.max(8-p[axis],Math.min((axis==='y'?page.area.bottom:page.width)-8-p[axis],Number(value)||0));
+ const p2={...p,[axis]:p[axis]+offset},q2={...q,[axis]:q[axis]+offset};
+ const path=offset?[...pts.slice(0,i+1),p2,q2,...pts.slice(i+1)]:pts;
+ return {...base,points:path,d:path.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' '),routeHandle:{x:(p2.x+q2.x)/2,y:(p2.y+q2.y)/2,axis}};
+}
+function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,interactive=false,focusId=null,routeSelection=null){
  const simple=rcThreeMode(data),focus=rcFocusInfo(data,focusId),focusOn=!!focus.id;
  if(!simple&&!(data.relations||[]).some(r=>data.nodes.some(n=>n.id===r.from&&!n.hidden)&&data.nodes.some(n=>n.id===r.to&&!n.hidden)))return '';
  const nodes=data.nodes.filter(n=>!n.hidden&&['person','title'].includes(n.kind)),map=new Map(nodes.map(n=>[n.id,n])),out=[],e=escapeHtml,marker=reader?'rc-reader-ai-arrow':'rc-sheet-ai-arrow',page=rcPage(data),occupied=[],valid=(data.relations||[]).filter(r=>map.has(r.from)&&map.has(r.to)&&(!simple||RC_SIMPLE_TYPES.includes(r.type))&&(!focusOn||r.from!==r.to&&(r.from===focus.id||r.to===focus.id))),routes=valid.map(r=>{
@@ -17825,11 +17834,12 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
      if(!blocked&&(left<right||previous===source))return {points,d:points.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' ')};
    }
    return rcRelationRoute(source,target,nodes);
- });
+ }).map((path,index)=>simple?rcAdjustRelationRoute(path,valid[index].routeShift,page):path);
  out.push('<defs><marker id="'+marker+'" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L7 3.5L0 7Z" fill="#A37B43" style="fill:context-stroke"/></marker></defs>');
  for(const [index,r] of valid.entries()){const a=map.get(r.from),b=map.get(r.to),active=focusOn||!!selectedId&&(r.from===selectedId||r.to===selectedId),quiet=!focusOn&&screen&&!!selectedId&&!active&&!r.manual,opacity=focusOn?1:screen?(active?1:quiet?0.12:0.75):0.85,showLabel=!focusOn&&!simple&&(r.manual?!!r.label&&(r.caption||r.label!==r.type):!screen||active||!selectedId&&data.relations.length<=6),edge=routes[index],color=simple?rcThreeStyle(r.type,data).color:r.lineColor||rcRelationStyle(r.type).color,dash=focusOn&&r.type==='친분'?'':simple?rcThreeStyle(r.type).dash:rcRelationDash(r),caption=showLabel?rcRelationCaption(edge,r.label||r.type,nodes,occupied,routes,index,page,r.type,r.manual):null;
+ const handle=interactive&&routeSelection===r.id&&edge.routeHandle?edge.routeHandle:null;
  const box=caption&&{...caption,x:Math.max(28,Math.min(page.width-28-caption.w,caption.x+(r.captionDx||0))),y:Math.max(28,Math.min(page.area.bottom-caption.h,caption.y+(r.captionDy||0)))};
- out.push(`<g class="rc-ai-relation${active?' is-focused':''}" data-rc-ai-relation="${e(r.id)}" data-rc-relation-focus="${active?'active':quiet?'muted':'overview'}" opacity="${opacity}"><title>${e(a.name+' · '+b.name+' / '+(simple?r.type:r.label||r.type))}</title><path d="${edge.d}" fill="none" stroke="transparent" stroke-width="14"/><path d="${edge.d}" fill="none" stroke="${color}" stroke-width="${focusOn&&r.type==='친분'?(r.lineWidth??1.6):(simple?2.2:(r.lineWidth??(active?1.8:screen?1.1:1.4)))}" stroke-linecap="round" stroke-linejoin="round"${dash?' stroke-dasharray="'+dash+'"':''}${r.type==='소개'?' marker-end="url(#'+marker+')"':''}/>${box?`<g class="rc-relation-caption" data-rc-caption-direction="${box.rotated?'vertical':'horizontal'}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="#FFFFFF" stroke="${color}" stroke-opacity=".25"/><text x="${box.x+box.w/2}" y="${box.y+11}" text-anchor="middle" style="font-family:Pretendard,SUIT,system-ui,sans-serif!important;font-size:10px!important;fill:${color}!important">${box.rotated?Array.from(box.label.replace(/\s/g,'')).map((ch,i)=>`<tspan x="${box.x+box.w/2}" y="${box.y+11+i*11}">${e(ch)}</tspan>`).join(''):e(box.label)}</text></g>`:''}</g>`);}
+ out.push(`<g class="rc-ai-relation${active?' is-focused':''}" data-rc-ai-relation="${e(r.id)}" data-rc-route-axis="${edge.routeHandle?.axis||""}" data-rc-relation-focus="${active?'active':quiet?'muted':'overview'}" opacity="${opacity}"><title>${e(a.name+' · '+b.name+' / '+(simple?r.type:r.label||r.type))}</title><path d="${edge.d}" fill="none" stroke="transparent" stroke-width="14"/><path d="${edge.d}" fill="none" stroke="${color}" stroke-width="${focusOn&&r.type==='친분'?(r.lineWidth??1.6):(simple?2.2:(r.lineWidth??(active?1.8:screen?1.1:1.4)))}" stroke-linecap="round" stroke-linejoin="round"${dash?' stroke-dasharray="'+dash+'"':''}${r.type==='소개'?' marker-end="url(#'+marker+')"':''}/>${box?`<g class="rc-relation-caption" data-rc-caption-direction="${box.rotated?'vertical':'horizontal'}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="#FFFFFF" stroke="${color}" stroke-opacity=".25"/><text x="${box.x+box.w/2}" y="${box.y+11}" text-anchor="middle" style="font-family:Pretendard,SUIT,system-ui,sans-serif!important;font-size:10px!important;fill:${color}!important">${box.rotated?Array.from(box.label.replace(/\s/g,'')).map((ch,i)=>`<tspan x="${box.x+box.w/2}" y="${box.y+11+i*11}">${e(ch)}</tspan>`).join(''):e(box.label)}</text></g>`:''}${handle?`<circle data-rc-route-handle="${e(r.id)}" data-rc-route-axis="${handle.axis}" cx="${handle.x}" cy="${handle.y}" r="10" vector-effect="non-scaling-stroke" style="cursor:${handle.axis==='y'?'ns':'ew'}-resize;touch-action:none" fill="#fff" stroke="#7948bc" stroke-width="2"><title>선 가운데를 끌어 위치 조절</title></circle>`:''}</g>`);}
  if(!reader)return out.join('')+rcRelationLegend(data,false,interactive);return rcRelationLegend(data,true)+`<svg class="rc-reader-relations" viewBox="34 100 ${page.width-68} ${page.area.bottom-100}" aria-label="원문 근거 관계선">${out.join('')}</svg>`;
 }
 function rcRelationInspector(n,data){const items=(data.relations||[]).filter(r=>r.from===n.id||r.to===n.id),e=escapeHtml;if(!items.length)return '';return '<details class="rc-property-section rc-ai-relation-settings" open><summary>연결된 관계 '+items.length+'건</summary><div class="rc-property-fields">'+items.map(r=>{const other=data.nodes.find(p=>p.id===(r.from===n.id?r.to:r.from));return `<article><b>${e(other?.name||'연결 상대')} · ${e(r.type)}${r.type==='소개'?' ('+(r.from===n.id?'소개해 줌':'소개받음')+')':''}${r.manual?' · 직접 수정':''}</b><label>선 위 코멘트<input data-rc-relation-label="${e(r.id)}" maxlength="40" value="${e(r.label)}"></label>${r.type==='소개'?'<button type="button" data-rc-relation-reverse="'+e(r.id)+'">화살표 방향 바꾸기</button>':''}<button type="button" data-rc-relation-delete="${e(r.id)}">연결 삭제</button><details><summary>원문 근거</summary>${r.quotes.map(q=>'<p>'+e(q.text)+'</p>').join('')}</details></article>`;}).join('')+'</div></details>';}
@@ -19013,7 +19023,7 @@ function rcSvg(site,value,options={}){
     if(active&&options.interactive&&selection.size===1)out.push(`<rect class="rc-resize-handle" data-rc-resize="${e(n.id)}" x="${n.x+n.w-6}" y="${n.y+n.h-6}" width="11" height="11" rx="2" fill="#fff" stroke="#298FB0" stroke-width="1.7"/>`);
     out.push('</g>');
   }
-  out.push(rcRelationMarkup(data,false,selected,Object.prototype.hasOwnProperty.call(options,'selectedId'),options.interactive,focus.id));
+  out.push(rcRelationMarkup(data,false,selected,Object.prototype.hasOwnProperty.call(options,'selectedId'),options.interactive,focus.id,options.routeSelection));
   for(const {node:n,box:b} of comments){activeFont=n.fontFamily||chartFont;out.push(`<g class="rc-line-comment" data-rc-comment="${e(n.id)}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="8" fill="#FFFDF8" stroke="#C6D2C8" stroke-width="1"/>`);b.lines.forEach((line,i)=>text(b.x+b.w/2,b.y+(b.h-b.lines.length*b.lineHeight)/2+b.fontSize+i*b.lineHeight,line,b.fontSize,'#536B5C',false,'middle'));if(options.interactive&&selection.has(n.id))out.push(`<rect class="rc-comment-resize-handle" data-rc-comment-resize="${e(n.id)}" x="${b.x+b.w-5}" y="${b.y+b.h-5}" width="10" height="10" rx="2" fill="#FFFFFF" stroke="#3E8D77" stroke-width="1.5"/>`);out.push('</g>');}
   activeFont=chartFont;
   if(!data.nodes.length){text(690,430,'명부에서 인물을 골라 배치하거나 새 박스를 추가하세요',20,'#9AAEB5',false,'middle');}
@@ -19603,7 +19613,7 @@ function rcContentPlacement(original,bank,pilot=false){
   // Existing hand-drawn parent links are also protected.
   const addedLinks=plan.proposals.filter(r=>!data.nodes.some(n=>n.edgeSource==='manual'&&((n.id===r.from&&n.parentId===r.to)||(n.id===r.to&&n.parentId===r.from))));
   const replace=new Set(addedLinks.map(r=>r.replaceId).filter(Boolean));
-  data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...addedLinks.map(({replaceId,rank,date,...r})=>({...r,lineColor:rcRelationStyle(r.type).color}))];
+  data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...addedLinks.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return {...r,lineColor:rcRelationStyle(r.type).color,...(old?.routeShift?{routeShift:old.routeShift}:{})};})];
   const newUsed=new Set(data.relations.flatMap(r=>[r.from,r.to]));
   data.nodes=data.nodes.filter(n=>old.has(n.id)||newUsed.has(n.id));
   rcValidate(data);
@@ -20300,7 +20310,7 @@ function renderRelationshipChart(site,free=false){
     highlightPane.hidden=!lines.length;
   }
   let showDuplicates=false;
-  function paint(){const rcDrawing=nativeDisplayData();nativeState();const focusView=focusDrawing(rcDrawing);renderKeyRelations();const duplicateButton=root.querySelector('[data-rc-duplicate-check]');const duplicateGroups=showDuplicates?rcRepeatedNames(data.nodes):[];const duplicateIds=new Set(duplicateGroups.flatMap(([,cards])=>cards.map(card=>card.id)));if(duplicateButton){duplicateButton.setAttribute('aria-pressed',String(showDuplicates));duplicateButton.textContent=showDuplicates?(duplicateIds.size?'중복 확인 끄기 ('+duplicateIds.size+')':'중복 없음 · 끄기'):'중복 확인';}const fold=root.querySelector('.rc-roster-fold');if(fold){fold.hidden=rcProtectedSite(site)||data.rosterMode!=='fold'||!data.rosterHiddenIds?.length;const toggle=fold.querySelector('[data-rc-roster-expand]');toggle.textContent='담당 없는 일반 대의원 '+(data.rosterHiddenIds?.length||0)+'명 '+(data.rosterExpanded?'접기':'펼치기');toggle.setAttribute('aria-expanded',String(!!data.rosterExpanded));}root.querySelector(".rc-reader").innerHTML=rcGroupsMarkup(rcDrawing,selectedId,admin,focusView);root.querySelector('.rc-reader').style.setProperty('--rc-total-cols',rcCardColumns(data).reduce((a,b)=>a+b,0));const labelControl=root.querySelector('[data-rc-committee-label]');if(labelControl){const labels=[...new Set(['정사위원','임대의원',rcGroupLabel(data,'committee')])];labelControl.innerHTML=labels.map(label=>'<option value="'+escapeHtml(label)+'">'+escapeHtml(label)+'</option>').join('');labelControl.value=rcGroupLabel(data,'committee');}readerScale();root.setAttribute("data-rc-mobile-moving",String(mobileMoving));preview.innerHTML=rcSvg(site,rcDrawing,{interactive:admin&&(!narrow()||mobileMoving),focusId:focusView,selectedId,selectedGroup,selectedIds:[...selection],duplicateIds,guides:guideLines,marquee,cardDrop:drag?.drop});const svg=preview.querySelector('svg');const page=rcPage(data),scale=zoom==='fit'?fitWorkspaceScale(page):zoom;svg.style.setProperty('--rc-sheet-width',(page.width*scale)+'px');svg.style.setProperty('--rc-sheet-height',(page.height*scale)+'px');root.querySelector('.rc-stage').style.setProperty('--rc-stage-height',Math.max(240,Math.min(650,page.height*scale+80))+'px');root.querySelector('[data-rc-zoom-label]').textContent=Math.round(scale*100)+'%';if(root.classList.contains('rc-phone-tidy')){root.querySelector('[data-rc-mobile-fit]').setAttribute('aria-pressed',String(zoom==='fit'));root.querySelector('[data-rc-mobile-read]').setAttribute('aria-pressed',String(zoom!=='fit'));}const font=root.querySelector('[data-rc-font]'),paper=root.querySelector('[data-rc-paper]');if(font)font.value=data.fontFamily;if(paper)paper.value=data.paperColor;const paperStyle=root.querySelector('[data-rc-paper-style]');if(paperStyle)paperStyle.value=data.paperStyle||'solid';root.querySelector('[data-rc-print-orientation]').value=data.printOrientation;buttons();s7Refresh();root.querySelector('.rc-ws-view [data-rc-workspace-fit]')?.setAttribute('aria-pressed',String(zoom==='fit'));}
+  function paint(){const rcDrawing=nativeDisplayData();nativeState();const focusView=focusDrawing(rcDrawing);renderKeyRelations();const duplicateButton=root.querySelector('[data-rc-duplicate-check]');const duplicateGroups=showDuplicates?rcRepeatedNames(data.nodes):[];const duplicateIds=new Set(duplicateGroups.flatMap(([,cards])=>cards.map(card=>card.id)));if(duplicateButton){duplicateButton.setAttribute('aria-pressed',String(showDuplicates));duplicateButton.textContent=showDuplicates?(duplicateIds.size?'중복 확인 끄기 ('+duplicateIds.size+')':'중복 없음 · 끄기'):'중복 확인';}const fold=root.querySelector('.rc-roster-fold');if(fold){fold.hidden=rcProtectedSite(site)||data.rosterMode!=='fold'||!data.rosterHiddenIds?.length;const toggle=fold.querySelector('[data-rc-roster-expand]');toggle.textContent='담당 없는 일반 대의원 '+(data.rosterHiddenIds?.length||0)+'명 '+(data.rosterExpanded?'접기':'펼치기');toggle.setAttribute('aria-expanded',String(!!data.rosterExpanded));}root.querySelector(".rc-reader").innerHTML=rcGroupsMarkup(rcDrawing,selectedId,admin,focusView);root.querySelector('.rc-reader').style.setProperty('--rc-total-cols',rcCardColumns(data).reduce((a,b)=>a+b,0));const labelControl=root.querySelector('[data-rc-committee-label]');if(labelControl){const labels=[...new Set(['정사위원','임대의원',rcGroupLabel(data,'committee')])];labelControl.innerHTML=labels.map(label=>'<option value="'+escapeHtml(label)+'">'+escapeHtml(label)+'</option>').join('');labelControl.value=rcGroupLabel(data,'committee');}readerScale();root.setAttribute("data-rc-mobile-moving",String(mobileMoving));preview.innerHTML=rcSvg(site,rcDrawing,{interactive:admin&&(!narrow()||mobileMoving),focusId:focusView,selectedId,selectedGroup,selectedIds:[...selection],routeSelection:free&&selectedPart.startsWith('ai:')?selectedPart.slice(3):null,duplicateIds,guides:guideLines,marquee,cardDrop:drag?.drop});const svg=preview.querySelector('svg');const page=rcPage(data),scale=zoom==='fit'?fitWorkspaceScale(page):zoom;svg.style.setProperty('--rc-sheet-width',(page.width*scale)+'px');svg.style.setProperty('--rc-sheet-height',(page.height*scale)+'px');root.querySelector('.rc-stage').style.setProperty('--rc-stage-height',Math.max(240,Math.min(650,page.height*scale+80))+'px');root.querySelector('[data-rc-zoom-label]').textContent=Math.round(scale*100)+'%';if(root.classList.contains('rc-phone-tidy')){root.querySelector('[data-rc-mobile-fit]').setAttribute('aria-pressed',String(zoom==='fit'));root.querySelector('[data-rc-mobile-read]').setAttribute('aria-pressed',String(zoom!=='fit'));}const font=root.querySelector('[data-rc-font]'),paper=root.querySelector('[data-rc-paper]');if(font)font.value=data.fontFamily;if(paper)paper.value=data.paperColor;const paperStyle=root.querySelector('[data-rc-paper-style]');if(paperStyle)paperStyle.value=data.paperStyle||'solid';root.querySelector('[data-rc-print-orientation]').value=data.printOrientation;buttons();s7Refresh();root.querySelector('.rc-ws-view [data-rc-workspace-fit]')?.setAttribute('aria-pressed',String(zoom==='fit'));}
   root.querySelector('[data-rc-select-mode]')?.addEventListener('click',()=>{selectMode=!selectMode;root.querySelector('[data-rc-select-mode]').setAttribute('aria-pressed',String(selectMode));status.textContent=selectMode?'박스를 여러 개 선택한 뒤 끌어 이동하세요.':'';});
   const nativeLocation=free&&admin;
   let nativeOn=false,nativeOpen=false;
@@ -20396,7 +20406,7 @@ function renderRelationshipChart(site,free=false){
       nativeRepaint();const add=nativePlan.proposals.slice();
       if(!add.length)return;
       if(!confirm('기존 카드와 위치는 그대로 두고, 확인된 관계 '+add.length+'개를 이 계보도에 반영할까요?'))return;
-      change(()=>{const replace=new Set(add.map(r=>r.replaceId).filter(Boolean));data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...add.map(({replaceId,rank,date,...r})=>r)];});
+      change(()=>{const replace=new Set(add.map(r=>r.replaceId).filter(Boolean));data.relations=[...(data.relations||[]).filter(r=>!replace.has(r.id)),...add.map(({replaceId,rank,date,...r})=>{const old=data.relations.find(e=>e.id===replaceId);return old?.routeShift?{...r,routeShift:old.routeShift}:r;})];});
       status.textContent='관계선 '+add.length+'개 반영 · 카드 위치 그대로 · 계보도 저장 전';
     };
     const fresh=()=>{
@@ -20550,6 +20560,35 @@ function renderRelationshipChart(site,free=false){
   }
   function drawInspector(){
     drawInspectorBase();workspaceSelection();
+    if(free&&inspector){
+      const n=current(),part=selectedPart;
+      if(part==='sheet-heading'){const h=inspector.querySelector('h4');if(h)h.textContent='관계도 제목';const field=inspector.querySelector('fieldset');if(field){const d=document.createElement('details');d.className='rc-edit-fold';d.innerHTML='<summary>범례 설정</summary>';field.before(d);d.append(field);}}
+      if(n?.kind==='person'&&selection.size===1&&part==='node'){
+        const details=(label)=>{const d=document.createElement('details');d.className='rc-edit-fold';const sm=document.createElement('summary');sm.textContent=label;d.append(sm);return d;};
+        const style=details('모양 · 글꼴 · 색'),ops=details('복제 · 삭제');
+        for(const el of [...inspector.children]){
+          if(el.matches('.rc-memo-format,.rc-field-typography,.rc-font-preview')||el.matches('label:has([data-rc-field="fontFamily"]),label:has(.rc-color-picker),.rc-simple-two:has(.rc-color-picker)'))style.append(el);
+          if(el.matches('.rc-node-actions'))ops.append(el);
+        }
+        const links=inspector.querySelector('.rc-simple-relations');
+        if(links){const d=details('연결된 인물 · '+links.childElementCount);links.before(d);d.append(links);}
+        if(style.childElementCount>1)inspector.append(style);
+        if(ops.childElementCount>1)inspector.append(ops);
+      }
+      const r=part.startsWith('ai:')?data.relations.find(r=>r.id===part.slice(3)):null;
+      if(r&&rcThreeMode(data)){
+        const control=document.createElement('section');control.className='rc-route-editor';
+        const axis=[...preview.querySelectorAll('svg.rc-sheet [data-rc-ai-relation]')].find(g=>g.dataset.rcAiRelation===r.id)?.dataset.rcRouteAxis||'y';
+        const [low,high]=axis==='x'?['←','→']:['↑','↓'];
+        control.innerHTML='<b>선 위치 조절</b><p>선 가운데의 흰 점을 끌어 옮길 수 있어요.</p><div><button type="button" data-route-step="-8" aria-label="선 위치 이전">'+low+'</button><output>'+((r.routeShift||0)>0?'+':'')+(r.routeShift||0)+'</output><button type="button" data-route-step="8" aria-label="선 위치 다음">'+high+'</button><button type="button" data-route-reset>원래 위치</button></div>';
+        inspector.querySelector('.rc-simple-pair')?.after(control);
+        const fold=document.createElement('details');fold.className='rc-edit-fold';fold.innerHTML='<summary>선 모양 · 색 · 문구</summary>';
+        for(const el of [...inspector.children])if(el.matches('label:has([data-rc-line-pattern],[data-rc-line-width],[data-rc-relation-label]),label:has([data-rc-palette-field="relationLineColor"]),[data-rc-caption-clear],.rc-simple-arrow:has([data-rc-caption-move])'))fold.append(el);
+        if(fold.childElementCount>1){const remove=inspector.querySelector('[data-rc-relation-delete]');inspector.insertBefore(fold,remove||null);}
+        control.querySelectorAll('[data-route-step]').forEach(b=>b.onclick=()=>change(()=>r.routeShift=rcNumber((r.routeShift||0)+Number(b.dataset.routeStep),0,-240,240)));
+        control.querySelector('[data-route-reset]').onclick=()=>change(()=>delete r.routeShift);
+      }
+    }
     if(free&&admin&&inspector&&selection.size===1&&selectedPart==='node'){
       const node=current(),head=inspector.querySelector('.rc-inspector-head');
       if(node?.kind==='person'&&head){
@@ -20648,7 +20687,7 @@ function renderRelationshipChart(site,free=false){
       inspector.querySelector('[data-rc-field="fontFamily"]').onchange=e=>setChartFont(e.target.value,family=>chosen.forEach(n=>n.fontFamily=family));
       inspector.querySelectorAll('[data-rc-palette-field]').forEach(b=>b.onclick=()=>change(()=>chosen.forEach(n=>n[b.dataset.rcPaletteField]=b.dataset.rcPaletteColor)));inspector.querySelector('[data-rc-delete-selection]').onclick=deleteSelected;return;}
 
-    if(!n){inspector.innerHTML='<h4>인물 수정</h4><p class="rc-inspector-empty">수정할 박스를 선택하세요.</p>';return;}
+    if(!n){inspector.innerHTML='<h4>'+(free?'인물 정보':'인물 수정')+'</h4><p class="rc-inspector-empty">수정할 박스를 선택하세요.</p>';return;}
     inspector.innerHTML=(n.groupTitle?'<div class="rc-simple-arrow"><button type="button" data-rc-group-layout="horizontal">가로 정렬</button><button type="button" data-rc-group-layout="vertical">세로 정렬</button></div>':'')+rcInspectorMarkup(n,data,input,selectedPart)+(selectedPart==='node'?rcSimpleRelationLinks(n,data):'');
     if(rcCanConvertTitle(data,n)&&selectedPart==='node'){
       const convert=document.createElement('button');convert.type='button';convert.textContent='분류 제목으로 전환';
@@ -20698,7 +20737,7 @@ function renderRelationshipChart(site,free=false){
         n.memoColors=Array.from({length:n.memo.length},(_,index)=>index>=memo.selectionStart&&index<memo.selectionEnd?color:n.memoColors?.[index]||'');
       }else n[field]=color;
     }));
-    inspector.querySelectorAll('[data-rc-open-relation]').forEach(b=>b.onclick=()=>{selectedPart='ai:'+b.dataset.rcOpenRelation;drawInspector();});
+    inspector.querySelectorAll('[data-rc-open-relation]').forEach(b=>b.onclick=()=>{selectedPart='ai:'+b.dataset.rcOpenRelation;drawInspector();if(free)paint();});
     inspector.querySelectorAll('[data-rc-text-step]').forEach(b=>b.onclick=()=>change(()=>{n.fontSize=Math.max(9,Math.min(24,n.fontSize+Number(b.dataset.rcTextStep)));n.roleFontSize=n.fontSize;}));
     inspector.querySelectorAll('[data-rc-arrow]').forEach(b=>b.onclick=()=>change(()=>n.arrowDirection=b.dataset.rcArrow));
     inspector.querySelectorAll('[data-rc-unlink]').forEach(b=>b.onclick=()=>change(()=>{n.parentId='';n.edgeSource='';selectedPart='node';}));
@@ -20833,7 +20872,16 @@ function renderRelationshipChart(site,free=false){
     choose(id,!!(event.shiftKey||event.ctrlKey||event.metaKey),comment?'comment':edge?'edge':'node');
   }
   preview.onclick=onBoxClick;
+  let routeDrag=null;
   preview.onpointerdown=event=>{
+    const handle=event.target.closest('[data-rc-route-handle]');
+    if(handle&&free&&!busy&&rcAdmin()&&event.button===0){
+      const edge=data.relations.find(r=>r.id===handle.dataset.rcRouteHandle);
+      if(edge){
+        const axis=handle.dataset.rcRouteAxis;routeDrag={id:event.pointerId,edge,axis,before:snapshot(),value:edge.routeShift||0,point:rcPointerPoint(event,preview.querySelector('svg'))[axis]};
+        preview.setPointerCapture(event.pointerId);event.preventDefault();return;
+      }
+    }
     const piece=event.target.closest('[data-rc-header-piece]');
     if(piece&&!busy&&rcAdmin()&&event.button===0&&(!narrow()||mobileMoving)){
       selectedGroup=null;selectedId=null;selection.clear();selectedPart='sheet-heading';drawInspector();
@@ -20854,6 +20902,10 @@ function renderRelationshipChart(site,free=false){
     drag={id,ids:[...selection],original:rcClone(data.nodes),pointerId:event.pointerId,start:point,x:n.x,y:n.y,w:n.w,h:n.h,commentDx:n.lineCommentDx,commentDy:n.lineCommentDy,commentBox:comment?rcCommentBox(n,rcEdgeGeometry(data.nodes.find(p=>p.id===n.parentId),n)):null,kind:event.target.closest('[data-rc-comment-resize]')?'comment-resize':comment?'comment':event.target.closest('[data-rc-resize]')?'resize':'move',before:snapshot(),layout:rcLayoutPlan(data),freePlacement:s7Canvas||n.kind==='title'||n.groupTitle||data.nodes.some(p=>p.id===n.parentId&&p.groupTitle),moved:false};preview.setPointerCapture(event.pointerId);event.preventDefault();paint();
   };
   preview.onpointermove=event=>{
+    if(routeDrag?.id===event.pointerId){
+      const d=routeDrag,p=rcPointerPoint(event,preview.querySelector('svg'))[d.axis];
+      d.edge.routeShift=rcNumber(d.value+Math.round(p-d.point),0,-240,240);paint();event.preventDefault();return;
+    }
     if(drag?.kind==='legend'&&event.pointerId===drag.pointerId){
       const point=rcPointerPoint(event,preview.querySelector('svg')),page=rcPage(data);
       const dx=point.x-drag.start.x,dy=point.y-drag.start.y;
@@ -20884,7 +20936,8 @@ function renderRelationshipChart(site,free=false){
     const people=data.nodes.filter(n=>!n.hidden&&n.kind==='person'),moved=people.filter(n=>done.ids.includes(n.id));
     if(moved.some(n=>people.some(other=>other!==n&&rcOverlaps(n,other,2)))){data=JSON.parse(done.before);paint();return;}
   }undo.push(done.before);redo.length=0;ignoreClick=true;setTimeout(()=>ignoreClick=false,0);mark();drawInspector();}paint();};
-  preview.onpointerup=event=>{if(marquee){marquee=null;try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}if(groupDrag&&event.pointerId===groupDrag.pointerId){const moving=groupDrag;groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));if(moving.kind==='resize'){if(moving.moved){undo.push(moving.before);redo.length=0;mark();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}const point=rcPointerPoint(event,preview.querySelector('svg'));if(Math.abs(point.x-moving.start.x)+Math.abs(point.y-moving.start.y)>5){const groups=rcLayoutPlan(data).groups,target=groups.slice().sort((a,b)=>Math.hypot(point.x-a.x-a.w/2,point.y-a.y-17)-Math.hypot(point.x-b.x-b.w/2,point.y-b.y-17))[0];if(target&&target.key!==moving.key)change(()=>rcReorderGroup(data,moving.key,target.key));}try{preview.releasePointerCapture(event.pointerId);}catch{}return;}finishPointer(event);};preview.onpointercancel=event=>{if(marquee){marquee=null;paint();return;}if(groupDrag){if(groupDrag.kind==='resize'&&groupDrag.moved){data=JSON.parse(groupDrag.before);paint();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));return;}if(drag&&event.pointerId===drag.pointerId){data=JSON.parse(drag.before);drag=null;guideLines=[];try{preview.releasePointerCapture(event.pointerId);}catch{}paint();drawInspector();}};
+  preview.addEventListener('pointercancel',event=>{if(routeDrag?.id!==event.pointerId)return;routeDrag.edge.routeShift=routeDrag.value;routeDrag=null;paint();});
+  preview.onpointerup=event=>{if(routeDrag?.id===event.pointerId){const d=routeDrag;routeDrag=null;try{preview.releasePointerCapture(event.pointerId);}catch{}if((d.edge.routeShift||0)!==d.value){undo.push(d.before);if(undo.length>40)undo.shift();redo.length=0;mark();}paint();drawInspector();return;}if(marquee){marquee=null;try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}if(groupDrag&&event.pointerId===groupDrag.pointerId){const moving=groupDrag;groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));if(moving.kind==='resize'){if(moving.moved){undo.push(moving.before);redo.length=0;mark();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}paint();return;}const point=rcPointerPoint(event,preview.querySelector('svg'));if(Math.abs(point.x-moving.start.x)+Math.abs(point.y-moving.start.y)>5){const groups=rcLayoutPlan(data).groups,target=groups.slice().sort((a,b)=>Math.hypot(point.x-a.x-a.w/2,point.y-a.y-17)-Math.hypot(point.x-b.x-b.w/2,point.y-b.y-17))[0];if(target&&target.key!==moving.key)change(()=>rcReorderGroup(data,moving.key,target.key));}try{preview.releasePointerCapture(event.pointerId);}catch{}return;}finishPointer(event);};preview.onpointercancel=event=>{if(marquee){marquee=null;paint();return;}if(groupDrag){if(groupDrag.kind==='resize'&&groupDrag.moved){data=JSON.parse(groupDrag.before);paint();drawInspector();}try{preview.releasePointerCapture(event.pointerId);}catch{}groupDrag=null;preview.style.cursor='';preview.querySelectorAll('[data-rc-group]').forEach(g=>g.setAttribute('data-rc-drop-target','false'));return;}if(drag&&event.pointerId===drag.pointerId){data=JSON.parse(drag.before);drag=null;guideLines=[];try{preview.releasePointerCapture(event.pointerId);}catch{}paint();drawInspector();}};
   preview.ondblclick=e=>{if(!admin||busy)return;const heading=e.target.closest('[data-rc-group]');if(heading&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();const groups=rcGroups(data).map(g=>g[0]),index=groups.indexOf(heading.dataset.rcGroup),delta=['ArrowLeft','ArrowUp'].includes(e.key)?-1:1,target=groups[index+delta];if(target)change(()=>rcReorderGroup(data,heading.dataset.rcGroup,target));preview.querySelector('[data-rc-group="'+heading.dataset.rcGroup+'"]')?.focus({preventScroll:true});return;}const box=e.target.closest('[data-rc-node]');if(!box)return;choose(box.dataset.rcNode);inspector.querySelector('[data-rc-field="name"]')?.focus();};
   preview.onkeydown=e=>{
     if((!admin||narrow()&&!mobileMoving)&&!busy&&(e.key==='Enter'||e.key===' ')){e.preventDefault();onBoxClick(e);return;}
@@ -21021,9 +21074,11 @@ function renderRelationshipChart(site,free=false){
     const options=document.createElement('details'),summary=document.createElement('summary');
     options.className='rc-ws-options';summary.textContent='작업 도구';options.append(summary);
     const inspectorPane=inspector?.closest('.rc-inspector');
-    const drawerButton=inspectorPane?button('편집 창',()=>{root.classList.toggle('rc-ws-show-inspector');syncInspector();}):null;
+    const drawerButton=inspectorPane?button(free?'인물 정보':'편집 창',()=>{root.classList.toggle('rc-ws-show-inspector');syncInspector();}):null;
     studioInspect=drawerButton;
     function syncInspector(){if(!drawerButton)return;drawerButton.setAttribute('aria-expanded',String(root.classList.contains('rc-ws-show-inspector')));}
+    const toolDock=document.createElement('aside');toolDock.className='rc-edit-tool-dock';toolDock.hidden=true;
+    if(free&&admin){const h=document.createElement('div');h.className='rc-inspector-head';h.innerHTML='<h4>작업 도구</h4><button type="button" aria-label="작업 도구 닫기">×</button>';h.lastChild.onclick=()=>{options.open=false;summary.focus();};toolDock.append(h);work.append(toolDock);}
     const statusLine=document.createElement('span');statusLine.className='rc-ws-status';statusLine.setAttribute('role','status');
     left.append(heading);right.append(fit,zoomOut,zoomIn);if(drawerButton)right.append(drawerButton);right.append(options);
     bar.append(left,right,statusLine);top.before(bar);
@@ -21089,7 +21144,14 @@ function renderRelationshipChart(site,free=false){
       if(studioFit)studioFit.setAttribute('aria-pressed',String(zoom==='fit'));
     }
     place();measure();syncInspector();
-    options.addEventListener('toggle',()=>{if(options.open)measure();});
+    function dockTools(){
+      if(!free||!admin)return;
+      const on=media.matches&&options.open;toolDock.hidden=!on;root.classList.toggle('rc-edit-tools-open',on);
+      if(on){toolDock.append(top);}else if(media.matches){options.append(top);}
+      if(zoom==='fit')requestAnimationFrame(()=>{if(root.isConnected)paint();});
+    }
+    options.addEventListener('toggle',()=>{dockTools();if(options.open)measure();});
+    studioInspect?.addEventListener('click',()=>{if(free&&zoom==='fit')requestAnimationFrame(()=>{if(root.isConnected)paint();});});
     root.addEventListener('keydown',e=>{
       if(e.key==='Escape'&&options.open&&!e.target.closest('dialog')){options.open=false;summary.focus();e.stopPropagation();}
     });
@@ -65315,4 +65377,61 @@ body.theme-dark .rc-app .rc-native-report-panel :is(label,strong,[data-native-co
  @media(prefers-reduced-motion:reduce){.rc-person-box[data-rc-focus-state],.rc-reader-person[data-rc-focus-state]{transition:none!important;}}
  @media print{.rc-app .rc-focus-bar{display:none!important;}}
 }
+</style>
+
+<style id="relationship-editor-dock-1212">
+.rc-app[data-person-relationship=true] :is(.rc-route-editor,.rc-edit-fold){border:1px solid var(--rc-line,#ddd4ed);border-radius:9px;padding:8px;background:var(--strip-paper,var(--card,#fff));margin:2px 0;}
+.rc-app[data-person-relationship=true] .rc-edit-fold>summary{cursor:pointer;font-weight:700;padding:3px 0;}
+.rc-app[data-person-relationship=true] .rc-edit-fold[open]>summary{margin-bottom:6px;}
+.rc-app[data-person-relationship=true] .rc-route-editor{background:color-mix(in srgb,#a881d0 13%,var(--card,#fff));display:grid;gap:5px;}
+.rc-app[data-person-relationship=true] .rc-route-editor p{margin:0;font-size:11px;}
+.rc-app[data-person-relationship=true] .rc-route-editor div{display:grid;grid-template-columns:30px 1fr 30px auto;align-items:center;gap:4px;}
+.rc-app[data-person-relationship=true] .rc-route-editor output{text-align:center;font-variant-numeric:tabular-nums;}
+.rc-app[data-person-relationship=true] .rc-route-editor button{padding:3px 6px;}
+.rc-edit-tool-dock[hidden]{display:none!important;}
+@media screen and (min-width:1000px){
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-viewport-workspace .rc-preview>svg.rc-sheet{margin-inline:0 auto!important;}
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open .rc-workspace{grid-template-columns:minmax(0,1fr) var(--rc-inspector-col,266px)!important;column-gap:var(--rc-panel-gap,10px)!important;}
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open:not(.rc-ws-show-inspector) .rc-inspector{display:none!important;}
+.rc-app[data-person-relationship=true] .rc-edit-tool-dock{min-width:0;box-sizing:border-box;max-height:var(--rc-workspace-height, 60vh);overflow:auto;overscroll-behavior:contain;border:1px solid var(--rc-line,#dfd6e7);border-radius:12px;background:var(--strip-paper,var(--card,#fff));padding:9px;}
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true] .rc-edit-tool-dock>.rc-top-row{display:flex!important;position:static!important;width:100%!important;height:auto!important;max-height:none!important;min-width:0!important;flex-wrap:nowrap!important;flex-direction:column!important;overflow:visible!important;box-shadow:none!important;gap:6px!important;padding:3px 0!important;}
+.rc-app[data-person-relationship=true] .rc-edit-tool-dock h4{font-size:13px;margin:0;}
+}
+.rc-app[data-person-relationship=true] .rc-edit-tool-dock .rc-status,
+.rc-app[data-person-relationship=true] .rc-edit-tool-dock .rc-toolbar>strong{display:none!important;}
+
+</style>
+
+<style id="relationship-dual-panels-1212">
+@media screen and (min-width:1000px){
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-workspace{
+ --rc-tool-col:clamp(192px,15vw,238px);--rc-info-col:clamp(230px,18vw,276px);
+ grid-template-columns:minmax(0,1fr) var(--rc-tool-col) var(--rc-info-col)!important;
+ grid-template-rows:minmax(0,auto)!important;
+}
+.rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-main-pane{grid-column:1;grid-row:1}
+.rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-edit-tool-dock{grid-column:2;grid-row:1;align-self:start}
+.rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-inspector{grid-column:3;grid-row:1;align-self:start}
+.rc-app[data-person-relationship=true] .rc-ws-view .btn[aria-expanded=true],.rc-app[data-person-relationship=true] .rc-ws-options[open]>summary{
+ background:color-mix(in srgb,#a881d0 18%,var(--card,#fff))!important;
+ border-color:color-mix(in srgb,#9363c0 55%,var(--rc-line,#ddd4ed))!important;
+}
+}
+@media screen and (min-width:1000px) and (max-width:1249px){
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-workspace{
+ grid-template-columns:minmax(0,1fr) clamp(228px,24vw,274px)!important;
+ grid-template-rows:minmax(0,1fr) minmax(0,1fr)!important;
+ height:var(--rc-workspace-height,60vh);
+}
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-main-pane{grid-column:1;grid-row:1/3}
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector :is(.rc-inspector,.rc-edit-tool-dock){
+ grid-column:2;min-height:0!important;width:100%!important;max-height:100%!important;box-sizing:border-box;overflow:auto!important
+}
+.rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-inspector{grid-row:1}
+.rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-edit-tool-dock{grid-row:2}
+}
+@media screen and (min-width:1250px){
+html body.ux383 #app#app#app#app#app#app#app#app#app #detailBody#detailBody#detailBody#detailBody#detailBody .rc-app[data-person-relationship=true].rc-edit-tools-open.rc-ws-show-inspector .rc-inspector{grid-column:3!important;grid-row:1!important;}
+}
+
 </style>
