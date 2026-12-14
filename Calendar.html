@@ -9171,6 +9171,16 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       b.setAttribute('aria-label',dateLabel(d)+' 일정 '+vis.length+'건 · 상세 보기');days.appendChild(b);
     }
   }
+  function dayRosterSlot(event){
+    const time=String(event.time||'').trim();
+    return window.CalendarAvailability?.normalizeTime(time)||time||'시간 미정';
+  }
+  function dayRosterFilters(slots,site){
+    if(!slots.length)return '';
+    const all=slots.length>1?'<button type="button" data-roster-slot="" aria-pressed="true">전체</button>':'';
+    return '<div class="day-roster-filters" role="group" aria-label="'+esc(site)+' 시간대 선택">'+all+
+      slots.map(({time,count:n})=>'<button type="button" data-roster-slot="'+esc(time)+'" aria-pressed="'+(slots.length===1)+'"><time>'+esc(time)+'</time><small>'+n.primary+'팀 · '+n.total+'명</small></button>').join('')+'</div>';
+  }
   function dayScheduleMarkup(date,events){
     if(!events.length)return '<div class="fd-summary-empty">등록된 일정이 없습니다.</div>';
     const dayKey=(date.getMonth()+1)+'-'+date.getDate(),cards=new Map();
@@ -9179,7 +9189,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       if(!['gallery','lounge','tour'].includes(event.kind))continue;
       const site=String(event.site||'현장 미입력').trim(),id=JSON.stringify([site,event.kind]);
       if(!cards.has(id))cards.set(id,{site,kind:event.kind,slots:new Map()});
-      const card=cards.get(id),time=String(event.time||'시간 미입력').trim(),normalized=window.CalendarAvailability?.normalizeTime(time)||time;
+      const card=cards.get(id),time=dayRosterSlot(event),normalized=time;
       if(!card.slots.has(normalized))card.slots.set(normalized,{time,events:[]});card.slots.get(normalized).events.push(event);
     }
     const siteOrder=site=>{const group=window.CalendarLoungePolicy?.groupForSite(site);return group==='1단지'?0:group==='14단지'?1:2;};
@@ -9189,12 +9199,13 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       const rows=items.map(event=>{const row=document.createElement('tr');row.dataset.rowkey=event.kind+'_'+dayKey+'_'+event.idx;row.__visitorEvent=event;return row;});
       CalendarVisitorOrder.sortRows(rows);return rows.map(row=>row.__visitorEvent);
     };
-    return closures+[...cards.values()].sort((a,b)=>siteOrder(a.site)-siteOrder(b.site)||a.site.localeCompare(b.site,'ko')||kindOrder[a.kind]-kindOrder[b.kind]).map(card=>
-      `<section class="day-compact-site" data-site="${esc(card.site)}" data-kind="${card.kind}"><header><h3>${esc(card.site)}</h3><span>${calendarServiceIcon(card.kind)} ${labels[card.kind]}</span></header>${[...card.slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(slot=>{
-        const n=calendarAttendanceSummary(dayKey,slot.events.filter(event=>calendarCountsReservation(event,dayKey)));
-        return `<section class="day-compact-time"><h4><time>${esc(slot.time)}</time><span>${n.primary}팀 · <b>${n.total}명</b></span></h4><div class="day-compact-list">${ordered(slot.events).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true})).join('')}</div></section>`;
-      }).join('')}</section>`
-    ).join('');
+    return closures+[...cards.values()].sort((a,b)=>siteOrder(a.site)-siteOrder(b.site)||a.site.localeCompare(b.site,'ko')||kindOrder[a.kind]-kindOrder[b.kind]).map(card=>{
+      const slots=[...card.slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(slot=>({...slot,count:calendarAttendanceSummary(dayKey,slot.events.filter(event=>calendarCountsReservation(event,dayKey)))}));
+      return `<section class="day-compact-site" data-site="${esc(card.site)}" data-kind="${card.kind}"><header><h3>${esc(card.site)}</h3>${dayRosterFilters(slots,card.site)}<span>${calendarServiceIcon(card.kind)} ${labels[card.kind]}</span></header>${slots.map(slot=>{
+        const n=slot.count;
+        return `<section class="day-compact-time" data-roster-time="${esc(slot.time)}"><h4><time>${esc(slot.time)}</time><span>${n.primary}팀 · <b>${n.total}명</b></span></h4><div class="day-compact-list">${ordered(slot.events).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true})).join('')}</div></section>`;
+      }).join('')}</section>`;
+    }).join('');
   }
 
   function openDaySchedule(k){
@@ -9207,7 +9218,21 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       dialog.addEventListener('close',()=>q('#fdDays .fd-day.selected')?.focus({preventScroll:true}));
       document.body.appendChild(dialog);
     }
-    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약·참석 인원">${calendarServiceAttendanceSummary(k,events).map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약·참석:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${events.length}건</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body">${dayScheduleMarkup(date,events)}</div>`;
+    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약·참석 인원">${calendarServiceAttendanceSummary(k,events).map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약·참석:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${events.length}건</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${dayScheduleMarkup(date,events)}</div>`;
+    const roster=dialog.querySelector('#fdDayRosterBody');
+    roster.addEventListener('click',event=>{
+      const button=event.target.closest('button[data-roster-slot]');if(!button)return;
+      const site=button.closest('.day-compact-site'),time=button.dataset.rosterSlot;
+      if(!site)return;
+      const filters=button.closest('.day-roster-filters');
+      filters.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+      let visible=0;
+      for(const slot of site.querySelectorAll('[data-roster-time]')){
+        slot.hidden=!!time&&slot.dataset.rosterTime!==time;
+        if(!slot.hidden)visible++;
+      }
+      site.classList.toggle('day-roster-single',visible===1);
+    });
     dialog.dataset.memoDensity=[...dialog.querySelectorAll('.booking-memo')].some(node=>node.textContent.trim().length>120)?'long':'short';
     dialog.querySelector('button').onclick=()=>dialog.close();
     if(!dialog.open)dialog.showModal();
@@ -17244,3 +17269,66 @@ html body #fdDaySchedulePopup .day-compact-count>.calendar-reservation-status{ma
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
 })();
 </script>
+
+
+<style id="calendar-day-time-filter-1214">
+html body #fdDaySchedulePopup[open]{display:flex!important;flex-direction:column!important;overflow:hidden!important;max-height:calc(100dvh - 36px)!important;box-sizing:border-box!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-head{height:auto!important;flex:0 0 auto!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body{
+ flex:1 1 auto!important;min-height:0!important;max-height:none!important;overflow-y:auto!important;overflow-x:hidden!important;
+ overscroll-behavior-y:contain;scrollbar-gutter:stable;scrollbar-width:auto;scrollbar-color:#819aa9 #edf3f6;align-content:start!important;touch-action:pan-y;
+}
+#fdDayRosterBody:focus-visible{outline:2px solid #53849f;outline-offset:-2px}
+#fdDaySchedulePopup .day-roster-filters{flex:0 0 auto;display:flex;align-items:center;gap:6px;overflow:auto;padding:8px 14px;background:#fff;border-bottom:1px solid #dce5ec;scrollbar-width:thin;scrollbar-color:#819aa9 #edf3f6;}
+#fdDaySchedulePopup .day-roster-filters button{display:inline-flex;align-items:center;gap:6px;flex:none;min-height:34px;padding:4px 10px;border:1px solid #d7e2e9;border-radius:7px;background:#f5f9fb;color:#254a60;font-family:inherit;line-height:1.25;font-size:13px;font-weight:650;cursor:pointer;white-space:nowrap;font-variant-numeric:tabular-nums;}
+#fdDaySchedulePopup .day-roster-filters button small{font-size:11px;font-weight:500;}
+#fdDaySchedulePopup .day-roster-filters button[aria-pressed=true]{border-color:#28546d;background:#28546d;color:white;}
+#fdDaySchedulePopup .day-roster-filters button:focus-visible{outline:2px solid #477b99;outline-offset:1px;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body:has(>.day-compact-site:not([hidden])):not(:has(>.day-compact-site:not([hidden])~.day-compact-site:not([hidden]))){grid-template-columns:minmax(0,1fr)!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup :is(.day-compact-site,.day-compact-time)[hidden]{display:none!important;}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-roster-single>.day-compact-time{margin:0!important;}
+@media(max-width:580px){
+ html body #fdDaySchedulePopup[open]{max-height:calc(100dvh - 24px)!important}
+ #fdDaySchedulePopup .day-roster-filters{padding:7px 10px}
+ #fdDaySchedulePopup .day-roster-filters button{min-height:40px}
+}
+</style>
+
+<style id="calendar-site-slots-footer-1214">
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup[open]{
+ position:fixed!important;inset:0!important;margin:auto!important;min-height:0!important;
+ height:fit-content!important;max-height:calc(100dvh - 36px)!important;
+ display:flex!important;flex-direction:column!important;box-sizing:border-box!important;overflow:hidden!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .fd-summary-dialog-body#fdDayRosterBody{
+ flex:1 1 auto!important;min-height:0!important;height:auto!important;max-height:none!important;
+ grid-auto-rows:max-content!important;align-content:start!important;
+ overflow-x:hidden!important;overflow-y:auto!important;box-sizing:border-box!important;padding-bottom:26px!important;
+}
+html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup .day-compact-site>header{
+ flex-wrap:wrap!important;justify-content:flex-start!important;gap:6px 10px!important;
+}
+#fdDaySchedulePopup .day-compact-site>header>span{margin-left:auto!important;order:3}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters{flex:1 1 200px;display:flex;flex-wrap:wrap;gap:4px;min-width:0;overflow:visible;padding:0;border:0;background:none}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button{gap:4px;min-height:27px;padding:2px 6px;font-size:11px}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button small{font-size:10px}
+@media(max-width:580px){
+ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup[open]{max-height:calc(100dvh - 24px)!important}
+ #fdDaySchedulePopup .day-compact-site .day-roster-filters{order:4;flex:1 0 100%}
+ #fdDaySchedulePopup .day-compact-site .day-roster-filters button{min-height:34px}
+}
+</style>
+
+<style id="calendar-plain-times-1214">
+#fdDaySchedulePopup .day-compact-site .day-roster-filters{gap:3px 10px}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button,
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button[aria-pressed=true]{
+ border:0!important;border-radius:0!important;background:none!important;box-shadow:none!important;
+ padding-inline:3px;color:#406377;
+}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button[aria-pressed=true]{
+ color:#133D59;font-weight:800;
+}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button[aria-pressed=true] small{font-weight:700}
+#fdDaySchedulePopup .day-compact-site .day-roster-filters button:hover{color:#123B60}
+</style>
