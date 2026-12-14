@@ -17941,6 +17941,44 @@ function rcAdjustRelationRoute(base,value,page,pins=null){
  }
  return {...base,points:path,d:path.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' '),routeHandle:{x:(p2.x+q2.x)/2,y:(p2.y+q2.y)/2,axis}};
 }
+// Group nearby, same-direction introduction branches at draw time only.
+function rcSharedIntroRoutes(relations,routes,nodes,styles){
+ const lanes=new Map(),parts=new Map(),trunks=[],snap=9;
+ const crosses=(a,b,n)=>a.x===b.x
+  ? a.x>n.x+.5&&a.x<n.x+n.w-.5&&Math.min(a.y,b.y)<n.y+n.h-.5&&Math.max(a.y,b.y)>n.y+.5
+  : a.y>n.y+.5&&a.y<n.y+n.h-.5&&Math.min(a.x,b.x)<n.x+n.w-.5&&Math.max(a.x,b.x)>n.x+.5;
+ const path=pts=>pts.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(' ');
+ relations.forEach((r,i)=>{
+  const edge=routes[i],style=styles[i],pts=edge.points;
+  if(r.type!=='소개'||style.dash||pts.length!==4)return;
+  const [a,b,c,d]=pts;
+  if(a.y!==b.y||b.x!==c.x||c.y!==d.y||a.x===b.x||c.x===d.x||Math.sign(b.x-a.x)!==Math.sign(d.x-c.x))return;
+  const side=Math.sign(d.x-a.x),key=JSON.stringify([r.from,a.x,a.y,side,style.color,r.lineWidth??null,r.linePattern||'solid']);
+  if(!lanes.has(key))lanes.set(key,[]);
+  lanes.get(key).push({i,a,b,c,d,side,edge,style});
+ });
+ for(const group of lanes.values()){
+  const entries=group.sort((a,b)=>a.b.x-b.b.x);
+  while(entries.length>1){
+   const first=entries.shift();
+   const match=[first],x=first.b.x;
+   for(let i=0;i<entries.length&&entries[i].b.x-x<=snap;){
+    const v=entries[i],start={x,y:v.a.y},end={x,y:v.d.y};
+    const safe=v.side*(x-v.a.x)>=3&&v.side*(v.d.x-x)>=3&&!nodes.some(n=>crosses(v.a,start,n)||crosses(start,end,n)||crosses(end,v.d,n));
+    if(safe){match.push(v);entries.splice(i,1);}else i++;
+   }
+   if(match.length<2)continue;
+   const ys=[first.a.y,...match.map(v=>v.d.y)],top=Math.min(...ys),bottom=Math.max(...ys),join={x,y:first.a.y};
+   trunks.push({d:path([first.a,join])+' '+path([{x,y:top},{x,y:bottom}]),color:first.style.color,width:Math.max(...match.map(v=>v.style.width)),opacity:Math.max(...match.map(v=>v.style.opacity))});
+   for(const v of match){
+    const start={x,y:v.a.y},end={x,y:v.d.y},points=[v.a,start,end,v.d];
+    const handle=v.edge.routeHandle?.axis==='x'?{...v.edge.routeHandle,x}:v.edge.routeHandle;
+    parts.set(v.i,{...v.edge,points,d:path([end,v.d]),routeHandle:handle});
+   }
+  }
+ }
+ return {parts,trunks};
+}
 function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,interactive=false,focusId=null,routeSelection=null){
  const simple=rcThreeMode(data),focus=rcFocusInfo(data,focusId),focusOn=!!focus.id;
  if(!simple&&!(data.relations||[]).some(r=>data.nodes.some(n=>n.id===r.from&&!n.hidden)&&data.nodes.some(n=>n.id===r.to&&!n.hidden)))return '';
@@ -17962,8 +18000,14 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
    }
    return rcRelationRoute(source,target,nodes,rcRouteAnchor(r.routeFrom),rcRouteAnchor(r.routeTo));
  }).map((path,index)=>rcAdjustRelationRoute(path,valid[index].routeShift,page,valid[index]));
+ const styles=valid.map(r=>{
+  const active=focusOn||!!selectedId&&(r.from===selectedId||r.to===selectedId),quiet=!focusOn&&screen&&!!selectedId&&!active&&!r.manual;
+  return {active,quiet,opacity:focusOn?1:screen?(active?1:quiet?0.12:0.75):0.85,color:simple?rcThreeStyle(r.type,data).color:r.lineColor||rcRelationStyle(r.type).color,dash:focusOn&&r.type==='친분'?'':simple?rcThreeStyle(r.type).dash:rcRelationDash(r),width:focusOn&&r.type==='친분'?(r.lineWidth??1.6):(simple?2.2:(r.lineWidth??(active?1.8:screen?1.1:1.4)))};
+ });
+ const shared=rcSharedIntroRoutes(valid,routes,nodes,styles);
  out.push('<defs><marker id="'+marker+'" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L7 3.5L0 7Z" fill="#A37B43" style="fill:context-stroke"/></marker></defs>');
- for(const [index,r] of valid.entries()){const a=map.get(r.from),b=map.get(r.to),active=focusOn||!!selectedId&&(r.from===selectedId||r.to===selectedId),quiet=!focusOn&&screen&&!!selectedId&&!active&&!r.manual,opacity=focusOn?1:screen?(active?1:quiet?0.12:0.75):0.85,showLabel=!focusOn&&!simple&&(r.manual?!!r.label&&(r.caption||r.label!==r.type):!screen||active||!selectedId&&data.relations.length<=6),edge=routes[index],color=simple?rcThreeStyle(r.type,data).color:r.lineColor||rcRelationStyle(r.type).color,dash=focusOn&&r.type==='친분'?'':simple?rcThreeStyle(r.type).dash:rcRelationDash(r),caption=showLabel?rcRelationCaption(edge,r.label||r.type,nodes,occupied,routes,index,page,r.type,r.manual):null;
+ for(const line of shared.trunks)out.push(`<path class="rc-intro-shared-trunk" aria-hidden="true" pointer-events="none" d="${line.d}" fill="none" stroke="${line.color}" stroke-width="${line.width}" opacity="${line.opacity}" stroke-linecap="round" stroke-linejoin="round"/>`);
+ for(const [index,r] of valid.entries()){const a=map.get(r.from),b=map.get(r.to),{active,quiet,opacity,color,dash,width}=styles[index],showLabel=!focusOn&&!simple&&(r.manual?!!r.label&&(r.caption||r.label!==r.type):!screen||active||!selectedId&&data.relations.length<=6),edge=shared.parts.get(index)||routes[index],caption=showLabel?rcRelationCaption(edge,r.label||r.type,nodes,occupied,routes,index,page,r.type,r.manual):null;
  const chosen=interactive&&routeSelection===r.id;
  const handle=chosen&&edge.routeHandle?edge.routeHandle:null;
  if(chosen&&edge.points.length>1){
@@ -17972,7 +18016,7 @@ function rcRelationMarkup(data,reader=false,selectedId=null,screen=reader,intera
   }
  }
  const box=caption&&{...caption,x:Math.max(28,Math.min(page.width-28-caption.w,caption.x+(r.captionDx||0))),y:Math.max(28,Math.min(page.area.bottom-caption.h,caption.y+(r.captionDy||0)))};
- out.push(`<g class="rc-ai-relation${active?' is-focused':''}" data-rc-ai-relation="${e(r.id)}" data-rc-route-axis="${edge.routeHandle?.axis||""}" data-rc-relation-focus="${active?'active':quiet?'muted':'overview'}" opacity="${opacity}"><title>${e(a.name+' · '+b.name+' / '+(simple?r.type:r.label||r.type))}</title><path d="${edge.d}" fill="none" stroke="transparent" stroke-width="14"/><path d="${edge.d}" fill="none" stroke="${color}" stroke-width="${focusOn&&r.type==='친분'?(r.lineWidth??1.6):(simple?2.2:(r.lineWidth??(active?1.8:screen?1.1:1.4)))}" stroke-linecap="round" stroke-linejoin="round"${dash?' stroke-dasharray="'+dash+'"':''}${r.type==='소개'?' marker-end="url(#'+marker+')"':''}/>${box?`<g class="rc-relation-caption" data-rc-caption-direction="${box.rotated?'vertical':'horizontal'}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="#FFFFFF" stroke="${color}" stroke-opacity=".25"/><text x="${box.x+box.w/2}" y="${box.y+11}" text-anchor="middle" style="font-family:Pretendard,SUIT,system-ui,sans-serif!important;font-size:10px!important;fill:${color}!important">${box.rotated?Array.from(box.label.replace(/\s/g,'')).map((ch,i)=>`<tspan x="${box.x+box.w/2}" y="${box.y+11+i*11}">${e(ch)}</tspan>`).join(''):e(box.label)}</text></g>`:''}${handle?`<circle data-rc-route-handle="${e(r.id)}" data-rc-route-axis="${handle.axis}" cx="${handle.x}" cy="${handle.y}" r="10" vector-effect="non-scaling-stroke" style="cursor:${handle.axis==='y'?'ns':'ew'}-resize;touch-action:none" fill="#fff" stroke="#7948bc" stroke-width="2"><title>선 가운데를 끌어 위치 조절</title></circle>`:''}</g>`);}
+ out.push(`<g class="rc-ai-relation${active?' is-focused':''}" data-rc-ai-relation="${e(r.id)}" data-rc-route-axis="${edge.routeHandle?.axis||""}" data-rc-relation-focus="${active?'active':quiet?'muted':'overview'}" opacity="${opacity}"><title>${e(a.name+' · '+b.name+' / '+(simple?r.type:r.label||r.type))}</title><path d="${edge.d}" fill="none" stroke="transparent" stroke-width="14"/><path d="${edge.d}" fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"${dash?' stroke-dasharray="'+dash+'"':''}${r.type==='소개'?' marker-end="url(#'+marker+')"':''}/>${box?`<g class="rc-relation-caption" data-rc-caption-direction="${box.rotated?'vertical':'horizontal'}"><rect x="${box.x}" y="${box.y}" width="${box.w}" height="${box.h}" rx="5" fill="#FFFFFF" stroke="${color}" stroke-opacity=".25"/><text x="${box.x+box.w/2}" y="${box.y+11}" text-anchor="middle" style="font-family:Pretendard,SUIT,system-ui,sans-serif!important;font-size:10px!important;fill:${color}!important">${box.rotated?Array.from(box.label.replace(/\s/g,'')).map((ch,i)=>`<tspan x="${box.x+box.w/2}" y="${box.y+11+i*11}">${e(ch)}</tspan>`).join(''):e(box.label)}</text></g>`:''}${handle?`<circle data-rc-route-handle="${e(r.id)}" data-rc-route-axis="${handle.axis}" cx="${handle.x}" cy="${handle.y}" r="10" vector-effect="non-scaling-stroke" style="cursor:${handle.axis==='y'?'ns':'ew'}-resize;touch-action:none" fill="#fff" stroke="#7948bc" stroke-width="2"><title>선 가운데를 끌어 위치 조절</title></circle>`:''}</g>`);}
  if(!reader)return out.join('')+rcRelationLegend(data,false,interactive)+endpoints.join('');return rcRelationLegend(data,true)+`<svg class="rc-reader-relations" viewBox="34 100 ${page.width-68} ${page.area.bottom-100}" aria-label="원문 근거 관계선">${out.join('')}</svg>`;
 }
 function rcRelationInspector(n,data){const items=(data.relations||[]).filter(r=>r.from===n.id||r.to===n.id),e=escapeHtml;if(!items.length)return '';return '<details class="rc-property-section rc-ai-relation-settings" open><summary>연결된 관계 '+items.length+'건</summary><div class="rc-property-fields">'+items.map(r=>{const other=data.nodes.find(p=>p.id===(r.from===n.id?r.to:r.from));return `<article><b>${e(other?.name||'연결 상대')} · ${e(r.type)}${r.type==='소개'?' ('+(r.from===n.id?'소개해 줌':'소개받음')+')':''}${r.manual?' · 직접 수정':''}</b><label>선 위 코멘트<input data-rc-relation-label="${e(r.id)}" maxlength="40" value="${e(r.label)}"></label>${r.type==='소개'?'<button type="button" data-rc-relation-reverse="'+e(r.id)+'">화살표 방향 바꾸기</button>':''}<button type="button" data-rc-relation-delete="${e(r.id)}">연결 삭제</button><details><summary>원문 근거</summary>${r.quotes.map(q=>'<p>'+e(q.text)+'</p>').join('')}</details></article>`;}).join('')+'</div></details>';}
@@ -18400,6 +18444,11 @@ function rcCandidateMemo(p,aliases){
 }
 function rcRoutineComment(value){return /^(?:방문\s*상담|상가\s*대표\s*상담|면담\s*진행|방문\s*일정\s*(?:협의|확인)|통화\s*일정\s*(?:협의|확인)|자료\s*전달|정사위\s*사무실\s*방문)[.!]?$/u.test(String(value||'').trim().replace(/^(?:사실|관계|접촉)\s*·\s*/,''));}
 function rcManagerLabel(n){const name=String(n.manager||'').trim();return !name||/미지정|미상|^(?:없음|담당무|무|-)$/.test(name)?'담당무':'담당 '+name;}
+function rcBoxMemoSize(base,n){
+ const step=Math.max(-3,Math.min(3,Math.round(Number(n.memoOffset)||0)));
+ const factors=[.60,.72,.84,1,1.13,1.26,1.39];
+ return Math.max(5.5,Math.round(base*factors[step+3]*100)/100);
+}
 function rcMemoRuns(n,text,offset,tag,escape){
  const start=n.memo.indexOf(rcVisibleComment(n));
  const runs=[];
@@ -19185,7 +19234,7 @@ function rcSvg(site,value,options={}){
     if(!(n.id.startsWith('native-layout-')||n.id.startsWith('rc-report-card-'))||rcManagerLabel(n)!=='담당무')text(left,n.y+45*factor,rcShortLine(rcManagerLabel(n),(n.w-24)/managerSize),managerSize,rcTextInk(n,'managerTextColor','#5C7280'));
     const stanceSize=Math.max(7,10*factor),stance=rcShortLine(n.companyStance,(n.w-24)*.62/stanceSize);
     const stanceWidth=stance?Math.min((n.w-24)*.65,Array.from(stance).reduce((width,ch)=>width+(/[\x20-\x7e]/.test(ch)?.62:1),0)*stanceSize+8):0;
-    const noteSize=Math.max(6,smallSize+(n.memoOffset||0));
+    const noteSize=rcBoxMemoSize(smallSize,n);
     const memoLines=rcVisibleComment(n).split(/\r?\n/),memoStep=noteSize*1.15;
     const memoLimit=Math.max(1,Math.floor((n.h-8-64*factor)/memoStep)+1);
     let memoOffset=0;
@@ -19223,7 +19272,7 @@ function rcGroupsMarkup(value,selectedId,admin,focusId=null){
   const data=rcNormal(value),e=escapeHtml,plan=rcLayoutPlan(data),related=rcRelatedNodeIds(data,selectedId),focus=rcFocusInfo(data,focusId);
   const headingSize=Math.min(22,...plan.groups.map(g=>(g.w-16)/Math.max(3,g.label.length)));
   return plan.groups.map(group=>{const key=group.key,index=group.index,label=group.label,nodes=data.nodes.filter(n=>n.kind==='person'&&!n.hidden&&n.category===key).sort((a,b)=>a.y-b.y||a.x-b.x);
-    return `<section class="rc-category" data-rc-wide-group="${group.w>230}" style="--rc-heading-size:${headingSize}px;--rc-group-font:${e(rcFontStyle(data.groupStyles[key]?.fontFamily||(data.fontFamily==='Pretendard'?'':data.fontFamily)))};--rc-category-color:${RC_COLORS[index%RC_COLORS.length]};--rc-columns:${group.cols};--rc-col-gap:${plan.gap}px;--rc-row-gap:${plan.rowGap}px;left:${group.x-34}px;top:${group.y-100}px;width:${group.w}px;--rc-cell-width:${plan.cellW}px;--rc-cell-height:${plan.cellH}px"><h4><span class="rc-group-title">${e(label)}</span>${admin?`<button type="button" data-rc-group-add="${key}" aria-label="${e(label)} 추가">＋</button>`:''}</h4><div class="rc-category-people">${nodes.map(n=>`<div role="button" tabindex="0" aria-pressed="${n.id===selectedId}" class="rc-reader-person${n.id===selectedId?' is-selected':related.has(n.id)?' is-related':''}${n.important?' is-important':''}" style="--rc-role-font:${Math.max(6,(n.roleFontSize||11)*Math.min(1,plan.cellH/78))}px;--rc-card-font:${e(rcFontStyle(n.fontFamily||data.fontFamily))};--rc-card-fill:${n.fillColor||'#FFFFFF'};--rc-card-color:${rcNodeColor(n)};--rc-manager-top:${40*Math.min(1,plan.cellH/78)}px;--rc-memo-top:${57*Math.min(1,plan.cellH/78)}px;--rc-small-size:${Math.max(8,12*Math.min(1,plan.cellH/78))}px;--rc-name-height:${30*Math.min(1,plan.cellH/78)}px;--rc-detail-height:${14*Math.min(1,plan.cellH/78)}px;--rc-name-size:${rcNameLayout(n,plan.cellW,plan.cellH).size}px;--rc-name-line:${rcNameLayout(n,plan.cellW,plan.cellH).lineHeight}px" data-rc-reader-node="${e(n.id)}"${focus.id?' data-rc-focus-state="'+(n.id===focus.id?'selected':focus.related.has(n.id)?'linked':'muted')+'"':''}><div class="rc-card-top"><strong title="${e(rcCardName(n))}">${e(rcCardName(n))}</strong>${n.important?admin?`<button type="button" class="rc-star" data-rc-star="${e(n.id)}" aria-label="${e(n.name)} 중요 표시 해제" aria-pressed="true">★</button>`:'<b class="rc-star">★</b>':''}</div><div class="rc-role-line">${rcRoleTag(n)&&!(/^(정사위원|임대의원|중개사)$/.test(rcRoleTag(n)))?`<em${n.roleFillColor?' style="background-color:'+n.roleFillColor+'!important"':''}>${e(rcRoleTag(n))}</em>`:''}</div><span class="rc-manager">${e(rcManagerLabel(n))}</span>${n.companyStance?`<div class="rc-card-note"><p data-rc-memo-text title="${e(rcVisibleComment(n))}" style="color:${rcTextInk(n,"memoTextColor","#758792")};font-weight:${n.memoBold?700:400}!important;font-size:${Math.max(6,Math.max(8,12*Math.min(1,plan.cellH/78))+(n.memoOffset||0))}px!important;line-height:var(--rc-detail-height,14px)!important">${rcMemoRuns(n,rcVisibleComment(n),0,"span",e)}</p><span class="rc-company-stance" title="${e(n.companyStance)}">${e(n.companyStance)}</span></div>`:`<p data-rc-memo-text title="${e(rcVisibleComment(n))}" style="color:${rcTextInk(n,"memoTextColor","#758792")};font-weight:${n.memoBold?700:400}!important;font-size:${Math.max(6,Math.max(8,12*Math.min(1,plan.cellH/78))+(n.memoOffset||0))}px!important;line-height:var(--rc-detail-height,14px)!important">${rcMemoRuns(n,rcVisibleComment(n),0,"span",e)}</p>`}<div class="rc-friends">${n.friendGroups.map(g=>`<i>${e(g)}</i>`).join('')}</div></div>`).join('')}</div></section>`;
+    return `<section class="rc-category" data-rc-wide-group="${group.w>230}" style="--rc-heading-size:${headingSize}px;--rc-group-font:${e(rcFontStyle(data.groupStyles[key]?.fontFamily||(data.fontFamily==='Pretendard'?'':data.fontFamily)))};--rc-category-color:${RC_COLORS[index%RC_COLORS.length]};--rc-columns:${group.cols};--rc-col-gap:${plan.gap}px;--rc-row-gap:${plan.rowGap}px;left:${group.x-34}px;top:${group.y-100}px;width:${group.w}px;--rc-cell-width:${plan.cellW}px;--rc-cell-height:${plan.cellH}px"><h4><span class="rc-group-title">${e(label)}</span>${admin?`<button type="button" data-rc-group-add="${key}" aria-label="${e(label)} 추가">＋</button>`:''}</h4><div class="rc-category-people">${nodes.map(n=>`<div role="button" tabindex="0" aria-pressed="${n.id===selectedId}" class="rc-reader-person${n.id===selectedId?' is-selected':related.has(n.id)?' is-related':''}${n.important?' is-important':''}" style="--rc-role-font:${Math.max(6,(n.roleFontSize||11)*Math.min(1,plan.cellH/78))}px;--rc-card-font:${e(rcFontStyle(n.fontFamily||data.fontFamily))};--rc-card-fill:${n.fillColor||'#FFFFFF'};--rc-card-color:${rcNodeColor(n)};--rc-manager-top:${40*Math.min(1,plan.cellH/78)}px;--rc-memo-top:${57*Math.min(1,plan.cellH/78)}px;--rc-small-size:${Math.max(8,12*Math.min(1,plan.cellH/78))}px;--rc-name-height:${30*Math.min(1,plan.cellH/78)}px;--rc-detail-height:${14*Math.min(1,plan.cellH/78)}px;--rc-name-size:${rcNameLayout(n,plan.cellW,plan.cellH).size}px;--rc-name-line:${rcNameLayout(n,plan.cellW,plan.cellH).lineHeight}px" data-rc-reader-node="${e(n.id)}"${focus.id?' data-rc-focus-state="'+(n.id===focus.id?'selected':focus.related.has(n.id)?'linked':'muted')+'"':''}><div class="rc-card-top"><strong title="${e(rcCardName(n))}">${e(rcCardName(n))}</strong>${n.important?admin?`<button type="button" class="rc-star" data-rc-star="${e(n.id)}" aria-label="${e(n.name)} 중요 표시 해제" aria-pressed="true">★</button>`:'<b class="rc-star">★</b>':''}</div><div class="rc-role-line">${rcRoleTag(n)&&!(/^(정사위원|임대의원|중개사)$/.test(rcRoleTag(n)))?`<em${n.roleFillColor?' style="background-color:'+n.roleFillColor+'!important"':''}>${e(rcRoleTag(n))}</em>`:''}</div><span class="rc-manager">${e(rcManagerLabel(n))}</span>${n.companyStance?`<div class="rc-card-note"><p data-rc-memo-text title="${e(rcVisibleComment(n))}" style="color:${rcTextInk(n,"memoTextColor","#758792")};font-weight:${n.memoBold?700:400}!important;font-size:${rcBoxMemoSize(Math.max(8,12*Math.min(1,plan.cellH/78)),n)}px!important;line-height:var(--rc-detail-height,14px)!important">${rcMemoRuns(n,rcVisibleComment(n),0,"span",e)}</p><span class="rc-company-stance" title="${e(n.companyStance)}">${e(n.companyStance)}</span></div>`:`<p data-rc-memo-text title="${e(rcVisibleComment(n))}" style="color:${rcTextInk(n,"memoTextColor","#758792")};font-weight:${n.memoBold?700:400}!important;font-size:${rcBoxMemoSize(Math.max(8,12*Math.min(1,plan.cellH/78)),n)}px!important;line-height:var(--rc-detail-height,14px)!important">${rcMemoRuns(n,rcVisibleComment(n),0,"span",e)}</p>`}<div class="rc-friends">${n.friendGroups.map(g=>`<i>${e(g)}</i>`).join('')}</div></div>`).join('')}</div></section>`;
   }).join('')+rcRelationMarkup(rcArrangeLanes(rcClone(data)),true,selectedId,true,false,focus.id);
 }
 const RC_TEXT_PALETTE=['#101828','#344054','#667085','#98A2B3','#FFFFFF','#173749','#1D4ED8','#0369A1','#0891B2','#0F766E','#15803D','#527A65','#4D7C0F','#854D0E','#9B7844','#B45309','#C2410C','#B91C1C','#BE123C','#BE185D','#A21CAF','#7E22CE','#4338CA','#39304F'];
@@ -21095,9 +21144,7 @@ function renderRelationshipChart(site,free=false){
           const caption=memoFormat.querySelector('label');if(caption)caption.textContent='글자색 (선택한 부분)';
           const memoSize=document.createElement('div');memoSize.className='rc-memo-scale';
           const noteOffset=n.memoOffset||0;
-          memoField.style.setProperty('--rc-memo-edit-size',(13+noteOffset)+'px');
-          memoField.style.setProperty('font-size','var(--rc-memo-edit-size)','important');
-          memoSize.innerHTML='<button type="button" data-note-change="-1" aria-label="비고 글자 작게">−</button><span>비고 글자</span><output aria-live="polite">'+(noteOffset?((noteOffset>0?'+':'')+noteOffset):'기본')+'</output><button type="button" data-note-change="1" aria-label="비고 글자 크게">＋</button>';
+          memoSize.innerHTML='<button type="button" data-note-change="-1" aria-label="박스 비고 글자 작게">−</button><span>박스 비고</span><output aria-live="polite">'+(noteOffset?((noteOffset>0?'+':'')+noteOffset):'기본')+'</output><button type="button" data-note-change="1" aria-label="박스 비고 글자 크게">＋</button>';
           for(const b of memoSize.querySelectorAll('button')){
             const delta=Number(b.dataset.noteChange);b.disabled=Math.abs((n.memoOffset||0)+delta)>3;
             b.onclick=()=>change(()=>n.memoOffset=rcNumber((n.memoOffset||0)+delta,0,-3,3));
@@ -24884,7 +24931,7 @@ button.setAttribute('aria-pressed','false');
   function renderRegionPanel(){
     const panel=document.getElementById('regionPanel');if(!panel)return;
     const city=regionSido||cityOfDistrict(selectedDistrict)||'서울';
-    panel.innerHTML=`<label class="region-compact-label">지역 <select id="regionCitySelect" aria-label="시도 선택">${SIDO_LIST.map(v=>`<option value="${v}" ${v===city?'selected':''}>${SIDO_LABELS[v]}</option>`).join('')}</select></label><select id="regionDistrictSelect" aria-label="시군구 선택"><option value="">시·군·구 선택</option>${Object.keys(CITY_DISTRICTS[city]||{}).map(v=>`<option value="${escapeHtml(v)}" ${selectedDistrict===city+' '+v?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select>`;
+    panel.innerHTML=`<label class="region-compact-label">지역 <select id="regionCitySelect" aria-label="시도 선택">${SIDO_LIST.map(v=>`<option value="${v}" ${v===city?'selected':''}>${SIDO_LABELS[v]}</option>`).join('')}</select></label><select id="regionDistrictSelect" aria-label="시군구 선택"><option value="">시·군·구</option>${Object.keys(CITY_DISTRICTS[city]||{}).map(v=>`<option value="${escapeHtml(v)}" ${selectedDistrict===city+' '+v?'selected':''}>${escapeHtml(v)}</option>`).join('')}</select>`;
     document.getElementById('regionCitySelect').onchange=e=>{
       // 시·도를 바꿀 때 이전 시·군·구 선택이 내부 필터에 남아 있으면
       // 화면은 새 시·도를 표시하면서 목록/상단 집계는 옛 지역으로 제한되는 불일치가 생긴다.
@@ -66620,3 +66667,59 @@ body.ux383 #app#app#app #sidebar#sidebar #masterPanel#masterPanel #detailBody#de
  },true);
 })();
 </script>
+<style id="dashboard-map-filter-rows-1214">
+@media screen and (min-width:821px){
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls{
+  --mfd-bg:#fff;--mfd-ink:#384b61;--mfd-border:#d7e0e8;--mfd-soft:#f0f4f8;--mfd-active:#e7dff6;--mfd-accent:#573d7b;
+  display:flex!important; flex-flow:row wrap!important; gap:5px 5px!important; padding:7px 9px 8px!important;
+  align-items:center!important; justify-content:flex-start!important; overflow:visible!important;
+ }
+ html body.ux383.theme-dark #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls{
+  --mfd-bg:#1c2634;--mfd-ink:#d1ddea;--mfd-border:#3e4c60;--mfd-soft:#242f40;--mfd-active:#3c3156;--mfd-accent:#e0d1ff;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls>#regionPanel#regionPanel{
+  order:0!important; position:static!important; display:grid!important; grid-template-columns:minmax(0,1.12fr) minmax(68px,1fr)!important;
+  flex:1 1 150px!important; min-width:0!important; max-width:none!important; width:auto!important; gap:4px!important;
+  margin:0!important; padding:0!important; background:none!important; border:0!important; box-shadow:none!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls>#regionPanel .region-compact-label{
+  display:grid!important;grid-template-columns:auto minmax(0,1fr)!important;align-items:center!important;gap:5px!important;
+  width:auto!important;min-width:0!important;margin:0!important;color:var(--mfd-ink)!important;font-size:11px!important;white-space:nowrap!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls>#officeSwitcher#officeSwitcher:not([style*="display: none"]){
+  order:1!important; position:static!important; display:inline-flex!important; width:auto!important; flex:0 0 auto!important; gap:2px!important;
+  padding:2px!important; margin:0!important; border:1px solid var(--mfd-border)!important; border-radius:8px!important;
+  background:var(--mfd-soft)!important; box-shadow:none!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls>#mapIsolationControls#mapIsolationControls{
+  order:2!important;position:static!important;display:grid!important;grid-template-columns:22px minmax(0,1fr) auto!important;
+  gap:5px!important;align-items:center!important;flex:1 0 100%!important;width:100%!important;max-width:100%!important;min-width:0!important;
+  padding:0!important;margin:0!important;background:none!important;border:0!important;box-shadow:none!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls>#mapIsolationControls::before{
+  content:'현장';font-size:11px;color:var(--mfd-ink);white-space:nowrap;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls :is(#regionCitySelect#regionCitySelect,#regionDistrictSelect#regionDistrictSelect,#mapIsolationControls#mapIsolationControls>select,#mapIsolationControls#mapIsolationControls>button){
+  box-sizing:border-box!important;width:100%!important;max-width:100%!important;min-width:0!important;height:29px!important;min-height:29px!important;max-height:29px!important;
+  padding:0 5px!important;margin:0!important;border:1px solid var(--mfd-border)!important;border-radius:7px!important;
+  color:var(--mfd-ink)!important;background:var(--mfd-bg)!important;box-shadow:none!important;
+  font:550 11px/1.2 var(--ui-font,system-ui)!important;white-space:nowrap!important;text-overflow:ellipsis!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls :is(#regionCitySelect#regionCitySelect,#regionDistrictSelect#regionDistrictSelect,#mapIsolationControls#mapIsolationControls>select){
+  appearance:none!important;padding-inline:4px 14px!important;
+  background:var(--mfd-bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'%3E%3Cpath d='m1 1 3.5 3.5L8 1' fill='none' stroke='%23778698' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") right 4px center/8px 5px no-repeat!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls #mapIsolationControls#mapIsolationControls>button{width:auto!important;padding-inline:8px!important;}
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls #officeSwitcher#officeSwitcher>.office-btn{
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;min-width:0!important;height:23px!important;min-height:23px!important;
+  padding:0 4px!important;margin:0!important;border:0!important;border-radius:5px!important;background:transparent!important;color:var(--mfd-ink)!important;
+  font:600 11px/1 var(--ui-font,system-ui)!important;box-shadow:none!important;white-space:nowrap!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls :is(#officeSwitcher#officeSwitcher>.office-btn.active,#mapIsolationControls#mapIsolationControls>button[aria-pressed=true]){
+  background:var(--mfd-active)!important;color:var(--mfd-accent)!important;
+ }
+ html body.ux383 #app#app#app#app :is(.map-wrap,.delivery-map-card)>.map-bottom-controls :is(button,select):focus-visible{
+  outline:2px solid var(--mfd-accent)!important;outline-offset:1px!important;
+ }
+}
+</style>
