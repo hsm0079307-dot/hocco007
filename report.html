@@ -526,10 +526,10 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   <section class="toolbar-card no-print">
     <div class="toolbar">
       <label class="file-label btn btn-soft">＋ 카톡 TXT 불러오기<input id="fileInput" type="file" accept=".txt"></label>
-      <select id="savedDateSelect" class="btn btn-ghost" style="display:none;" title="저장된 날짜 바로 보기"></select>
-      <select id="dateFilter" class="btn btn-ghost" style="display:none;" title="업로드 파일 날짜 선택"></select>
+      <select id="savedDateSelect" aria-label="저장된 보고 날짜" class="btn btn-ghost" style="display:none;" title="저장된 날짜 바로 보기"></select>
+      <select id="dateFilter" aria-label="불러온 파일의 날짜" class="btn btn-ghost" style="display:none;" title="업로드 파일 날짜 선택"></select>
       <button type="button" class="btn btn-ghost" id="togglePasteBtn" aria-expanded="false" aria-controls="reportPastePanel">대화 붙여넣기</button>
-      <button class="btn btn-primary" id="aiBtn" disabled>요약</button>
+      <button class="btn btn-primary" id="aiBtn" disabled>AI 요약</button>
       <div class="toolbar-spacer"></div>
       <button class="btn btn-ghost" id="copyBtn">요약 복사</button>
       <button class="btn btn-ghost" id="downloadBtn">TXT 저장</button>
@@ -547,11 +547,11 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     <div class="empty-state">
       <div class="empty-icon">↥</div>
       <b>카톡 대화를 붙여넣거나 TXT 파일을 불러와 주세요.</b>
-      <div class="empty-sub">상단의 <b>대화 붙여넣기</b> 또는 <b>카톡 TXT 불러오기</b>를 이용하세요.<br>파일을 불러오면 핵심 내용과 현장별 정리가 바로 표시됩니다.</div>
+      
     </div>
   </main>
 </div>
-<dialog id="reportAiLogin" class="report-ai-login" aria-label="보고서 입장"><form id="reportAiLoginForm"><input id="reportAiPassword" type="password" placeholder="비밀번호" aria-label="관리자 비밀번호" autocomplete="current-password" required><div class="report-ai-login-actions"><button type="button" class="btn btn-ghost" id="reportAiLoginCancel">취소</button><button type="submit" class="btn btn-primary" id="reportAiLoginSubmit">입장</button></div><div id="reportAiLoginError" role="alert"></div></form></dialog>
+<dialog id="reportAiLogin" class="report-ai-login" aria-labelledby="reportAiLoginHeading"><h3 id="reportAiLoginHeading">단톡방 일일 보고</h3><form id="reportAiLoginForm"><input id="reportAiPassword" type="password" placeholder="비밀번호" aria-label="관리자 비밀번호" autocomplete="current-password" required><div class="report-ai-login-actions"><button type="button" class="btn btn-ghost" id="reportAiLoginCancel">취소</button><button type="submit" class="btn btn-primary" id="reportAiLoginSubmit">입장</button></div><div id="reportAiLoginError" role="alert"></div></form></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -642,14 +642,24 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   }
 
 
-  function reportDateIso(date){
-    const m=String(date||'').match(/(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일/);
-    return m?`${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`:'';
+  function parseReportDay(year,month,day){
+    const y=Number(year),m=Number(month),d=Number(day);
+    if(!Number.isInteger(y)||y<1900||y>9999||!Number.isInteger(m)||!Number.isInteger(d))return null;
+    const stamp=new Date(Date.UTC(y,m-1,d));
+    if(stamp.getUTCMonth()+1!==m||stamp.getUTCDate()!==d)return null;
+    return {iso:stamp.toISOString().slice(0,10),label:y+'년 '+m+'월 '+d+'일 '+'일월화수목금토'[stamp.getUTCDay()]+'요일'};
   }
+  function reportDateIso(date){
+    const clean=String(date||'').trim();
+    const m=clean.match(/^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(?:\s|$)/)||clean.match(/^(\d{4})[.\/-](\d{1,2})[.\/-](\d{1,2})\.?$/);
+    return m?(parseReportDay(m[1],m[2],m[3])?.iso||''):'';
+  }
+  const reportFilterRows=(rows,from,to)=>rows.filter(m=>(!from||reportDateIso(m.date)>=from)&&(!to||reportDateIso(m.date)<=to));
   function filteredReportMessages(){
     const selected=document.getElementById('dateFilter').value;
     const from=document.getElementById('reportFrom').value,to=document.getElementById('reportTo').value;
-    return (parsed||[]).filter(m=>(!selected||selected==='__all__'||selected==='__range__'||m.date===selected)&&(!from||reportDateIso(m.date)>=from)&&(!to||reportDateIso(m.date)<=to));
+    const day=reportDateIso(selected);
+    return reportFilterRows((parsed||[]).filter(m=>!day||reportDateIso(m.date)===day),from,to);
   }
 
   function normalizeDailyShape(data){
@@ -789,49 +799,38 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     catch{return new TextDecoder('euc-kr').decode(bytes);}
   }
   function parseKakaoTxt(raw){
-    const lines = raw.split(/\r?\n/);
-    const msgLineRe = /^\[(.+?)\]\s\[(오전|오후)\s(\d{1,2}):(\d{2})\]\s(.*)$/;
-    const dateLineRe = /^-{3,}\s*(.+요일)\s*-{3,}$/;
-
+    const lines = String(raw??'').replace(/^\uFEFF/,'').split(/\r\n?|\n/);
+    const msgLineRe=/^\[(.+?)\]\s*\[\s*(오전|오후)\s*(\d{1,2}):(\d{2})\s*\]\s*(.*)$/;
+    const dateLineRe=/^-{3,}\s*(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일(?:\s+[일월화수목금토]요일)?\s*-{3,}$/;
     const mobileLineRe=/^(\d{4})년\s*(\d{1,2})월\s*(\d{1,2})일\s*(오전|오후)\s*(\d{1,2}):(\d{2})(?:\s*[,，]\s*(.*))?$/;
-    const messages = [];
-    let currentDate = null;
-    let current = null;
-
+    const messages=[];
+    let currentDate='',current=null;
+    function add(name,ampm,hour,min,text){
+      current=null;
+      const h=Number(hour),m=Number(min),author=String(name||'').trim();
+      if(!currentDate||!author||h<1||h>12||m>59)return;
+      current={name:author,date:currentDate,hour:h%12+(ampm==='오후'?12:0),min:m,text};
+      messages.push(current);
+    }
     for(const rawLine of lines){
-      const line = rawLine.trim();
-      if(!line) continue;
-      if(isSystemLine(line)) continue; // 입퇴장 알림 등은 완전히 무시 (이전 메시지에 붙지 않게)
-      const dateMatch = line.match(dateLineRe);
-      if(dateMatch){ currentDate = dateMatch[1]; current = null; continue; }
+      const line=rawLine.trim();
+      if(!line){if(current)current.text+='\n';continue;}
+      if(isSystemLine(line)){current=null;continue;}
+      const day=line.match(dateLineRe);
+      if(day){currentDate=parseReportDay(day[1],day[2],day[3])?.label||'';current=null;continue;}
       const mobile=line.match(mobileLineRe);
       if(mobile){
         const [,year,month,day,ampm,hour,min,body]=mobile;
-        const date=new Date(Date.UTC(Number(year),Number(month)-1,Number(day)));
-        current=null;
-        if(date.getUTCMonth()+1!==Number(month)||date.getUTCDate()!==Number(day)||Number(hour)<1||Number(hour)>12||Number(min)>59)continue;
-        const weekday='일월화수목금토'[date.getUTCDay()];
-        currentDate=`${year}년 ${Number(month)}월 ${Number(day)}일 ${weekday}요일`;
-        const entry=body?.match(/^(.+?)(?:\s+[:：]\s*|[:：]\s+)(.*)$/);
-        if(entry){
-          current={name:entry[1].trim(),date:currentDate,hour:Number(hour)%12+(ampm==='오후'?12:0),min:Number(min),text:entry[2]};
-          messages.push(current);
-        }
+        currentDate=parseReportDay(year,month,day)?.label||'';current=null;
+        const entry=body?.match(/^(.+?)[：:]\s+(.*)$/);
+        if(entry)add(entry[1],ampm,hour,min,entry[2]);
         continue;
       }
-      const m = line.match(msgLineRe);
-      if(m){
-        const [, name, ampm, hourStr, minStr, text] = m;
-        let hour = parseInt(hourStr,10);
-        if(ampm==='오전'){ if(hour===12) hour=0; }
-        else{ if(hour!==12) hour+=12; }
-        current = {name:name.trim(), date:currentDate, hour, min:parseInt(minStr,10), text: text};
-        messages.push(current);
-      }else{
-        if(current){ current.text += '\n' + line; }
-      }
+      const match=line.match(msgLineRe);
+      if(match){add(...match.slice(1));continue;}
+      if(current)current.text+='\n'+rawLine;
     }
-    return messages;
+    return messages.map(m=>({...m,text:m.text.trimEnd()})).filter(m=>m.text.trim());
   }
 
   function isSystemNotice(text){
@@ -839,9 +838,9 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   }
 
   function analyze(messages){
-    const participants = {};
+    const participants = Object.create(null);
     const hourCounts = new Array(24).fill(0);
-    const hourSpeakers = Array.from({length:24}, ()=>({})); // 시간대별 {이름:건수}
+    const hourSpeakers = Array.from({length:24}, ()=>Object.create(null)); // 시간대별 {이름:건수}
     const links = [];
     let mediaCount = 0;
     let deletedCount = 0;
@@ -1343,10 +1342,14 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     const dateFilter = document.getElementById('dateFilter');
     const selected = dateFilter.value;
     const filtered = filteredReportMessages();
+    if(!filtered.length){
+      content.innerHTML='<div class="empty-state"><b>선택한 기간에 대화가 없어요.</b><div class="empty-sub">기간을 바꾸면 다른 대화를 볼 수 있어요.</div></div>';
+      document.getElementById('titleDate').textContent='';window.__currentDaily=null;window.__currentTitleDate='';currentAnalysisSource='local';return;
+    }
     const a = analyze(filtered);
     const hasRange=document.getElementById('reportFrom').value||document.getElementById('reportTo').value;
     const roomScope=rooms.find(r=>r.id===activeRoom)?.scopes?.[selected||'__all__'];const freshAi=roomScope===scopeKey(filtered)&&analysisSourceCache[selected]==='ai';
-    const daily=freshAi?aiAnalysisCache[selected]:(hasRange?localAnalyzeMessages(filtered):findDailyAnalysis(a.dates));
+    const daily=freshAi?aiAnalysisCache[selected]:localAnalyzeMessages(filtered);
     currentAnalysisSource=freshAi?'ai':'local';
     window.__currentDaily = daily;
     window.__currentTitle = document.getElementById('titleInput').value;
@@ -1465,14 +1468,18 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
 
   function refreshDateFilterOptions(){
     const dateFilter = document.getElementById('dateFilter');
-    if(!parsed) return;
-    const uniqueDates = sortDateKeys([...new Set(parsed.filter(m=>usefulReportText(m.text)&&reportDateIso(m.date)).map(m=>m.date))]).reverse();
+    const source=activeRoom==='all'?rooms.flatMap(r=>r.messages):parsed||[];
+    const uniqueDates=[...new Set(source.map(m=>reportDateIso(m.date)).filter(Boolean))].sort().reverse();
     const prevSelection = dateFilter.value;
     if(uniqueDates.length){
       dateFilter.innerHTML = `<option value="__all__">전체 기간 (${uniqueDates.length}일)</option>` +
         uniqueDates.map(d=>`<option value="${escapeHtml(d)}">${escapeHtml(reportDateOptionLabel(d))}</option>`).join('');
       dateFilter.style.display = 'inline-block';
-      if(prevSelection && dateFilter.querySelector(`option[value="${CSS.escape(prevSelection)}"]`)) dateFilter.value = prevSelection;
+      const from=document.getElementById('reportFrom').value,to=document.getElementById('reportTo').value;
+      if(from||to){
+        const count=new Set(reportFilterRows(source,from,to).map(m=>reportDateIso(m.date)).filter(Boolean)).size;
+        const option=new Option('지정 기간 ('+count+'일)','__range__',true,true);option.dataset.customRange='';dateFilter.add(option);dateFilter.value='__range__';
+      }else if(prevSelection&&[...dateFilter.options].some(o=>o.value===prevSelection))dateFilter.value=prevSelection;
     }else{
       dateFilter.innerHTML = '';
       dateFilter.style.display = 'none';
@@ -1527,12 +1534,13 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
 
   function updateReportRange(){
     const from=document.getElementById('reportFrom'),to=document.getElementById('reportTo');
-    if(from.value&&to.value&&from.value>to.value){toast('종료일은 시작일 이후로 선택해 주세요.','warn');return;}
+    if(from.value&&to.value&&from.value>to.value){if(document.activeElement===from)from.value=to.value;else to.value=from.value;toast('시작일과 종료일을 같은 날로 맞췄습니다.','warn');}
     const select=document.getElementById('dateFilter');
     select.querySelector('[data-custom-range]')?.remove();
     select.value='__all__';
     if(from.value||to.value){
-      const count=new Set(filteredReportMessages().map(row=>reportDateIso(row.date))).size;
+      const source=activeRoom==='all'?rooms.flatMap(r=>r.messages):parsed||[];
+      const count=new Set(reportFilterRows(source,from.value,to.value).map(row=>reportDateIso(row.date)).filter(Boolean)).size;
       const option=new Option('지정 기간 ('+count+'일)','__range__',true,true);
       option.dataset.customRange='';
       select.append(option);
@@ -1621,12 +1629,25 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   const AI_ANALYZE_URL = 'https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/password-access?action=report-analyze';
 
 
-  let reportAiSession=null;
+  let reportAiSession=null,reportAiConsent=false,reportAiLoginPending=null;
+  // No dialog or network call for upload, paste, or viewing the local report.
+  document.addEventListener('click',event=>{
+    const action=event.target.closest?.('#aiBtn,[data-author-summary],[data-ai-assessment],[data-report-remote]');
+    if(!action||action.disabled||reportAiConsent)return;
+    if(action.id==='aiBtn'&&(activeRoom==='all'||!reportSourceRows().length))return;
+    if(window.confirm('선택한 대화가 요약 서버로 전송되며 비용이 발생할 수 있어요. AI 요약을 실행할까요?')){
+      reportAiConsent=true;
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  },true);
   async function reportAiLogin(requiredEntry=false){
     if(reportAiSession&&reportAiSession.expiresAt>Date.now()+60000)return reportAiSession.token;
+    if(reportAiLoginPending){try{return await reportAiLoginPending;}catch(error){if(requiredEntry)return reportAiLogin(true);throw error;}}
     const dialog=document.getElementById('reportAiLogin'),form=document.getElementById('reportAiLoginForm'),error=document.getElementById('reportAiLoginError'),password=document.getElementById('reportAiPassword');
     password.value='';error.textContent='';document.getElementById('reportAiLoginCancel').hidden=requiredEntry;dialog.showModal();password.focus();
-    return new Promise((resolve,reject)=>{
+    const pending=new Promise((resolve,reject)=>{
       const cancel=event=>{if(requiredEntry){if(event&&event.preventDefault)event.preventDefault();return;}cleanup();dialog.close();reject(Error('AI_LOGIN_CANCELLED'));};
       const cleanup=()=>{form.removeEventListener('submit',submit);dialog.removeEventListener('cancel',cancel);document.getElementById('reportAiLoginCancel').removeEventListener('click',cancel);};
       const submit=async event=>{event.preventDefault();const button=document.getElementById('reportAiLoginSubmit');button.disabled=true;error.textContent='';
@@ -1638,6 +1659,8 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       };
       form.addEventListener('submit',submit);dialog.addEventListener('cancel',cancel);document.getElementById('reportAiLoginCancel').addEventListener('click',cancel);
     });
+    reportAiLoginPending=pending;
+    try{return await pending;}finally{if(reportAiLoginPending===pending)reportAiLoginPending=null;}
   }
   async function requestAiAnalysisLegacy(filtered){
     const dates=new Set(filtered.map(m=>m.date).filter(Boolean));if(dates.size>1)throw Error('날짜를 하루씩 선택한 뒤 요약을 실행해 주세요.');
@@ -1701,14 +1724,15 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   });
 
   const ROOMS_STORE='hocco_rooms_report_v1';
-  let rooms=[],activeRoom='all',roomSerial=0,previewMode=false,roomPendingFiles=[];
+  let rooms=[],activeRoom='all',roomSerial=0,previewMode=false,roomPendingFiles=[],roomPendingTexts=null;
+  const messageIdentity=m=>JSON.stringify([reportDateIso(m.date),m.hour,m.min,m.name,m.text]);
   const scopeKey=rows=>rows.map(m=>[m.date,m.hour,m.min,m.name,m.text].join('|')).join('\n');
   const fullText=x=>String(x||'').replace(/\s+/g,' ').trim();
   const shortText=(x,n=125)=>{const t=fullText(x);return t.length>n?t.slice(0,n)+'…':t;};
   const rowOrder=(a,b)=>reportDateIso(a.date).localeCompare(reportDateIso(b.date))||(a.hour-b.hour)||(a.min-b.min);
   function makeRoom(title='관리자 메모'){return {id:'room-'+(++roomSerial)+'-'+Date.now(),number:roomSerial,title,messages:[],analysis:{},sources:{}};}
   function saveRooms(){try{localStorage.setItem(ROOMS_STORE,JSON.stringify({rooms,serial:roomSerial}));document.getElementById('saveStatusText').textContent='자동저장 완료';return true;}catch{toast('브라우저 저장 공간이 부족합니다. TXT 원본을 보관해 주세요.','warn');return false;}}
-  function stashRoom(){if(activeRoom==='all')return;const room=rooms.find(r=>r.id===activeRoom);if(room){room.analysis=aiAnalysisCache;room.sources=analysisSourceCache;saveRooms();}}
+  function stashRoom(){if(activeRoom==='all')return;const room=rooms.find(r=>r.id===activeRoom);if(room){room.analysis=aiAnalysisCache;room.sources=analysisSourceCache;}}
   function roomCleanupApplied(){try{return localStorage.getItem(ROOMS_STORE+':empty-mokdong14-cleanup')==='1';}catch{return false;}}
   function markRoomCleanup(){try{localStorage.setItem(ROOMS_STORE+':empty-mokdong14-cleanup','1');}catch{}}
   function restoreRooms(){
@@ -1726,7 +1750,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     }
     activeRoom='all';
   }
-  function periodRows(room){const from=document.getElementById('reportFrom').value,to=document.getElementById('reportTo').value;return room.messages.filter(m=>(!from||reportDateIso(m.date)>=from)&&(!to||reportDateIso(m.date)<=to)).sort(rowOrder);}
+  function periodRows(room){const from=document.getElementById('reportFrom').value,to=document.getElementById('reportTo').value,day=reportDateIso(document.getElementById('dateFilter').value);return reportFilterRows(room.messages,from,to).filter(m=>!day||reportDateIso(m.date)===day).sort(rowOrder);}
   function roomName(r){return r.title;}
   function renderRoomNav(){document.body.classList.toggle('rooms-all',activeRoom==='all');const nav=document.getElementById('roomsNav');nav.innerHTML=`<button type="button" data-room="all" class="${activeRoom==='all'?'active':''}"><b>전체</b></button>`+rooms.map(r=>`<button type="button" data-room="${escapeHtml(r.id)}" class="${activeRoom===r.id?'active':''}">${escapeHtml(r.title.replace(/\s+/g,' ').trim())}</button>`).join('')+`<button type="button" class="add-room" id="addRoom">＋ 방 추가</button>`;nav.querySelectorAll('[data-room]').forEach(b=>b.onclick=()=>selectRoom(b.dataset.room));document.getElementById('addRoom').onclick=()=>openRoomEditor();syncCompactNavigation();}
   function selectRoom(id,focus=''){
@@ -1736,7 +1760,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       parsed=room.messages.slice().sort(rowOrder);aiAnalysisCache=room.analysis||{};analysisSourceCache=room.sources||{};
       Object.keys(DAILY_ANALYSIS).forEach(k=>delete DAILY_ANALYSIS[k]);Object.keys(DAILY_STATS).forEach(k=>delete DAILY_STATS[k]);
       for(const d of new Set(parsed.map(m=>m.date))){const rows=parsed.filter(m=>m.date===d);const local=localAnalyzeMessages(rows);DAILY_ANALYSIS[d]={...(aiAnalysisCache[d]||local),sourceMessages:rows};DAILY_STATS[d]=analyze(rows);}
-      refreshDateFilterOptions();if(document.getElementById('dateFilter').options.length)document.getElementById('dateFilter').value='__all__';
+      refreshDateFilterOptions();
     }
     render();if(focus?.startsWith('.r-stance-column.'))selectMonitoringTab(focus.split('.').at(-1));if(focus)requestAnimationFrame(()=>{const target=document.querySelector(focus);if(target){target.classList.add('room-focus');target.scrollIntoView({behavior:'smooth',block:'start'});setTimeout(()=>target.classList.remove('room-focus'),1700);}});
   }
@@ -1757,29 +1781,50 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     return {room,rows,groups,ranked,keySpeakers,points,mode};
   }
   function digestHtml(d){const r=d.room,dates=[...new Set(d.rows.map(m=>m.date))];
-    const issues=d.points.slice(0,3).map(p=>`<li><b>${escapeHtml(p.title)}</b><p>${escapeHtml(p.summary)}</p></li>`).join('');
+    const viewKey=r.id+'|'+scopeKey(d.rows),report=structuredReports.get(viewKey)||(r.structuredReport?.key===viewKey?r.structuredReport.report:null);
+    const storedIssues=Array.isArray(report?.issues)?report.issues.filter(p=>p?.summary).map(p=>({title:p.title||p.category||'이슈',summary:p.summary})):[];
+    const latest=!storedIssues.length&&!d.points.length?d.rows.slice().sort((a,b)=>-rowOrder(a,b)).find(m=>usefulReportText(m.text)&&!isArticleShare(m)):null;
+    const points=storedIssues.length?storedIssues:d.points.length?d.points:latest?[{title:'최근 발언 원문',summary:latest.name+' · '+shortText(latest.text,120)}]:[];
+    const issues=points.slice(0,3).map(p=>`<li><b>${escapeHtml(p.title)}</b><p>${escapeHtml(p.summary)}</p></li>`).join('');
     const tone=[['favorable','우호'],['critical','부정'],['other','중립']].map(([k,label])=>{const list=d.groups[k],last=list.at(-1);return `<button class="${k}" data-tone-room="${escapeHtml(r.id)}" data-tone="${k}"><span class="tone">${label} <b>${list.length}</b></span>${last?`<span class="tonecopy">${escapeHtml(shortText(last.quote,100))}<small>${escapeHtml(last.speaker)}</small></span>`:''}</button>`;}).join('');
-    return `<article class="room-summary" data-summary-room="${escapeHtml(r.id)}"><header><h3>${roomTitleHtml(r.title)}</h3><div class="room-metrics"><span><b>${d.rows.length.toLocaleString()}</b>대화</span><span><b>${d.ranked.length}</b>발언자</span><span><b>${dates.length}</b>일</span></div><button class="btn btn-ghost" data-open-room="${escapeHtml(r.id)}">상세 보기 ›</button></header>${roomAssessmentHtml(r,d.rows)}<div class="room-summary-body"><section class="overview-issues"><h4>주요 이슈</h4><ul class="room-issues">${issues||'<li class="overview-empty">주요 이슈 없음</li>'}</ul></section><section class="overview-opinions"><h4>관련 의견</h4><div class="room-tone">${tone}</div><h4 class="overview-speaker-heading">주요 발언자</h4><div class="overview-speaker-chips">${d.keySpeakers.map(([name])=>`<span>${escapeHtml(name)}</span>`).join('')}</div></section><section class="overview-room-speakers">${speakerTopHtml(d.rows,false,r)}</section></div></article>`;
+    return `<article class="room-summary" data-summary-room="${escapeHtml(r.id)}"><header><h3>${roomTitleHtml(r.title)}</h3><div class="room-metrics"><span><b>${d.rows.length.toLocaleString()}</b>대화</span><span><b>${d.ranked.length}</b>발언자</span><span><b>${dates.length}</b>일</span></div><button class="btn btn-ghost" data-open-room="${escapeHtml(r.id)}">상세 보기 ›</button></header>${roomAssessmentHtml(r,d.rows)}<div class="room-summary-body"><section class="overview-issues"><h4>주요 이슈</h4><ul class="room-issues">${issues||'<li class="overview-empty">아직 정리된 이슈가 없어요.</li>'}</ul></section><section class="overview-opinions"><h4>관련 의견</h4><div class="room-tone">${tone}</div><h4 class="overview-speaker-heading">주요 발언자</h4><div class="overview-speaker-chips">${d.keySpeakers.map(([name])=>`<span>${escapeHtml(name)}</span>`).join('')}</div></section><section class="overview-room-speakers">${speakerTopHtml(d.rows,false,r)}</section></div></article>`;
   }
   function renderOverview(){
-    const digests=rooms.map(roomDigest).filter(d=>d.rows.length);window.__roomsDigests=digests;const total=digests.reduce((n,d)=>n+d.rows.length,0);
-    content.innerHTML=digests.length?`<div class="overview-head"><b>${digests.length}개 방</b><span>대화 ${total.toLocaleString()}건</span></div><div class="overview-layout"><div class="rooms-overview">${digests.map(digestHtml).join('')}</div></div>`:'<div class="overview-empty-start"><button class="btn btn-soft" data-overview-import>대화 불러오기</button></div>';
+    const digests=rooms.map(roomDigest).filter(d=>d.rows.length);window.__roomsDigests=digests;const total=digests.reduce((n,d)=>n+d.rows.length,0),emptyPeriod=rooms.some(r=>r.messages.length)&&!digests.length;
+    content.innerHTML=digests.length?`<div class="overview-head"><b>${digests.length}개 방</b><span>대화 ${total.toLocaleString()}건</span></div><div class="overview-layout"><div class="rooms-overview">${digests.map(digestHtml).join('')}</div></div>`:emptyPeriod?'<div class="empty-state"><b>선택한 기간에 대화가 없어요.</b><div class="empty-sub">기간을 바꿔 보세요.</div></div>':'<div class="overview-empty-start"><button class="btn btn-soft" data-overview-import>대화 불러오기</button></div>';
     content.querySelector('[data-overview-import]')?.addEventListener('click',()=>openRoomImport());
-    aiBtn.disabled=previewMode||!digests.length;document.getElementById('titleDate').textContent='';setAiStatus('local','전체 요약');
+    aiBtn.disabled=true;aiBtn.title='AI 요약은 방을 선택한 뒤 이용해 주세요.';setReportExportEnabled(!!digests.length);document.getElementById('titleDate').textContent='';setAiStatus('local',digests.length?'전체 요약':'대화 대기');
   }
   function buildReportHtml(a,daily){const r=rooms.find(x=>x.id===activeRoom);if(r&&currentAnalysisSource==='ai'){r.scopes=r.scopes||{};r.scopes[document.getElementById('dateFilter').value||'__all__']=scopeKey(filteredReportMessages());}return compactRoomReport(a,daily);}
   function render(){
     renderRoomNav();document.getElementById('savedDateSelect').style.display='none';const context=document.getElementById('roomContext');
-    if(activeRoom==='all'){context.hidden=true;syncCompactNavigation();renderOverview();return;}
+    if(activeRoom==='all'){context.hidden=true;syncCompactNavigation();refreshDateFilterOptions();renderOverview();return;}
     const r=rooms.find(r=>r.id===activeRoom);if(!r)return;context.hidden=false;context.innerHTML=`<div class="room-context-title"><h2>${roomTitleHtml(r.title)}</h2></div><div class="actions"><button class="btn btn-ghost" id="renameRoom">제목 수정</button><button class="btn btn-soft" id="pasteIntoRoom">대화 추가</button><button class="btn btn-danger-soft" id="deleteRoom">방 삭제</button></div>`;
     context.querySelector('#renameRoom').onclick=()=>openRoomEditor(r);context.querySelector('#pasteIntoRoom').onclick=()=>openRoomImport(r.id);context.querySelector('#deleteRoom').onclick=()=>openRoomDelete(r);
     syncCompactNavigation();
-    aiBtn.disabled=previewMode||!parsed?.length;
+    const filtered=filteredReportMessages();
+    aiBtn.disabled=roomAiBusy||previewMode||!filtered.length;
+    aiBtn.title='선택한 방과 기간의 대화를 요약합니다.';
+    setReportExportEnabled(!!getStructuredReport(filtered));
     setAiStatus('local',previewMode?'예시 데이터':'대화 불러옴');
     if(!parsed?.length){content.innerHTML='<div class="empty-state"><div class="empty-icon">↥</div><b>이 방의 대화를 추가해 주세요.</b><div class="empty-sub">카톡 TXT 파일을 선택하거나 대화를 붙여넣으면 원본 보고서가 표시됩니다.</div></div>';document.getElementById('titleDate').textContent=r.title;setAiStatus('local','대화 대기');return;}
-    renderLegacy();filterAuthorList();setAiStatus(currentAnalysisSource==='ai'?'ai':'local',previewMode?'예시 데이터':currentAnalysisSource==='ai'?'요약 저장됨':'요약전 · 대화 쟁점 정리');
+    renderLegacy();filterAuthorList();
+    const summarized=!!getStructuredReport(filtered);
+    setAiStatus(summarized?'ai':'local',previewMode?'예시 데이터':summarized?'요약 저장됨':filtered.length?'원문 표시 · AI 요약 전':'선택 기간 대화 없음');
+  }
+  const scopedSummaryCachePrefix=id=>'report-summary-part:v2:'+JSON.stringify(id)+':';
+  const summaryResetMarker=id=>'report-summary-reset:'+JSON.stringify(id);
+  function forgetRoomReports(ids,all=false){
+    if(all)structuredReports.clear();
+    else for(const key of structuredReports.keys())if(ids.some(id=>key.startsWith(id+'|')))structuredReports.delete(key);
+    try{
+      const keys=Object.keys(localStorage);
+      for(const key of keys)if(all?(key.startsWith('report-summary-part:')||key.startsWith('report-summary-reset:')):ids.some(id=>key.startsWith(scopedSummaryCachePrefix(id))))localStorage.removeItem(key);
+      if(!all)for(const id of ids)localStorage.setItem(summaryResetMarker(id),'1');
+    }catch{}
   }
   function openRoomDelete(room){
+    if(roomAiBusy){toast('요약이 끝난 뒤 방을 삭제해 주세요.','warn');return;}
     const dialog=document.createElement('dialog');
     dialog.className='rooms-dialog';
     dialog.setAttribute('aria-label','방 삭제');
@@ -1788,10 +1833,11 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     const [cancel,remove]=dialog.querySelectorAll('button');
     cancel.onclick=()=>dialog.close();
     remove.onclick=()=>{
+      if(roomAiBusy){toast('요약이 끝난 뒤 방을 삭제해 주세요.','warn');return;}
       const previous=rooms;
       rooms=rooms.filter(item=>item.id!==room.id);
       if(!saveRooms()){rooms=previous;return;}
-      activeRoom='all';aiAnalysisCache={};analysisSourceCache={};
+      forgetRoomReports([room.id]);activeRoom='all';parsed=null;aiAnalysisCache={};analysisSourceCache={};
       dialog.close();render();toast(room.title+' 방을 삭제했습니다.');
     };
     dialog.addEventListener('close',()=>dialog.remove(),{once:true});
@@ -1802,14 +1848,34 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   function openRoomEditor(room){const dialog=document.getElementById('roomEditor');dialog.dataset.room=room?.id||'';document.getElementById('roomEditorTitle').textContent=room?'방 제목 수정':'방 추가';document.getElementById('roomMemo').value=room?.title||'';dialog.showModal();document.getElementById('roomMemo').focus();}
   function openRoomImport(id){if(!rooms.length){toast('먼저 방을 추가해 주세요.','warn');openRoomEditor();return;}const select=document.getElementById('importRoom');select.innerHTML=rooms.map(r=>`<option value="${escapeHtml(r.id)}">${escapeHtml(r.title)}</option>`).join('');select.value=id||((activeRoom!=='all')?activeRoom:rooms[0]?.id)||'';document.getElementById('importError').textContent='';document.getElementById('roomImport').showModal();}
   function importRoomText(id,raw){
-    const r=rooms.find(r=>r.id===id);if(!r){toast('대화를 넣을 방을 먼저 추가해 주세요.','warn');return false;}
-    const messages=parseKakaoTxt(String(raw||'')).filter(m=>reportDateIso(m.date));if(!messages.length){document.getElementById('importError').textContent='날짜·이름·시간을 포함한 카톡 대화를 넣어 주세요.';return false;}
-    const seen=new Set(r.messages.map(m=>[m.date,m.hour,m.min,m.name,m.text].join('|')));let added=0;
-    for(const m of messages){const sig=[m.date,m.hour,m.min,m.name,m.text].join('|');if(seen.has(sig))continue;r.messages.push(m);seen.add(sig);added++;}r.messages.sort(rowOrder);
-    // Import invalidates only this room's summaries; other rooms retain their AI results.
-    stashRoom();if(added){r.analysis={};r.sources={};r.scopes={};if(activeRoom===id){aiAnalysisCache={};analysisSourceCache={};}}saveRooms();activeRoom='all';selectRoom(id);document.getElementById('roomImport').close();roomPendingFiles=[];document.getElementById('roomFileNames').textContent='';document.getElementById('roomPaste').value='';toast(`${r.title} · 새 대화 ${added}건 추가`);return true;
+    const r=rooms.find(r=>r.id===id),error=document.getElementById('importError');
+    if(!r){toast('대화를 넣을 방을 먼저 추가해 주세요.','warn');return false;}
+    const messages=(Array.isArray(raw)?raw:[raw]).flatMap(text=>parseKakaoTxt(text));
+    if(!messages.length){error.textContent='날짜·이름·시간을 포함한 카톡 대화를 넣어 주세요.';return false;}
+    const seen=new Set(r.messages.map(messageIdentity)),next=r.messages.slice();
+    let added=0;
+    for(const m of messages){const sig=messageIdentity(m);if(seen.has(sig))continue;next.push(m);seen.add(sig);added++;}
+    if(added){
+      const index=rooms.indexOf(r);
+      rooms[index]={...r,messages:next.sort(rowOrder),analysis:{},sources:{},scopes:{}};
+      if(!saveRooms()){rooms[index]=r;error.textContent='저장 공간 부족으로 대화를 추가하지 못했습니다. 원문은 이 창에 남아 있어요.';return false;}
+      if(activeRoom===id){aiAnalysisCache={};analysisSourceCache={};}
+    }
+    activeRoom='all';selectRoom(id);
+    document.getElementById('roomImport').close();roomPendingFiles=[];roomPendingTexts=null;
+    document.getElementById('roomFileNames').textContent='';document.getElementById('roomPaste').value='';
+    const duplicates=messages.length-added;
+    toast(added?r.title+' · '+added+'건 추가'+(duplicates?' · 중복 '+duplicates+'건 제외':''):'이미 등록된 대화예요. 새로 추가된 내용은 없습니다.');
+    return true;
   }
   function loadReportText(raw){return importRoomText(document.getElementById('importRoom').value,raw);}
+  function setReportExportEnabled(isEnabled){
+    for(const id of ['copyBtn','downloadBtn']){
+      const button=document.getElementById(id);
+      button.disabled=!isEnabled;
+      button.title=isEnabled?'':'현재 화면에 내보낼 요약이 없습니다.';
+    }
+  }
   function overviewExport(){const cards=[...content.querySelectorAll('.room-summary')];return ['단톡방 전체 · 방별 압축 요약',...cards.map(card=>card.innerText.replaceAll('상세 보기 ›','').replaceAll('대화 추가','')),'주요 발언자 Top 5',...(window.__roomSpeakerTop||[]).map((r,i)=>`${i+1}. ${r.name} (${r.count}회) · ${r.roomTitle} · ${r.brief.topics} · 대표 발언: ${fullText(r.brief.quote)}`)].join('\n\n');}
   function setupRooms(){
     const nav=document.createElement('nav');nav.id='roomsNav';nav.className='rooms-nav';nav.setAttribute('aria-label','보고서 방 선택');document.querySelector('.toolbar-card').before(nav);
@@ -1818,16 +1884,17 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     document.getElementById('roomEditorCancel').onclick=()=>editor.close();document.getElementById('roomEditorSave').onclick=()=>{const title=document.getElementById('roomMemo').value.trim()||'관리자 메모';const r=rooms.find(x=>x.id===editor.dataset.room);if(r)r.title=title;else {const added=makeRoom(title);rooms.push(added);selectRoom(added.id);}saveRooms();editor.close();render();};
     const imp=document.createElement('dialog');imp.id='roomImport';imp.className='rooms-dialog';imp.innerHTML='<h2>방에 대화 추가</h2><label for="importRoom">대상 방</label><select id="importRoom"></select><div id="roomFileNames" class="hint"></div><label for="roomPaste">대화 붙여넣기</label><textarea id="roomPaste" placeholder="날짜·발언자·시간을 포함한 카톡 원문"></textarea><div id="importError" class="error" role="alert"></div><div class="actions"><button class="btn btn-ghost" id="roomImportCancel">취소</button><button class="btn btn-primary" id="roomImportSave">불러오기</button></div>';document.body.append(imp);
     const paste=document.getElementById('roomPaste'),names=document.getElementById('roomFileNames'),save=document.getElementById('roomImportSave'),error=document.getElementById('importError');
-    imp.addEventListener('close',()=>{if(imp.open)return;roomPendingFiles=[];names.textContent='';paste.value='';paste.readOnly=false;save.disabled=false;});
+    imp.addEventListener('close',()=>{if(imp.open)return;roomPendingFiles=[];roomPendingTexts=null;names.textContent='';paste.value='';paste.readOnly=false;save.disabled=false;});
     document.getElementById('roomImportCancel').onclick=()=>imp.close();
-    save.onclick=()=>importRoomText(document.getElementById('importRoom').value,paste.value);
+    paste.addEventListener('input',()=>{roomPendingTexts=null;error.textContent='';});
+    save.onclick=()=>importRoomText(document.getElementById('importRoom').value,roomPendingTexts??paste.value);
     fileInput.multiple=true;
     fileInput.addEventListener('change',async e=>{
       e.stopImmediatePropagation();
       const files=[...e.target.files];
       fileInput.value='';
       if(!files.length)return;
-      roomPendingFiles=files;
+      roomPendingFiles=files;roomPendingTexts=null;
       paste.value='';
       openRoomImport();
       if(!imp.open)return;
@@ -1837,8 +1904,11 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       try{
         const texts=await Promise.all(files.map(readRoomTextFile));
         if(roomPendingFiles!==files||!imp.open)return;
+        const found=texts.map((body,i)=>({body,file:files[i],valid:parseKakaoTxt(body).length>0}));
+        roomPendingTexts=found.filter(item=>item.valid).map(item=>item.body);
         paste.value=texts.join('\n');
-        if(!parseKakaoTxt(paste.value).some(message=>reportDateIso(message.date)))error.textContent='파일을 열었지만 날짜와 발언자가 포함된 대화를 찾지 못했습니다. 원문을 확인해 주세요.';
+        const invalid=found.filter(item=>!item.valid).map(item=>item.file.name);
+        if(invalid.length)error.textContent='날짜와 발언자가 없어 건너뛴 파일 '+invalid.length+'개: '+invalid.join(', ');
       }catch{
         if(roomPendingFiles===files&&imp.open)error.textContent='TXT 파일을 읽지 못했습니다. 다시 선택하거나 대화를 붙여넣어 주세요.';
       }finally{
@@ -1848,11 +1918,27 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     document.getElementById('togglePasteBtn').addEventListener('click',e=>{e.stopImmediatePropagation();roomPendingFiles=[];document.getElementById('roomFileNames').textContent='';openRoomImport();},true);
     document.addEventListener('click',e=>{const b=e.target.closest('[data-open-room],[data-tone-room],[data-import-room]');if(!b)return;if(b.dataset.importRoom){roomPendingFiles=[];openRoomImport(b.dataset.importRoom);}else if(b.dataset.toneRoom){selectRoom(b.dataset.toneRoom,'.r-stance-column.'+b.dataset.tone);}else selectRoom(b.dataset.openRoom);});
     document.getElementById('aiBtn').addEventListener('click',e=>{e.stopImmediatePropagation();runContinuousRoomAi();},true);
-    // Persist completed AI callbacks as well as ordinary imports.
-    new MutationObserver(()=>{if(activeRoom!=='all')stashRoom();}).observe(content,{childList:true});
     document.getElementById('copyBtn').addEventListener('click',async e=>{if(activeRoom!=='all')return;e.stopImmediatePropagation();try{await navigator.clipboard.writeText(overviewExport());toast('전체 요약을 복사했습니다.');}catch{toast('복사가 제한되어 있습니다. 내용을 선택해 복사해 주세요.','warn');}},true);
     document.getElementById('downloadBtn').addEventListener('click',e=>{if(activeRoom!=='all')return;e.stopImmediatePropagation();const url=URL.createObjectURL(new Blob([overviewExport()],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='단톡방_전체_방별요약.txt';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);},true);
-    document.getElementById('clearBtn').addEventListener('click',e=>{e.stopImmediatePropagation();const all=activeRoom==='all',r=rooms.find(x=>x.id===activeRoom);if(!confirm(all?'모든 방의 대화와 분석을 비울까요? 방 제목은 유지됩니다.':'이 방의 대화와 분석만 비울까요?'))return;for(const room of (all?rooms:[r])){room.messages=[];room.analysis={};room.sources={};}aiAnalysisCache={};analysisSourceCache={};saveRooms();if(all)render();else{activeRoom='all';selectRoom(r.id);}},true);
+    document.getElementById('clearBtn').addEventListener('click',e=>{
+      e.stopImmediatePropagation();
+      if(roomAiBusy){toast('요약이 끝난 뒤 초기화해 주세요.','warn');return;}
+      const all=activeRoom==='all',r=rooms.find(item=>item.id===activeRoom);
+      if(!rooms.length||(!all&&!r))return;
+      if(!confirm(all?'모든 방의 대화와 분석을 비울까요? 방 제목은 유지됩니다.':'이 방의 대화와 분석만 비울까요?'))return;
+      const ids=(all?rooms:[r]).map(room=>room.id),previous=rooms;
+      rooms=rooms.map(room=>{
+        if(!ids.includes(room.id))return room;
+        const next={...room,messages:[],analysis:{},sources:{},scopes:{}};
+        for(const field of ['structuredReport','authorBriefs','dayAssessment','aiConversations'])delete next[field];
+        return next;
+      });
+      if(!saveRooms()){rooms=previous;return;}
+      forgetRoomReports(ids,all);
+      parsed=null;aiAnalysisCache={};analysisSourceCache={};
+      activeRoom='all';if(all)render();else selectRoom(r.id);
+      toast(all?'모든 방의 대화와 요약을 비웠어요.':'이 방의 대화와 요약을 비웠어요.');
+    },true);
   }
 
   function setupReportSaveControls(){
@@ -1860,8 +1946,15 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     save.onclick=()=>{stashRoom();if(!saveRooms())return;document.getElementById('saveStatusText').textContent='저장 완료';toast('이 브라우저에 저장했습니다.');};
     const backup=document.createElement('button');backup.type='button';backup.className='btn';backup.textContent='백업';backup.id='reportBackupBtn';save.after(backup);
     backup.onclick=()=>{stashRoom();const blob=new Blob([JSON.stringify({format:'hocco-rooms-backup-v1',savedAt:new Date().toISOString(),rooms,serial:roomSerial},null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='톡방리포트_백업_'+new Date().toLocaleDateString('sv-SE')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);};
-    const load=document.createElement('button');load.type='button';load.className='btn';load.textContent='백업 불러오기';load.id='reportRestoreBtn';backup.after(load);const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;load.after(input);load.onclick=()=>input.click();input.onchange=async()=>{try{const data=JSON.parse(await input.files[0].text());if(data.format!=='hocco-rooms-backup-v1'||!Array.isArray(data.rooms)||!data.rooms.every(r=>r&&typeof r.id==='string'&&typeof r.title==='string'&&Array.isArray(r.messages)))throw Error('리포트 백업 파일을 선택해주세요.');if(!confirm('현재 보고서를 이 백업으로 교체할까요?'))return;rooms=data.rooms;roomSerial=Number(data.serial)||rooms.length;activeRoom='all';saveRooms();render();toast('백업을 불러왔습니다.');}catch(e){toast(e.message,'warn');}finally{input.value='';}};
+    const load=document.createElement('button');load.type='button';load.className='btn';load.textContent='백업 불러오기';load.id='reportRestoreBtn';backup.after(load);const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;load.after(input);load.onclick=()=>input.click();input.onchange=async()=>{try{const data=JSON.parse(await input.files[0].text());if(data.format!=='hocco-rooms-backup-v1'||!Array.isArray(data.rooms)||!data.rooms.every(r=>r&&typeof r.id==='string'&&typeof r.title==='string'&&Array.isArray(r.messages)))throw Error('리포트 백업 파일을 선택해주세요.');if(!confirm('현재 보고서를 이 백업으로 교체할까요?'))return;const previous=[rooms,roomSerial,activeRoom];
+      if(roomAiBusy)throw Error('요약이 끝난 뒤 백업을 불러와 주세요.');
+      rooms=data.rooms.map(r=>({...r,analysis:r.analysis||{},sources:r.sources||{}}));roomSerial=Math.max(0,Number(data.serial)||0,...rooms.map(r=>Number(r.number)||0));activeRoom='all';
+      if(!saveRooms()){[rooms,roomSerial,activeRoom]=previous;return;}structuredReports.clear();parsed=null;aiAnalysisCache={};analysisSourceCache={};render();toast('백업을 불러왔습니다.');}catch(e){toast(e.message,'warn');}finally{input.value='';}};
     const password=document.createElement('button');password.type='button';password.className='btn';password.textContent='비밀번호 변경';password.id='reportPasswordBtn';document.getElementById('printBtn').after(password);password.onclick=()=>window.ServicePassword.open('report',reportAiSession?.token||'');
+    const lock=document.createElement('button');lock.type='button';lock.className='btn';lock.textContent='화면 잠금';lock.id='reportLockBtn';password.after(lock);
+    lock.onclick=()=>{if(roomAiBusy){toast('요약이 끝난 뒤 화면을 잠가 주세요.','warn');return;}reportAiSession=null;reportAiConsent=false;lock.closest('details')?.removeAttribute('open');lockReportEntry();};
+    const storeStatus=document.getElementById('saveStatusText');storeStatus.title='이 브라우저에만 저장합니다. 다른 기기로 자동 동기화되지 않습니다.';
+    backup.title='카카오톡 원문과 요약이 포함됩니다. 공유하지 말고 안전한 곳에 보관하세요.';
     window.addEventListener('service-password-changed',e=>{if(e.detail==='report'){reportAiSession=null;lockReportEntry();}});
   }
 
@@ -2016,26 +2109,35 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     throw Error('작업 확인 시간이 지났습니다. 이어서 요약을 누르면 같은 작업을 확인합니다.');
   }
   async function synthesizeReport(rows,names,resume=false){
+    const originRoom=activeRoom,requestView=structuredKey(rows);
+    const status=msg=>{if(resume&&activeRoom===originRoom&&structuredKey(reportSourceRows())===requestView)setAiStatus('busy',msg);};
     const chunks=conversationAiChunks(rows,resume?90:450,resume?14000:80000);
     const parts=[];
     for(const [index,chunk] of chunks.entries()){
-      const identity=JSON.stringify([1,activeRoom,names,scopeKey(chunk)]);
-      let key;
+      const identity=JSON.stringify([1,originRoom,names,scopeKey(chunk)]);
+      let key,legacyKey;
       if(resume&&globalThis.crypto?.subtle){
         const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(identity));
-        key='report-summary-part:'+Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        const hex=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+        key=scopedSummaryCachePrefix(originRoom)+hex;legacyKey='report-summary-part:'+hex;
       }
       let part;
-      if(key)try{part=JSON.parse(localStorage.getItem(key)||'null');}catch{}
+      if(key)try{
+        part=JSON.parse(localStorage.getItem(key)||'null');
+        if(part?.reportVersion!==1&&!localStorage.getItem(summaryResetMarker(originRoom))){
+          const previous=JSON.parse(localStorage.getItem(legacyKey)||'null');
+          if(previous?.reportVersion===1){part=previous;localStorage.setItem(key,JSON.stringify(part));localStorage.removeItem(legacyKey);}
+        }
+      }catch{}
       if(part?.reportVersion!==1){
-        if(resume)setAiStatus('busy','요약 중 · '+(index+1)+'/'+chunks.length+' 묶음');
+        status('요약 중 · '+(index+1)+'/'+chunks.length+' 묶음');
         try{part=await requestReportSummary('report-part',chunk,names);}
         catch(error){throw Error((index+1)+'/'+chunks.length+' 묶음 · '+error.message);}
         if(key)try{localStorage.setItem(key,JSON.stringify(part));}catch{toast('중간 요약을 저장하지 못했습니다.','warn');}
       }
       parts.push(part);
     }
-    if(resume)setAiStatus('busy','전체 요약 종합 중');
+    status('전체 요약 종합 중');
     try{return await requestReportSummary('report-final',parts.map((part,i)=>({name:'구간 '+(i+1),text:JSON.stringify(part)})),names);}
     catch(error){throw Error('전체 종합 · '+error.message);}
   }
@@ -2130,18 +2232,17 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     return items.map((person,index)=>'<article class="structured-person"><b><span class="speaker-rank">'+(index+1)+'</span> '+escapeHtml(person.name)+' <small>('+person.count+'회 발언)</small>'+stanceBadges(person)+'</b>'+oneLineHtml(person)+'</article>').join('')||'<p class="r-empty">분석된 발언이 없습니다.</p>';
   }
   function builderPeopleHtml(records,report){
-    if(!report)return pendingSummary;
     const pattern=selectedBuilderPattern();
     const matches=records.map(record=>({record,messages:record.messages.filter(row=>pattern?pattern.test(row.text):builders.some(([,,re])=>re.test(row.text)))})).filter(item=>item.messages.length);
     return '<div class="builder-result-count">'+(selectedBuilder?escapeHtml(builders.find(([code])=>code===selectedBuilder)[1])+' 언급':'시공사 언급')+' 작성자 '+matches.length+'명</div>'+matches.map(({record,messages},i)=>{
       const person=savedAuthorPerson(record,report);
       const evidence=messages.slice().sort((a,b)=>-rowOrder(a,b));
-      return '<article class="structured-person builder-person"><b><span class="speaker-rank">'+(i+1)+'</span><button type="button" class="builder-author-link" data-author="'+escapeHtml(record.name)+'">'+escapeHtml(record.name)+'</button> <small>('+record.count+'회 발언)</small>'+stanceBadges(person)+'</b>'+oneLineHtml(person)+(!person?'<button class="btn builder-one-line-action" type="button" data-author-summary="'+escapeHtml(record.name)+'">요약하기</button>':'')+'<details class="builder-evidence"><summary>관련 원문 '+messages.length+'건 보기</summary>'+evidence.map(row=>'<div class="builder-source"><time>'+escapeHtml(reportDateOptionLabel(row.date))+' '+String(row.hour??0).padStart(2,'0')+':'+String(row.min??0).padStart(2,'0')+'</time><p>'+highlightedReportText(row.text)+'</p></div>').join('')+'</details></article>';
+      return '<article class="structured-person builder-person"><b><span class="speaker-rank">'+(i+1)+'</span><button type="button" class="builder-author-link" data-author="'+escapeHtml(record.name)+'">'+escapeHtml(record.name)+'</button> <small>('+record.count+'회 발언)</small>'+stanceBadges(person)+'</b>'+(person?oneLineHtml(person):'')+(!person?'<button class="btn builder-one-line-action" type="button" data-author-summary="'+escapeHtml(record.name)+'">요약하기</button>':'')+'<details class="builder-evidence"><summary>관련 원문 '+messages.length+'건 보기</summary>'+evidence.map(row=>'<div class="builder-source"><time>'+escapeHtml(reportDateOptionLabel(row.date))+' '+String(row.hour??0).padStart(2,'0')+':'+String(row.min??0).padStart(2,'0')+'</time><p>'+highlightedReportText(row.text)+'</p></div>').join('')+'</details></article>';
     }).join('')+(matches.length?'':'<p class="r-empty">해당 시공사를 언급한 발언이 없습니다.</p>');
   }
   function compactRoomReport(a,daily){
     const root=document.createElement('div');root.innerHTML=buildReportHtmlLegacy(a,daily);const sections=[...root.querySelectorAll(':scope > .r-report-section')];
-    if(sections[0]){sections[0].classList.add('conversation-section');sections[0].querySelector('.r-mode').textContent=currentAnalysisSource==='ai'?'요약 · 원문 근거 확인':'대화 쟁점 정리 · 요약전';}
+    if(sections[0]){sections[0].classList.add('conversation-section');sections[0].querySelector('.r-mode').textContent=getStructuredReport(reportSourceRows())?'요약 · 원문 근거 확인':'대화 쟁점 정리 · 요약전';}
     if(sections[1]){sections[1].classList.add('compact-monitoring','monitoring-redesign');sections[1].innerHTML=compactMonitoringHtml();const top=document.createElement('div');top.innerHTML=speakerTopHtml(reportSourceRows());const pair=document.createElement('div');pair.className='monitoring-speakers-pair';sections[1].before(pair);const right=document.createElement("div");right.className="owner-report-column";right.append(top.firstElementChild);right.insertAdjacentHTML("beforeend",ownerSearchPanel());pair.append(sections[1],right);}
     const rows=reportSourceRows(),report=getStructuredReport(rows);
     if(authorRoom!==activeRoom){authorRoom=activeRoom;selectedAuthor='';selectedBuilder='';authorQuery='';authorDong='';}
@@ -2153,13 +2254,19 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       const points=(report?.issues.filter(point=>point.category===title)||[]).slice().sort((a,b)=>pointDate(b).localeCompare(pointDate(a)));
       return '<article class="conversation-issue"><div class="conversation-heading"><h4><span class="speaker-rank">'+(index+1)+'</span> '+title+'</h4></div><p>'+''+'</p>'+(points.length?points.map(point=>'<div class="report-point"><strong>'+highlightedReportText(point.title)+'</strong>'+reportParagraphs(point.summary)+'</div>').join(''):reportParagraphs(report?'확인된 내용이 없습니다.':'요약전'))+'</article>';
     }).join('');
+    if(sections[0])sections[0].dataset.reportSummary=report?'ready':'pending';
+    if(!report&&issues&&!author){
+      const recent=rows.filter(m=>usefulReportText(m.text)&&!isArticleShare(m)).slice().sort((a,b)=>-rowOrder(a,b)).slice(0,5);
+      issues.innerHTML='<div class="report-local-excerpts"><h4>최근 발언 원문 <small>최대 5건</small></h4>'+
+        (recent.length?recent.map(m=>'<details class="report-local-excerpt"><summary><strong>'+escapeHtml(m.name)+'</strong><time>'+escapeHtml(reportDateIso(m.date))+' '+String(m.hour).padStart(2,'0')+':'+String(m.min).padStart(2,'0')+'</time><span>'+escapeHtml(shortText(m.text,100))+'</span></summary><p>'+escapeHtml(m.text)+'</p></details>').join(''):'<div class="r-empty">선택한 기간에 표시할 발언이 없어요.</div>')+'</div>';
+    }
     if(author&&issues)issues.innerHTML=authorReportHtml(author,report);
     const monitoring=root.querySelector('.compact-monitoring');
     if(monitoring){monitoring.querySelector('.monitoring-tabs')?.remove();const body=monitoring.querySelector('.monitoring-panels');if(body)body.innerHTML=builderPeopleHtml(records,report);
       const available=builders.filter(([,,pattern])=>rows.some(row=>pattern.test(row.text)));
       monitoring.querySelector('header')?.insertAdjacentHTML('beforeend','<div class="builder-filters">'+available.map(([code,name])=>builderButtonHtml(code,name)).join('')+'</div>');}
     const top=root.querySelector('.speaker-top');
-    if(top){const heading=top.querySelector('h3');heading.innerHTML='<span class="r-step">03</span> 주요 발언자';top.querySelector('.speaker-room-scroll').innerHTML=summaryPeople(records,report);}
+    if(top){const heading=top.querySelector('h3');heading.innerHTML='<span class="r-step">03</span> 주요 발언자';if(report)top.querySelector('.speaker-room-scroll').innerHTML=summaryPeople(records,report);}
     const hour=sections[2],history=root.querySelector('.r-history-grid');
     if(hour&&history){
       const combined=document.createElement('section');combined.className='r-report-section combined-stats';
@@ -2202,7 +2309,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     if(!report)return;
     const missing=records.filter(record=>!report.speakers.some(person=>person.name===record.name));
     for(const record of missing){
-      const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';
+      const button=document.createElement('button');button.type='button';button.className='btn btn-ghost';button.dataset.reportRemote='1';
       button.textContent=record.name+' ('+record.count+'회 발언) · 요약';
       button.onclick=async()=>{button.disabled=true;try{
         const result=await synthesizeReport(record.messages,[record.name]);
@@ -2290,7 +2397,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     const people=[...new Set((point.sources||[]).map(s=>s.speaker).filter(Boolean))].slice(0,3);
     room.dayAssessment={date,signature:scopeKey(daily),text:(people.length?people.join('·')+' 중심으로 ':'')+point.title+' — '+point.summary};saveRooms();
   }
-  document.addEventListener('click',async e=>{const btn=e.target.closest('[data-ai-assessment]');if(!btn||roomAiBusy)return;const room=rooms.find(r=>r.id===btn.dataset.aiAssessment);if(!room)return;btn.disabled=true;btn.textContent='평가 중';try{await createDayAssessment(room,periodRows(room));render();}catch(err){toast(err.message,'warn');btn.disabled=false;btn.textContent='AI 평가';}});
+  document.addEventListener('click',async e=>{const btn=e.target.closest('[data-ai-assessment]');if(!btn||roomAiBusy)return;const room=rooms.find(r=>r.id===btn.dataset.aiAssessment);if(!room)return;roomAiBusy=true;btn.disabled=true;btn.textContent='평가 중';try{await createDayAssessment(room,periodRows(room));}catch(err){toast(err.message,'warn');}finally{roomAiBusy=false;render();}});
   function statementHtml(it,index,fallbackDate){
     const count=reportSourceRows().filter(m=>m.name===it.speaker&&String(m.text||'').trim()&&!isSystemNotice(String(m.text))).length;
     const html=statementHtmlLegacy(it,index,fallbackDate),name=escapeHtml(it.speaker||'발언자 미상');
@@ -2339,17 +2446,23 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   }
   async function runContinuousRoomAi(){
     if(roomAiBusy||previewMode)return;
-    const rows=reportSourceRows(),key=structuredKey(rows);
-    if(activeRoom==='all'||!rows.length){toast('분석할 방과 기간을 선택해 주세요.','warn');return;}
+    const rows=reportSourceRows(),key=structuredKey(rows),roomId=activeRoom;
+    const sameView=()=>activeRoom===roomId&&structuredKey(reportSourceRows())===key;
+    if(roomId==='all'||!rows.length){toast('분석할 방과 기간을 선택해 주세요.','warn');return;}
     roomAiBusy=true;aiBtn.disabled=true;setAiStatus('busy','AI 분석 중');
     try{
       const people=speakerRecords(rows);
       const monitored=people.filter(person=>person.messages.some(row=>isPoscoRelatedText(row.text)));
       const names=[...new Set([...people.slice(0,8),...monitored.slice(0,4)].map(person=>person.name))];
       const report=await synthesizeReport(rows,names,true);
-      structuredReports.set(key,report);const room=rooms.find(item=>key.startsWith(item.id+'|'));if(room){room.structuredReport={key,report};saveRooms();}render();setAiStatus('ai','요약 완료');
-    }catch(error){setAiStatus('local','요약 미완료 · '+error.message);if(error.message!=='AI_LOGIN_CANCELLED')toast(error.message,'warn');}
-    finally{roomAiBusy=false;aiBtn.disabled=previewMode;aiBtn.textContent='이어서 요약';}
+      const room=rooms.find(item=>item.id===roomId);
+      if(room&&rows.every(row=>room.messages.includes(row))){
+        structuredReports.set(key,report);room.structuredReport={key,report};
+        const saved=saveRooms();
+        if(sameView()){render();setAiStatus('ai',saved?'요약 완료':'요약 완료 · 저장 실패');}
+      }
+    }catch(error){if(sameView())setAiStatus('local','요약 미완료 · '+error.message);if(error.message!=='AI_LOGIN_CANCELLED')toast(error.message,'warn');}
+    finally{roomAiBusy=false;aiBtn.disabled=previewMode||activeRoom==='all'||!filteredReportMessages().length;aiBtn.textContent='이어서 요약';}
   }
   function buildSummaryText(){
     const rows=reportSourceRows(),report=getStructuredReport(rows);
@@ -2362,7 +2475,8 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
 
   let reportEntryTimer=null;
   async function lockReportEntry(){
-    const app=document.getElementById('app');app.hidden=true;app.inert=true;
+    const app=document.getElementById('app');app.hidden=true;app.inert=true;reportAiConsent=false;
+    clearTimeout(reportEntryTimer);
     await reportAiLogin(true);
     restoreRooms();
     app.inert=false;app.hidden=false;render();
@@ -2520,7 +2634,7 @@ body{background:#edf1f6!important;}#app .hero{padding-top:4px!important;padding-
  for(const el of [bar.querySelector('.file-label'),document.getElementById('togglePasteBtn'),document.getElementById('aiBtn')])if(el)imports.append(el);
  for(const id of ['reportSaveBtn','copyBtn']){const el=document.getElementById(id);if(el)actions.append(el);}
  const more=document.createElement('details');more.className='report-files-menu';const title=document.createElement('summary');title.textContent='파일 · 설정';more.append(title);const list=group('report-files-list');more.append(list);
- for(const id of ['reportBackupBtn','reportRestoreBtn','downloadBtn','printBtn','reportPasswordBtn','clearBtn']){const el=document.getElementById(id);if(el)list.append(el);}
+ for(const id of ['reportBackupBtn','reportRestoreBtn','downloadBtn','printBtn','reportPasswordBtn','reportLockBtn','clearBtn']){const el=document.getElementById(id);if(el)list.append(el);}
  actions.append(more);bar.querySelectorAll('.toolbar-spacer').forEach(e=>e.remove());bar.append(imports);if(period)bar.append(period);bar.append(actions);
  document.addEventListener('click',e=>{if(!more.contains(e.target))more.open=false;});list.addEventListener('click',e=>{if(e.target.closest('button'))more.open=false;});
 })();
@@ -2947,3 +3061,305 @@ body{background:#edf1f6!important;}#app .hero{padding-top:4px!important;padding-
 })();
 
 </script>
+
+<style id="report-local-reading-1214">
+.report-local-excerpts h4{margin:10px 0 5px;font-size:13px;font-weight:700;color:#44336c}
+.report-local-excerpts h4 small{font-size:11px;font-weight:500;margin-inline-start:5px;color:#6c617f}
+.report-local-excerpt{border-bottom:1px solid #ece8f1;padding:8px 2px}
+.report-local-excerpt:last-child{border-bottom:0}
+.report-local-excerpt>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;align-items:baseline;cursor:pointer;list-style:none;color:#302645}
+.report-local-excerpt>summary::-webkit-details-marker{display:none}
+.report-local-excerpt>summary strong{font-size:13px;overflow-wrap:anywhere}
+.report-local-excerpt>summary time{font-size:11px;color:#625874;font-variant-numeric:tabular-nums}
+.report-local-excerpt>summary span{font-size:13px;line-height:1.55;grid-column:1/-1;min-width:0;overflow-wrap:anywhere}
+.report-local-excerpt>summary span:before{content:"▸ ";color:#6d4a98}
+.report-local-excerpt[open]>summary span:before{content:"▾ "}
+.report-local-excerpt p{font-size:13px;line-height:1.6;margin:6px 8px 0;white-space:pre-wrap;overflow-wrap:anywhere;color:#443755}
+@media print{.report-local-excerpt{break-inside:avoid}}
+</style>
+
+<style id="brief-review-layout-1214">
+/* Report visual system: one compact violet shell, reading-first body. */
+@media screen {
+  body{background:#f3f0f8!important;color:#302743!important}
+  #app{
+    --report-ink:#302743;--report-muted:#645b76;--report-line:#e0d8ed;--report-surface:#f3eef9;
+    --brief-accent:#6944a8;--brief-wash:#eee5fa;--brief-surface:#fff;
+    --line:var(--report-line);--muted:var(--report-muted);
+  }
+  #app :where(input,button,select,textarea,summary):focus-visible, #reportAiLogin :where(input,button):focus-visible {
+    outline:2px solid #8258c1!important;outline-offset:2px!important;
+  }
+  #app .hero,#app.report-header-simple>.hero{
+    border:1px solid var(--report-line)!important;border-bottom:0!important;background:#fff!important;
+    border-radius:13px 13px 0 0!important;padding:11px 14px 9px!important;
+    box-shadow:none!important;
+  }
+  #app .hero .brand-mark{
+    color:#fff!important;background:#6944a8!important;box-shadow:none!important;
+  }
+  #app .hero .eyebrow{display:none!important}
+  #app .hero .title-input{
+    background:transparent!important;border:0!important;box-shadow:none!important;color:#33254a!important;
+    min-width:0!important;max-width:100%!important;
+  }
+  #app .hero-status .status-pill,#app .hero .title-date{color:#645b76!important}
+  #app .room-navigation{
+    border:1px solid var(--report-line)!important;border-top:0!important;
+    background:#fff!important;border-radius:0 0 13px 13px!important;box-shadow:none!important;
+  }
+  #app .rooms-nav > button{
+    border:1px solid transparent!important;background:transparent!important;color:#594c6d!important;box-shadow:none!important;
+    border-radius:7px!important;
+  }
+  #app .rooms-nav > button:is(.active,[aria-selected=true]):not(#addRoom){
+    background:#eee5fa!important;color:#523189!important;border-color:#ded0f2!important;font-weight:700!important;
+  }
+  #app .rooms-nav > button:hover{background:#f4eefb!important}
+  #app .toolbar-card,#app.report-header-simple>.toolbar-card{
+    border-color:var(--report-line)!important;background:#fff!important;
+  }
+  #app .toolbar-card{border-radius:11px!important}
+  #app.report-header-simple>.toolbar-card{border-radius:0 0 13px 13px!important}
+  #app.report-header-simple .toolbar{border-top-color:#ece6f4!important}
+  #app .toolbar :is(.btn-ghost,.file-label,.report-files-menu>summary),#app.report-header-simple .report-chrome-menu>summary{
+    border-color:#e1d8ed!important;background:#fbf9fe!important;color:#503e67!important;
+  }
+  #app .toolbar :is(.btn,.file-label,.report-files-menu>summary),#app.report-header-simple .report-chrome-menu>summary{border-radius:7px!important}
+  #app .toolbar .btn:not(:disabled):hover,#app.report-header-simple .report-chrome-menu>summary:hover{background:#eee5fa!important}
+  #app .toolbar .btn-primary,#app .report-paste-actions .btn-primary{
+    background:#6944a8!important;border-color:#6944a8!important;color:#fff!important;box-shadow:none!important;
+  }
+  #app .toolbar .btn-primary:not(:disabled):hover,#app .report-paste-actions .btn-primary:hover{background:#57368d!important}
+  #app .toolbar .btn-primary:disabled{background:#e8def5!important;border-color:#e0d4ef!important;color:#655279!important;opacity:1!important}
+  #app .report-chrome-popover,#app .report-files-list,#app.report-header-simple #reportChromeSearch #ownerResults{
+    border-color:#e0d7ea!important;box-shadow:0 10px 26px #30234324!important;border-radius:10px!important;
+  }
+  #app .report-period input,#app :is(#ownerSearch,.author-list) :is(input,select),#app #kakaoPasteInput{
+    border-color:#ded5e9!important;color:#3d3152!important;background:#fdfbff!important;
+  }
+  #app .empty-state{
+    background:#fff!important;border:1px solid #e2d9ed!important;border-radius:12px!important;
+    box-shadow:none!important;padding:36px 16px!important;min-height:0!important;
+  }
+  #app .empty-icon{background:#eee5fa!important;border-color:#dfd3ef!important;color:#6944a8!important}
+  #app .empty-state>b{color:#33264a!important}
+  #app .room-desktop-workspace :is(.r-report-section,.speaker-top,.owner-search),#app .author-list,
+  #app .report-reading-context,#app .room-summary,#app .combined-stats,
+  #app .overview-layout .overview-speaker-rail .speaker-top{
+    border-color:var(--report-line)!important;border-radius:11px!important;background:#fff!important;box-shadow:none!important;
+  }
+  #app .room-desktop-workspace :is(.r-section-header,.monitoring-toolbar),#app .report-reading-ready>.conversation-section>.r-section-header,
+  #app .report-reading-tabs,#app .stats-toolbar,#app .overview-layout .room-day-assessment{
+    background:#f3eef9!important;border-color:#e6ddf1!important;
+  }
+  #app .room-desktop-workspace :is(.r-section-header,.monitoring-toolbar) h3,#app .author-list>b,
+  #app .report-reading-ready .report-point>strong,#app .room-summary h3,#app .speaker-top h3,
+  #app .builder-author-link{
+    color:#392952!important;
+  }
+  #app :is(.r-section-header,.monitoring-toolbar,.author-list-title,.author-report) :is(.r-step,.status-dot,.r-mode,.r-count){
+    background:#eee5f8!important;color:#5b3a90!important;border-color:#e9def5!important;
+  }
+  #app .report-reading-tabs :is([aria-selected=true], .active),#app .builder-brand[aria-pressed=true]{
+    color:#56358b!important;border-color:#6944a8!important;
+  }
+  #app .builder-brand[aria-pressed=true]{background:#eee5fa!important;box-shadow:inset 0 -2px #6944a8!important}
+  #app .author-brief,#app .builder-source{background:#f7f3fb!important;border-color:#e3d6ee!important}
+  #app .speaker-rank{background:#eee6f9!important;color:#54338c!important}
+  #app .room-desktop-workspace :is(.structured-person,.author-brief,.report-point,.conversation-issue) p,
+  #app .structured-person .summary-copy>p,#app .author-brief .summary-copy>p{
+    color:#342940!important;line-height:1.68!important;
+  }
+  #app :is(.author-message,.room-summary,.report-point,.builder-source,.summary-copy,.hour-person-brief,.r-report-section){
+    min-width:0;overflow-wrap:anywhere;
+  }
+  #app .room-desktop-workspace :is(.author-list,.conversation-section,.monitoring-panels,.speaker-room-scroll,.stats-panels),#app .rooms-nav{
+    scrollbar-color:#c9b8df transparent;scrollbar-width:thin;
+  }
+  .hour-message-dialog{border-color:#e1d7ed!important;color:#392952!important;border-radius:12px!important}
+  .hour-message-dialog>header{background:#f3eef9!important;border-color:#e5dbef!important}
+  #reportAiLogin{
+    width:min(calc(100% - 32px),310px);min-width:0;max-width:calc(100% - 32px);padding:20px!important;
+    border:1px solid #e6ddef!important;border-radius:15px!important;background:#fff!important;color:#382951!important;
+    box-shadow:0 18px 60px #23172f3f!important;text-align:left!important;overflow:auto;
+  }
+  #reportAiLogin::backdrop{background:radial-gradient(ellipse at 56% 26%,#544071,#241b36)!important}
+  #reportAiLoginHeading{font-size:17px;font-weight:800;line-height:1.45;margin:0 0 15px;color:#382951!important}
+  #reportAiPassword{height:42px;min-height:42px;max-height:42px;margin:0 0 8px;background:#faf7fd!important;color:#35274b!important;border-color:#e2d8ed!important;font-size:14px!important}
+  #reportAiPassword::placeholder{color:#706080!important}
+  #reportAiLoginSubmit{background:#6944a8!important;color:#fff!important;border-color:#6944a8!important}
+  #reportAiLoginSubmit:hover{background:#57368d!important;border-color:#57368d!important}
+  #reportAiLoginError{color:#9b2542!important}
+}
+@media screen and (min-width:1100px) {
+  #app .report-reading-ready>.conversation-section{padding:12px!important}
+  #app .report-reading-ready .report-point{padding:10px 0!important}
+  #app .report-reading-ready .conversation-heading{margin-top:13px!important}
+  #app.report-header-simple #reportChromeSearch #ownerSearch input{min-width:0!important}
+}
+@media screen and (max-width:700px) {
+  #app :is(.toolbar-card,.room-navigation,.hero,.empty-state){max-width:100%;box-sizing:border-box}
+  #app .hero{display:flex!important;align-items:center!important;gap:5px 10px!important;padding:10px!important}
+  #app .hero-main{min-width:0!important;flex:1 1 100%!important}
+  #app .hero .brand-mark{width:27px!important;height:27px!important;min-width:27px!important}
+  #app .hero .title-line{gap:3px 8px!important}
+  #app .hero .title-input{width:175px!important;min-width:0!important;min-height:26px!important;line-height:26px!important;font-size:17px!important}
+  #app .hero .title-date{font-size:11px!important;line-height:22px!important}
+  #app .hero-status{margin:0 0 0 37px!important;max-width:calc(100% - 37px)!important;gap:3px 10px!important;justify-content:flex-start!important}
+  #app .hero-status .status-pill{font-size:11px!important}
+  #app .room-navigation{padding:2px 10px 8px!important;min-width:0;gap:4px 7px!important}
+  #app .rooms-nav{display:flex!important;flex-wrap:nowrap!important;overflow-x:auto!important;min-width:0;scroll-snap-type:x proximity}
+  #app .rooms-nav>button{flex:none!important;scroll-snap-align:start;min-height:34px!important}
+  #app .toolbar-card{margin-bottom:11px!important;padding:8px!important}
+  #app .toolbar{display:flex!important;gap:7px!important;padding:0!important;align-items:center!important;justify-content:space-between!important}
+  #app .toolbar>.report-tools-import{gap:5px!important;flex:1 1 auto!important}
+  #app .toolbar>.report-tools-actions{gap:5px!important;flex:0 0 auto!important}
+  #app .toolbar :is(.btn,.report-files-menu>summary,.file-label){min-height:36px!important;height:auto!important;padding:6px 8px!important}
+  #app .toolbar .report-period{
+    display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto!important;align-items:end!important;
+    width:100%!important;gap:6px!important;padding-top:7px!important;border-top:1px solid #eee8f4!important;
+  }
+  #app .toolbar .report-period>b{grid-column:1/-1!important;font-size:11px!important}
+  #app .toolbar .report-period>span{display:none!important}
+  #app .toolbar .report-period>label{display:grid!important;align-items:stretch!important;gap:3px!important;min-width:0!important;font-size:11px!important}
+  #app .toolbar .report-period input{width:100%!important;min-width:0!important;min-height:36px!important;padding-inline:3px!important}
+  #app .toolbar .report-period #dateFilter{grid-column:1/-1!important;width:100%!important;max-width:none!important}
+  #app #kakaoPasteInput,#app :is(#ownerSearch,.author-list) input{font-size:16px!important}
+  #app .room-desktop-workspace :is(.report-point,.structured-person) p{font-size:13px!important}
+  #app .structured-person .summary-copy,#app .structured-person .person-one-line,#app .builder-evidence{margin-left:0!important}
+  #app .overview-layout .room-summary:only-child .room-summary-body{grid-template-columns:minmax(0,1fr)!important}
+  #app .overview-layout .room-summary-body{gap:11px!important;padding:11px!important}
+  #app .author-list{height:auto!important;max-height:min(360px,55dvh)!important}
+  #app .author-results{grid-template-columns:minmax(0,1fr)!important}
+  #app .room-desktop-workspace .builder-filters{grid-template-columns:repeat(2,minmax(0,1fr))!important}
+  #app .builder-brand{min-height:37px!important;height:auto!important;flex-direction:row!important}
+}
+@media screen and (max-width:360px){
+  #app .toolbar>.report-tools-actions{margin-left:0!important}
+  #app .toolbar .report-period{grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important}
+  #app .toolbar .report-period #reportRangeClear{grid-column:1/-1!important;justify-self:end}
+}
+@media screen {
+  #app .shared-stats-controls,#app .room-desktop-workspace .compact-monitoring .monitoring-toolbar{
+    background:#f3eef9!important;border-color:#e6ddf1!important;color:#392952!important;
+  }
+  #app .room-desktop-workspace .r-empty{color:#6d607d!important;margin:0!important;padding:12px 3px!important;line-height:1.55!important;font-size:12px!important}
+  #app .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue{
+    min-height:0!important;padding:6px 0 8px!important;margin:0!important;
+  }
+  #app .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-heading{
+    margin:4px 0 3px!important
+  }
+  #app .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue p{
+    margin:2px 0 1px 30px!important;line-height:1.45!important;color:#786989!important
+  }
+  #app .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue > p:empty{display:none!important}
+  #app .dual-report-stats :is(.hour-segment,.weekday-analysis) .r-hour-bar:not(:disabled){background:#6944a8!important}
+  #app .dual-report-stats :is(.hour-segment,.weekday-analysis) .r-hour-bar:not(:disabled):hover{background:#59348e!important}
+  #app .overview-layout .room-summary>header{border-bottom-color:#e8e0f1!important;border-radius:11px 11px 0 0!important}
+  #app .overview-layout .room-summary-body>section,#app .overview-layout .room-issues{min-width:0}
+  #app .overview-layout .room-tone button{border-color:#e3d9ef!important;background:#f8f4fc!important}
+  #app .overview-layout .room-tone button:not(:has(.tonecopy)){padding:5px 8px!important}
+  #app .overview-layout .room-tone button:not(:has(.tonecopy)) .tone{flex-direction:row!important;gap:6px!important;align-items:center!important}
+  #app .overview-layout .room-tone button:not(:has(.tonecopy)) .tone b{font-size:14px!important}
+  #app .author-item:is(.active,[aria-selected=true]),#app .author-results :is(button,a).active{
+    background:#eee5fa!important;color:#56358b!important;border-color:#ded0f2!important;
+  }
+}
+@media screen and (min-width:1100px){
+  #app .author-layout:has(.report-reading-ready):not(:has(.report-point,.author-report)){
+    height:auto!important;min-height:0!important;align-items:start!important
+  }
+  #app .author-layout:has(.report-reading-ready):not(:has(.report-point,.author-report))>.author-list{
+    height:auto!important;max-height:330px!important;
+  }
+  #app .room-desktop-workspace.report-reading-ready:not(:has(.report-point,.author-report)),
+  #app.report-header-simple .room-desktop-workspace.report-reading-ready:not(:has(.report-point,.author-report)){
+    height:auto!important;min-height:0!important;grid-template-rows:auto minmax(198px,auto)!important;
+  }
+  #app .report-reading-ready:not(:has(.report-point,.author-report)) > :is(.conversation-section,.report-reading-context){
+    max-height:320px!important;height:100%!important;
+  }
+  #app .report-reading-ready:not(:has(.report-point,.author-report))>.report-reading-context .monitoring-toolbar{
+    background:transparent!important;
+  }
+}
+@media screen and (max-width:700px){
+  #app .author-list{min-height:0!important;height:auto!important;max-height:min(330px,49dvh)!important}
+  #app .author-list .author-results{grid-template-columns:repeat(2,minmax(0,1fr))!important;max-height:132px!important;overflow-y:auto!important}
+  #app .author-list :is([data-author],.author-item){white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;min-width:0!important}
+  #app .room-desktop-workspace :is(.conversation-section,.compact-monitoring,.speaker-top,.owner-search){padding:11px!important;margin-bottom:11px!important}
+  #app .room-desktop-workspace :is(.r-section-header,.monitoring-toolbar){padding:7px 9px!important;min-height:34px!important;margin-bottom:8px!important}
+  #app .monitoring-speakers-pair{gap:0!important}
+  #app .overview-layout .room-tone{display:flex!important;flex-direction:row!important;flex-wrap:wrap!important;gap:5px!important}
+  #app .overview-layout .room-tone button:not(:has(.tonecopy)){flex:1 0 76px!important;display:block!important;min-height:34px!important}
+  #app .overview-layout .room-tone button:has(.tonecopy){flex:1 0 100%!important;padding:7px 9px!important;grid-template-columns:42px minmax(0,1fr)!important}
+  #app .overview-layout .room-tone .tonecopy{line-height:1.55!important}
+  #app .overview-layout .room-summary-body{padding:11px!important;gap:9px!important}
+  #app .overview-layout .room-issues li{padding-bottom:8px!important;margin-bottom:7px!important}
+  #app .dual-report-stats .weekday-analysis.r-hourchart{margin-top:8px!important}
+  #app .dual-report-stats .stats-part+.stats-part{border-left:0!important;border-top:1px solid #ece4f3!important;padding:10px 0 0!important}
+}
+@media screen {
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .r-issues{
+    display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:0!important;
+  }
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue{
+    padding:4px 10px 5px!important;margin:0!important;border-bottom:0!important;
+  }
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue + .conversation-issue{
+    border-left:1px solid #e8e0f2!important;
+  }
+  #app :is(.structured-person,.conversation-heading h4,.dual-stats-heading,.author-list [data-author]){color:#392952!important}
+  #app :is(.author-list [data-author],[data-author][aria-pressed=true]):is(.active,.selected,[aria-pressed=true]){
+    color:#56358b!important;background:#eee5fa!important;border-color:#ded0f2!important;
+  }
+  #app :is(.speaker-top,.owner-search,.conversation-section)>.r-section-header{background:#f3eef9!important;border-color:#e6ddf1!important}
+  #app #ownerSearch button{background:#6944a8!important;border-color:#6944a8!important;color:#fff!important;box-shadow:none!important}
+  #app .stat-controls button:is(.active,[aria-pressed=true]){background:#eee5fa!important;color:#56358b!important}
+}
+@media screen and (max-width:700px){
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue{padding:3px 5px!important}
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-heading h4{font-size:12px!important;white-space:nowrap}
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-heading .speaker-rank{width:16px!important;height:16px!important;min-width:16px!important;margin-right:2px!important}
+  #app:has(#aiStatusPill[data-state="local"]) .room-desktop-workspace .conversation-section:not(:has(.report-point,.author-report)) .conversation-issue p{margin-left:20px!important}
+}
+
+</style>
+
+<style id="report-final-delivery-1214">
+@media screen {
+  #app .author-list button[aria-pressed="true"]{background:#ede3fa!important;color:#513282!important;font-weight:700}
+  #app .builder-one-line-action{background:#f4eefb!important;color:#563686!important;border:1px solid #e4d7f2!important;font:inherit;font-size:12px!important;min-height:30px!important;padding:4px 8px!important}
+  #toast.show:not(.warn):not(.bad){background:#40315d;color:white}
+}
+@media screen and (min-width:1100px){
+  #app .report-reading-ready:has(.report-local-excerpts)>.conversation-section{
+    height:auto!important;max-height:none!important;overflow:visible!important
+  }
+  #app .report-reading-ready:has(.report-local-excerpts)>.report-reading-context{
+    max-height:480px!important
+  }
+}
+@media print{
+  #app .author-layout{display:block!important;height:auto!important;min-height:0!important}
+  #app .author-layout>.author-list,#app .owner-search,#app .report-reading-tabs,#app .builder-one-line-action,#app [data-author-summary],#app [data-ai-assessment]{display:none!important}
+  #app .room-desktop-workspace,#app .report-reading-context,#app .report-reading-context>[role=tabpanel]:not([hidden]),
+  #app .room-desktop-workspace :is(.conversation-section,.combined-stats,.stats-panels,.monitoring-panels,.speaker-room-scroll){
+    max-height:none!important;height:auto!important;overflow:visible!important
+  }
+  #app .room-desktop-workspace :is(.conversation-section,.report-reading-context,.combined-stats){margin:0 0 8px!important}
+}
+@media screen{
+  #app .r-issues>.report-local-excerpts{grid-column:1/-1;min-width:0;width:100%}
+}
+@media screen and (min-width:1100px){
+  #app .report-local-excerpt>summary{
+    grid-template-columns:minmax(116px,0.7fr) minmax(0,2fr) max-content;gap:5px 12px
+  }
+  #app .report-local-excerpt>summary time{grid-column:3;grid-row:1}
+  #app .report-local-excerpt>summary span{grid-column:2;grid-row:1}
+}
+
+</style>
