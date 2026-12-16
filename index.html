@@ -11035,6 +11035,19 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
 .ff-import-status{display:inline-block;margin:4px 0 5px;color:var(--text,#39324b);font-weight:650;font-size:12px}.ff-import-warning{margin:3px 0 8px;color:#9a5315;font-size:12px}.ff-followup-modal{width:min(480px,calc(100vw - 28px))}.ff-followup{display:grid;gap:11px}.ff-followup label{display:grid;gap:4px;font-size:12px;font-weight:600}.ff-followup input{box-sizing:border-box;width:100%;min-width:0;font:inherit;padding:7px 9px;border:1px solid var(--line,#dbd4e7);border-radius:7px;background:var(--card,#fff);color:inherit}.ff-followup-when{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}.ff-followup-tools{display:flex;gap:6px;flex-wrap:wrap}.ff-followup [role=status]:empty{display:none}.ff-followup details p{max-height:12em;overflow:auto;white-space:pre-wrap;margin:6px 0}.ff-log-followup{display:block;margin:7px 0 1px auto;font-size:11px;font-weight:650;min-height:30px}.ff-followup details summary{font-size:12px;font-weight:600}.ff-import-result{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}
 
 </style>
+<style id="ff-identity-review-style">
+.ff-identity-review .mi-correction-list{display:grid;gap:8px;margin-top:9px}
+.ff-identity-review .ff-identity-record{display:flex;align-items:flex-start;gap:9px;white-space:pre-wrap;margin:7px 0;overflow-wrap:anywhere}
+.ff-identity-review .ff-identity-record input{margin-top:4px;flex-shrink:0}
+.ff-identity-review details{margin:8px 0}
+.ff-identity-review .mi-correction-list .mi-card{padding:12px!important;margin:0!important;gap:8px!important}
+.ff-identity-review .mi-correction-list .mi-card .mi-controls{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px!important;padding:0!important;margin:6px 0 0!important}
+.ff-identity-review .mi-correction-list .mi-controls input[type=search],.ff-identity-review .mi-correction-list .mi-controls select{min-width:0!important;width:100%!important;max-width:100%;margin:0!important}
+.ff-identity-review .mi-correction-list label:has(>input[type=checkbox]){display:flex!important;align-items:flex-start;gap:7px;width:auto!important;margin:3px 0!important}
+.ff-identity-review .mi-correction-list .mi-controls label{align-items:center!important;white-space:nowrap}
+.ff-identity-review .mi-correction-list input[type=checkbox]{width:15px!important;height:15px!important;min-width:15px!important;min-height:15px!important;max-width:15px!important;max-height:15px!important;margin:1px 0 0!important;padding:0!important;flex:0 0 15px!important}
+@media(max-width:660px){.ff-identity-review .mi-correction-list .mi-card .mi-controls{grid-template-columns:minmax(0,1fr)!important}.ff-identity-review .mi-correction-list .mi-card-title{align-items:flex-start}}
+</style>
 </head>
 <body data-report-source="excel-only">
 
@@ -31706,7 +31719,7 @@ ead><body>
 
   function smExcel(site){
     const own=site&&site.excelStats;
-    if(own&&own.source==='excel-master')return smContactHistoryLedger(own);
+    if(own&&own.source==='excel-master')return smContactHistoryLedger(ffIdentityProject(site,own));
     if(!site)return null;
 
     const key=smSiteLogicalKey(site.name||'');
@@ -31730,7 +31743,7 @@ ead><body>
           if(!s||smSiteLogicalKey(s.name||'')!==key)continue;
           const x=s.excelStats;
           if(x&&x.source==='excel-master'){
-            candidates.push({office:o,stats:x});
+            candidates.push({office:o,stats:x,site:s});
           }
         }
       }
@@ -31740,7 +31753,7 @@ ead><body>
     const sameOffice=ownerOffice?candidates.filter(c=>c.office===ownerOffice):[];
     const pool=sameOffice.length?sameOffice:candidates;
     pool.sort((a,b)=>String(b.stats.syncedAt||'').localeCompare(String(a.stats.syncedAt||'')));
-    return smContactHistoryLedger(pool[0].stats)||null;
+    return smContactHistoryLedger(ffIdentityProject(pool[0].site,pool[0].stats))||null;
   }
 
   // 집계표에서만 동일 담당자를 합친다. 로그/달력의 원문 '김민주 차장' 표기는 그대로 보존.
@@ -34204,9 +34217,262 @@ function miSuggested(c,pairs,prefs){
  const exact=pairs.map((p,i)=>({i,hit:keys(p.site.name).some(k=>ck.includes(k))})).filter(x=>x.hit);
  return exact.length===1?exact[0].i:-1;
 }
+/* Excel identity review: snapshot data remains separate from approved historical corrections. */
+const ffIdentityCacheKey='hocco-private-identity-review-v1';
+let ffIdentityCache={},ffIdentityLoaded=null,ffIdentityTransient={};
+const ffIdentitySiteKey=site=>JSON.stringify([String(site?.id||''),String(site?.name||'')]);
+const ffIdentityQueue=site=>rcAdmin()?(ffIdentityCache[ffIdentitySiteKey(site)]||[]):[];
+async function ffIdentityRead(){
+ try{const value=JSON.parse((await mfIDB('get',ffIdentityCacheKey))||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return null;}
+}
+function ffIdentityMergeDisk(data){
+ const next={...(data||{})};
+ for(const [k,transient] of Object.entries(ffIdentityTransient)){
+  const merged=new Map((next[k]||[]).map(g=>[g.key,g]));
+  for(const g of transient)if(!merged.has(g.key))merged.set(g.key,g);
+  next[k]=[...merged.values()];
+ }
+ return next;
+}
+function ffIdentityLoad(){
+ if(!ffIdentityLoaded)ffIdentityLoaded=ffIdentityRead().then(data=>{if(data)ffIdentityCache=data;});
+ return ffIdentityLoaded;
+}
+async function ffIdentityStore(apply,{allowMemory=false}={}){
+ const run=async()=>{
+  const recent=await ffIdentityRead();
+  const current=recent?ffIdentityMergeDisk(recent):ffIdentityCache;
+  const next=apply(current);
+  try{await mfIDB('put',ffIdentityCacheKey,JSON.stringify(next));ffIdentityCache=next;ffIdentityTransient={};return true;}
+  catch{
+   if(!allowMemory)throw Error('이 브라우저에서 정정 내용을 보관할 수 없어요. 이전 상태를 유지했습니다.');
+   for(const [k,groups] of Object.entries(next)){
+    const old=new Set((current[k]||[]).map(g=>g.key)),additional=groups.filter(g=>!old.has(g.key));
+    if(additional.length)ffIdentityTransient[k]=[...(ffIdentityTransient[k]||[]),...additional];
+   }
+   ffIdentityCache=next;return false;
+  }
+ };
+ return navigator.locks?.request?navigator.locks.request(ffIdentityCacheKey,run):run();
+}
+const ffIdentityPeople=stats=>[...(stats?.people||[]),...(stats?.nonMembers?.people||[])];
+function ffIdentityProperty(p){return uiSummaryPropertyKey(p?.unit)||uiSummaryPropertyKey(p?.parcel);}
+function ffIdentityFingerprint(p){return JSON.stringify([ffKey(p?.name),ffIdentityProperty(p),ffKey(p?.memberFlag)==='비'?'비':'소유주']);}
+function ffIdentityIndex(stats){
+ const id=new Map(),finger=new Map();
+ for(const row of ffIdentityPeople(stats)){
+  if(row.personId)id.set(String(row.personId),row);
+  const key=ffIdentityFingerprint(row);if(!finger.has(key))finger.set(key,[]);finger.get(key).push(row);
+ }
+ return {id,finger};
+}
+function ffIdentityCollect(site,prior,incoming){
+ const before=ffIdentityIndex(prior),after=ffIdentityIndex(incoming);
+ const held=new Map(ffIdentityQueue(site).map(g=>[g.key,g]));
+ if(!before.id.size)return [...held.values()];
+ const logs=new Map(),saved=new Map();
+ for(const e of window.MemberExcelReports.events(prior)){
+  const id=String(e.personId||'');if(!before.id.has(id))continue;
+  if(!logs.has(id))logs.set(id,[]);
+  logs.get(id).push({kind:'event',date:String(e.date||''),method:String(e.method||'미분류'),author:String(e.manager||''),text:String(e.text||'')});
+ }
+ for(const item of site.contactSummaryViews||[]){
+  let key;try{key=JSON.parse(item.key)}catch{continue}
+  if(!Array.isArray(key)||String(key[0])!==String(site.id)||!item.value?.text)continue;
+  if(before.id.has(String(key[1])))saved.set(String(key[1]),String(item.value.text));
+ }
+ for(const [id,old] of before.id){
+  const fingerprint=ffIdentityFingerprint(old),previousMatches=before.finger.get(fingerprint)||[],nextMatches=after.finger.get(fingerprint)||[];
+  if(after.id.has(id)&&previousMatches.length===1&&nextMatches.length===1)continue;
+  if(ffIdentityProperty(old)&&previousMatches.length===1&&nextMatches.length===1)continue;
+  const records=(logs.get(id)||[]).slice();
+  if(!records.some(r=>r.text)&&String(old.note||'').trim())records.push({kind:'memo',text:String(old.note)});
+  if(saved.has(id))records.push({kind:'summary',text:saved.get(id)});
+  if(!records.length)continue;
+  const key=JSON.stringify([fingerprint,id]),existing=held.get(key);
+  if(existing)continue; // decisions and history are never overwritten on a later upload
+  held.set(key,{key,state:'pending',at:new Date().toISOString(),old:{id,name:old.name,unit:old.unit||old.parcel||'',no:old.rosterNo||''},records});
+ }
+ return [...held.values()];
+}
+function ffIdentityTarget(index,target){
+ if(!target?.fingerprint)return null;
+ const rows=index.finger.get(target.fingerprint)||[];
+ if(rows.length!==1)return null;
+ const row=rows[0];
+ return ffIdentityProperty(row)||String(row.personId)===String(target.id)?row:null;
+}
+function ffIdentityDecide(site,changes,entries=ffIdentityQueue(site)){
+ const index=ffIdentityIndex(site.excelStats),all=new Map(entries.map(g=>[g.key,g]));
+ const when=new Date().toISOString();
+ for(const change of changes){
+  const g=all.get(change.key);
+  if(!g||g.state!==change.state)throw Error('확인 상태가 바뀌었습니다. 목록을 다시 열어 주세요.');
+  if(change.action==='undo'){all.set(g.key,{...g,state:'pending',selected:[],target:null,decidedAt:when});continue;}
+  if(g.state!=='pending')throw Error('이미 처리된 기록입니다.');
+  if(change.action==='skip'){all.set(g.key,{...g,state:'ignored',decidedAt:when});continue;}
+  const person=index.id.get(String(change.personId||''));
+  const target=person?{id:person.personId,fingerprint:ffIdentityFingerprint(person),name:person.name,unit:person.unit||person.parcel||''}:null;
+  if(!target||!ffIdentityTarget(index,target))throw Error('최신 명부에서 대상을 한 명으로 확인할 수 없어요.');
+  const selected=[...new Set(change.selected||[])];
+  if(!selected.length||selected.some(i=>!Number.isInteger(i)||!g.records[i]))throw Error('옮길 기록을 하나 이상 선택해 주세요.');
+  all.set(g.key,{...g,state:'approved',target,selected,decidedAt:when});
+ }
+ return [...all.values()];
+}
+const ffIdentityProjected=new WeakMap();
+function ffIdentityProject(site,stats){
+ const approved=ffIdentityQueue(site).filter(g=>g.state==='approved');
+ if(!approved.length||!stats)return stats;
+ const prior=ffIdentityProjected.get(site);
+ const queue=ffIdentityQueue(site);
+ if(prior&&prior.raw===stats&&prior.queue===queue)return prior.projected;
+ const index=ffIdentityIndex(stats),own=[],non=[],memos=new Map();
+ const present=new Set(window.MemberExcelReports.events(stats).map(e=>JSON.stringify([e.personId,e.date])));
+ const seen=new Set();
+ for(const group of approved){
+  const target=ffIdentityTarget(index,group.target);
+  if(!target)continue;
+  for(const i of group.selected||[]){
+   const r=group.records[i];if(!r)continue;
+   if(r.kind==='memo'){
+    if(!memos.has(target.personId))memos.set(target.personId,new Set());
+    if(r.text)memos.get(target.personId).add(r.text);
+    continue;
+   }
+   if(r.kind!=='event'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(r.date))continue;
+   // If the latest workbook has a record at that destination/date it wins.
+   if(present.has(JSON.stringify([target.personId,r.date])))continue;
+   const key=JSON.stringify([target.personId,r.date,r.method,r.author,r.text]);
+   if(seen.has(key))continue;seen.add(key);
+   const list=target.memberFlag==='비'?non:own;
+   list.push({personId:target.personId,name:target.name,unit:target.unit,parcel:target.parcel||'',dong:target.dong||'',role:target.role||'',memberFlag:target.memberFlag||'',date:r.date,method:r.method,manager:r.author,text:r.text,sourceColumn:'확인된 과거 기록',identityCorrection:true});
+  }
+ }
+ const overlay=(raw,events)=>raw?{...raw,people:(raw.people||[]).map(p=>memos.has(p.personId)?{...p,note:[p.note,...memos.get(p.personId)].filter(Boolean).join('\n')}:p),
+  reportEvents:[...(raw.reportEvents||[]),...events]}:raw;
+ const projected=own.length||non.length||memos.size?{...overlay(stats,own),nonMembers:overlay(stats.nonMembers,non)}:stats;
+ ffIdentityProjected.set(site,{raw:stats,queue,projected});
+ return projected;
+}
+function ffIdentityApprovedSummary(target){
+ const site=target?.site,groups=ffIdentityQueue(site).filter(g=>g.state==='approved');
+ if(!groups.length)return undefined;
+ const index=ffIdentityIndex(site.excelStats),id=String(target.identity?.person||'');
+ const texts=new Set();
+ for(const g of groups){
+  const dest=ffIdentityTarget(index,g.target);
+  if(!dest||String(dest.personId)!==id)continue;
+  for(const i of g.selected||[]){const r=g.records[i];if(r?.kind==='summary'&&r.text)texts.add(r.text);}
+ }
+ return texts.size===1?{key:target.key,version:'identity-correction',value:{text:[...texts][0]}}:undefined;
+}
+async function ffIdentityCommit(chosen){
+ if(guestMode||!(await ensureUnlocked()))throw Error('관리자 모드에서만 정정할 수 있어요.');
+ if(editMode||logFormOpen||mfPendingValue())throw Error('다른 입력이나 동기화를 먼저 끝내 주세요.');
+ const fr=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store'});
+ if(!fr.ok)throw Error('최신 명부를 읽지 못했어요. 정정하지 않았습니다.');
+ const fresh=await fr.json();if(!fresh?.offices)throw Error('서버의 최신 명부를 확인할 수 없어요.');
+ await ffIdentityStore(current=>{
+  const next={...current};
+  for(const part of chosen){
+   const remote=fresh.offices[part.office]?.find(s=>String(s.id)===String(part.siteId)&&s.name===part.name);
+   const k=ffIdentitySiteKey(remote),entries=current[k]||[];
+   if(!remote||JSON.stringify(entries)!==part.baseline||String(remote.excelStats?.importInfo?.importId||'')!==part.importId)
+    throw Error('명부나 확인 목록이 바뀌었어요. 창을 다시 열어 최신 상태를 확인해 주세요.');
+   next[k]=ffIdentityDecide(remote,part.actions,entries);
+  }
+  return next;
+ });
+ try{renderAll();renderSyncStatus();renderContactReport();renderGlobalStats()}catch{}
+}
+async function ffIdentityOpen(){
+ if(guestMode||!(await ensureUnlocked()))return;
+ await ffIdentityLoad();
+ const recent=await ffIdentityRead();if(recent)ffIdentityCache=ffIdentityMergeDisk(recent);
+ const host=document.createElement('div');host.className='mi-import ff-identity-review';
+ const modal=uxModal('대상 확인 대기',host);
+ const esc=escapeHtml,labels={event:'일지·접촉',memo:'이전 비고',summary:'저장 요약'};
+ function draw(){
+  const parts=miPairs().filter(p=>ffIdentityQueue(p.site).length);
+  const groups=parts.flatMap((p,pi)=>ffIdentityQueue(p.site).map(g=>({p,pi,g}))).sort((a,b)=>Number(b.g.state==='pending')-Number(a.g.state==='pending'));
+  const pending=groups.filter(x=>x.g.state==='pending').length;
+  host.innerHTML=`<p class="mi-help">최신 명부는 이미 반영됐어요. 대상을 확인하지 않은 과거 기록은 명단·집계에 넣지 않습니다.</p>
+   <p class="mi-help">대기와 정정 내역은 이 브라우저에만 보관돼요. 같은 날짜의 자료가 새 엑셀에 있으면 엑셀이 우선입니다. 다른 기기에서도 보려면 원본 엑셀을 정정해 주세요.</p>
+   <div class="ff-import-status">확인 대기 ${pending}묶음</div><div class="mi-correction-list"></div><div class="mi-actions"></div><p role="status" class="mi-help ff-identity-status"></p>`;
+  const list=host.querySelector('.mi-correction-list'),status=host.querySelector('.ff-identity-status'),cards=[];
+  const labelFor=r=>[r.name,r.unit||r.parcel,r.rosterNo?'No '+r.rosterNo:''].filter(Boolean).join(' · ');
+  const rosterFor=new Map(parts.map(p=>[p.site,ffIdentityIndex(p.site.excelStats)]));
+  groups.forEach(({p,pi,g})=>{
+   const card=document.createElement('article');card.className='mi-card';
+   const done=g.state!=='pending',title=[g.old.name,g.old.unit,g.old.no?'No '+g.old.no:''].filter(Boolean).join(' · ');
+   card.innerHTML=`<div class="mi-card-title"><b>${esc(p.site.name)} · ${esc(title)}</b><span>${g.records.length}건 · ${done?(g.state==='approved'?'정정 완료':'옮기지 않음'):'대기'}</span></div>`;
+   if(done){
+    if(g.target){const text=document.createElement('p');text.className='mi-help';text.textContent='정정 대상: '+g.target.name+' · '+g.target.unit;card.append(text);}
+    const again=uxButton('다시 대기로',()=>{save([{p,pi,g,action:'undo'}]);});card.append(again);list.append(card);return;
+   }
+   const check=document.createElement('details');check.innerHTML=`<summary>기록 ${g.records.length}건 보기·선택</summary>
+    <label><input type="checkbox" data-ff-all> 이 묶음 전체 선택</label>`;
+   g.records.forEach((r,i)=>{
+    const label=document.createElement('label');label.className='ff-identity-record';
+    const cb=document.createElement('input');cb.type='checkbox';cb.dataset.ffRecord=i;
+    const line=document.createElement('span');line.textContent=[labels[r.kind],r.date,r.method,r.author,r.text].filter(Boolean).join(' · ');
+    label.append(cb,line);check.append(label);
+   });
+   check.querySelector('[data-ff-all]').onchange=e=>check.querySelectorAll('[data-ff-record]').forEach(cb=>cb.checked=e.target.checked);
+   card.append(check);
+   const controls=document.createElement('div');controls.className='mi-controls';
+   const input=document.createElement('input');input.type='search';input.placeholder='실제 대상 이름 또는 동·호수 검색';input.setAttribute('aria-label','실제 대상 검색');
+   const select=document.createElement('select');select.setAttribute('aria-label','정정할 실제 대상');
+   const noMove=document.createElement('label');const box=document.createElement('input');box.type='checkbox';noMove.append(box,' 옮기지 않음');
+   controls.append(input,select,noMove);card.append(controls);list.append(card);
+   const roster=rosterFor.get(p.site);
+   const fill=()=>{
+    const q=ffKey(input.value);select.replaceChildren(new Option(q?'대상 선택':'먼저 이름이나 동·호수를 입력하세요',''));
+    if(!q)return;
+    const hits=[...roster.id.values()].filter(r=>ffKey(labelFor(r)).includes(q));
+    for(const r of hits.slice(0,40)){const opt=new Option(labelFor(r),r.personId);opt.disabled=!ffIdentityTarget(roster,{id:r.personId,fingerprint:ffIdentityFingerprint(r)});select.add(opt);}
+    if(!hits.length)select.add(new Option('일치하는 명부가 없어요',''));
+    else if(hits.length>40)select.add(new Option('검색어를 조금 더 입력해 주세요',''));
+   };
+   input.oninput=fill;fill();cards.push({p,pi,g,select,check,box});
+  });
+  if(!groups.length){const empty=document.createElement('p');empty.className='mi-help';empty.textContent='확인할 기록이 없어요.';list.append(empty);}
+  let busy=false;
+  async function save(records){
+   if(busy||!records.length)return;
+   const map=new Map();
+   for(const {p,pi,g,action,personId,selected} of records){
+    if(!map.has(pi))map.set(pi,{office:p.office,siteId:p.site.id,name:p.site.name,baseline:JSON.stringify(ffIdentityQueue(p.site)),importId:String(p.site.excelStats?.importInfo?.importId||''),actions:[]});
+    map.get(pi).actions.push({key:g.key,state:g.state,action,personId,selected});
+   }
+   busy=true;button.disabled=true;
+   try{await ffIdentityCommit([...map.values()]);draw();host.querySelector('.ff-identity-status').textContent=records.length+'묶음 처리했어요.';}
+   catch(error){status.textContent=error.message;busy=false;button.disabled=false;}
+  }
+  const button=uxButton('선택한 정정 한 번에 저장',()=>{
+   const records=[];
+   for(const c of cards){
+    const selected=[...c.check.querySelectorAll('[data-ff-record]:checked')].map(el=>Number(el.dataset.ffRecord));
+    if(!c.box.checked&&!c.select.value&&!selected.length)continue;
+    if(c.box.checked&&c.select.value){status.textContent='대상 선택과 옮기지 않음 중 하나만 골라 주세요.';return;}
+    if(c.box.checked){records.push({...c,action:'skip'});continue;}
+    if(!c.select.value||!selected.length){status.textContent='실제 대상과 옮길 기록을 함께 선택해 주세요.';return;}
+    records.push({...c,action:'move',personId:c.select.value,selected});
+   }
+   if(!records.length){status.textContent='처리할 묶음을 선택해 주세요.';return;}
+   void save(records);
+  },'btn btn-primary');
+  if(pending)host.querySelector('.mi-actions').append(button);
+ }
+ draw();
+ return modal;
+}
+
 async function miOpen(){
  if(guestMode){alert('조합원 엑셀 반영은 관리자 모드에서 이용할 수 있습니다.');return}
  if(!(await ensureUnlocked()))return;
+ await ffIdentityLoad();
  let prefs={};try{prefs=JSON.parse(localStorage.getItem(miPrefsKey)||'{}')}catch(e){}
  const pairs=miPairs(),today=smDateKey(new Date());let candidates=[],busy=false;
  const body=document.createElement('div');body.className='mi-import';
@@ -34327,11 +34593,14 @@ async function miOpen(){
     const oldFile=hash&&previous.includes(hash)&&hash!==head;
     const reasons=ffExcelImportHoldReasons(diff,oldFile);
     if(reasons.length){hold(reasons.join(' / '));continue;}
+    const oldQueue=ffIdentityQueue(remote).length;
+    const queue=ffIdentityCollect(remote,prev,c.stats);
+    const pendingAdded=queue.length-oldQueue;
     remote.excelStats={...c.stats,snapshotPolicy:'latest-workbook-only-v1',syncedAt:new Date().toISOString(),importInfo:{...c.stats.importInfo,importId,...(hash?{verifiedFileHash:hash}:{}),previousFileHashes:previous.filter(h=>h!==hash).slice(0,15)}};
     remote.ownerBirthDates=[...(c.stats.people||[]),...(c.stats.nonMembers?.people||[])].filter(p=>p.birthDate||p.personBirths?.length).map(p=>({personId:p.personId,name:p.name,unit:p.unit||p.parcel||'',...(p.birthDate?{birthDate:p.birthDate}:{}),...(p.personBirths?.length?{personBirths:p.personBirths}:{})}));
-    applied.push({c,p,diff});
+    applied.push({c,p,diff,pendingAdded,queue});
    }
-   function ffReportResult(cacheFailed=false){
+   function ffReportResult(cacheFailed=false,reviewFailed=false){
     busy=false;body.replaceChildren();
     const done=document.createElement('div');done.className='mi-success';
     done.setAttribute('role','status');
@@ -34339,16 +34608,19 @@ async function miOpen(){
     body.append(done);const list=document.createElement('ul');
     for(const row of applied){
      const li=document.createElement('li'),differences=ffExcelImportDifferences(row.diff);
-     li.textContent=row.p.site.name+' · 반영 완료 (선택한 엑셀 기준) · '+ffUploadMessage(row.diff)+(differences.length?' · '+differences.join(' / '):'');
+     li.textContent=row.p.site.name+' · 반영 완료 (선택한 엑셀 기준) · '+ffUploadMessage(row.diff)+(differences.length?' · ' +differences.join(' / '):'')+(row.pendingAdded?' · 대상 확인 대기 '+row.pendingAdded+'묶음':'');
      list.append(li);ffSignal('excel:'+row.p.site.id);
     }
     for(const row of unchanged){const li=document.createElement('li');li.textContent=row.p.site.name+' · 기존과 동일해 다시 저장하지 않음';list.append(li);ffSignal('excel:'+row.p.site.id);}
     for(const row of held){const li=document.createElement('li');li.textContent=row.p.site.name+' · '+row.reason+' · 기존 기록 유지';list.append(li);ffSignal('excel:'+row.p.site.id,'엑셀 반영 확인 · '+row.p.site.name,()=>void miOpen());}
     body.append(list);
     const actions=document.createElement('div');actions.className='ff-import-result';
+    if(applied.some(row=>row.pendingAdded)||miPairs().some(p=>ffIdentityQueue(p.site).some(g=>g.state==='pending')))
+     actions.append(uxButton('대상 확인 대기 보기',()=>{modal.close();void ffIdentityOpen();}));
     if(held.length)actions.append(uxButton('보류 자료 다시 선택',()=>{modal.close();void miOpen();}));
     if(applied.length||unchanged.length)actions.append(uxButton('현장별 집계표 보기',()=>{modal.close();uxById('globalStatsTopBtn')?.click()}));
     body.append(actions);
+    if(reviewFailed){const note=document.createElement('p');note.textContent='확인 대기는 지금 탭에만 남았습니다. 브라우저 보관이 실패했으니 탭을 닫기 전에 대상을 확인해 주세요.';body.append(note);}
     if(cacheFailed){const note=document.createElement('p');note.textContent='서버 저장 완료 · 이 기기의 임시 보관은 실패했습니다.';body.append(note);}
    }
    if(!applied.length){ffReportResult();return;}
@@ -34359,6 +34631,16 @@ async function miOpen(){
    const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
    if(wr.status===412)throw Error('저장 중 다른 기기에서 자료를 변경했습니다. 아직 반영되지 않았습니다. 다시 반영 버튼을 눌러 주세요.');
    if(!wr.ok)throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}). 연결 및 저장 권한을 확인하세요.`);
+   const reviewRows=applied.filter(row=>row.pendingAdded);
+   const reviewFailed=reviewRows.length&&!(await ffIdentityStore(current=>{
+    const next={...current};
+    for(const row of reviewRows){
+     const k=ffIdentitySiteKey(row.p.site),merged=new Map((next[k]||[]).map(g=>[g.key,g]));
+     for(const g of row.queue)if(!merged.has(g.key))merged.set(g.key,g);
+     next[k]=[...merged.values()];
+    }
+    return next;
+   },{allowMemory:true}));
    // Commit UI only after the server confirms the complete batch.
    allOfficesData=fresh.offices;sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
    localDataVersion=fresh.dataVersion;changeLog=fresh.changeLog;lastSavedStateSnapshot=uxClone(allOfficesData);syncState='ok';
@@ -34366,18 +34648,19 @@ async function miOpen(){
    applied.forEach(({c,p})=>{prefs[c.sheetName+'|'+miParser.siteKey(c.title)]={office:p.office,id:p.site.id,scope:c.scope,signature:JSON.stringify(c.schema.labels),schema:c.schema}});
    try{localStorage.setItem(miPrefsKey,JSON.stringify(prefs))}catch(e){}
    renderAll();renderSyncStatus();try{renderContactReport();renderGlobalStats()}catch(e){}
-   ffReportResult(cacheFailed);
+   ffReportResult(cacheFailed,reviewFailed);
   }catch(error){busy=false;body.querySelectorAll('input,select').forEach(e=>e.disabled=false);validate();say(error.message+' 확인 후 다시 시도해 주세요.');status.classList.add('mi-error')}
  };
 }
 function miInit(){
  if(guestMode) return;
  const b=uxButton('조합원 엑셀 업로드',miOpen,'view-switch-btn');b.id='miOpenBtn';document.querySelector('.view-switch-bar')?.append(b);
- const menu=uxById('topbarMenuPanel');if(menu)menu.append(uxButton('조합원 엑셀 업로드',miOpen,'menu-item-btn'));
+ const menu=uxById('topbarMenuPanel');if(menu)menu.append(uxButton('조합원 엑셀 업로드',miOpen,'menu-item-btn'),uxButton('대상 확인 대기',ffIdentityOpen,'menu-item-btn'));
  const ex=uxById('excelInput');const label=ex?.previousElementSibling;if(label?.tagName==='LABEL')label.textContent='현장 목록 업로드';
  window.dashboardAuditPairs=()=>miPairs();
 }
 miInit();
+void ffIdentityLoad().then(()=>{if(rcAdmin()){try{renderContactReport();renderGlobalStats()}catch{}}});
 /* Dashboard refinement: view preferences never mutate site records. */
 function rfList(rows,office=currentOffice){
  let p={};try{p=JSON.parse(localStorage.getItem('hocco-list-layout-v1')||'{}')[office]||{}}catch(e){}
@@ -34958,7 +35241,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
   if(exact){const shared=target.site?.contactSummaryViews?.find(item=>item.key===target.key&&item.version===target.version);return exact.version===target.version?exact:shared||exact;}
   // A changed No or moved row must never move a saved summary to another person.
   // A fallback requires present, unique roster evidence for name + property.
-  if(candidates!==1||!target.identity?.properties?.length)return undefined;
+  if(candidates!==1||!target.identity?.properties?.length)return ffIdentityApprovedSummary(target);
   const matches=[...entries.values()].filter(item=>{
    let pair;try{pair=JSON.parse(item.key);}catch{return false;}
    const saved=item.identity||item.value?.identity,legacy=uiSummaryLegacyIdentity(item.key);
@@ -34966,7 +35249,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
    return String(pair[0])===String(target.site.id)&&uiSummarySameOwner(target.identity,identity);
   });
   const texts=new Set(matches.map(item=>item.value.text));
-  if(texts.size!==1)return undefined;
+  if(texts.size!==1)return texts.size?undefined:ffIdentityApprovedSummary(target);
   return matches.sort((a,b)=>String(b.value.savedAt||'').localeCompare(String(a.value.savedAt||'')))[0];
  }
  async function uiShareContactSummaries(site,targets){
