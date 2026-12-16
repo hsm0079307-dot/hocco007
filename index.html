@@ -62416,6 +62416,7 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
 <style id="dashboard-reading-hierarchy-1203">@media screen{
  .scan-issue-actor-source{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important}
  .scan-issue-copy[data-brief-contact]::before{content:attr(data-brief-contact) " · ";font:inherit;color:inherit;float:left;margin-inline-end:.25em}
+ .scan-issue-statement{display:block;}
  .scan-issue-speaker-stack[data-brief-speakers]::before{
   content:attr(data-brief-speakers);display:block;white-space:pre-line;
   font:inherit!important;line-height:inherit!important;color:inherit!important;
@@ -62476,32 +62477,56 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
  function compactBriefPerson(name,role){
   return name+(['위원장','추진위원장','준비위원장'].includes(role)?'(위)':role==='부위원장'?'(부위)':'');
  }
- function formatBriefActorLabel(raw){
-  const roles='부위원장|추진위원장|준비위원장|위원장|사무국장|조합장|동대표|위원|대표|부장|실장|통장|이사|팀장|감사|총무|소장|회장|반장';
-  const affiliation='(?:[가-힣A-Za-z0-9]{1,14}(?:부동산|공인중개사사무소|공인중개사|공인중개|건설|신탁|단지|구역|아파트)|LH|SH)';
-  const lead=new RegExp('^([가-힣]{2,4})\\s*(?:\\s+'+affiliation+'\\s+)?('+roles+')$','i');
-  const reverse=new RegExp('^('+roles+')\\s+([가-힣]{2,4})$');
-  const orgLead=new RegExp('^'+affiliation+'\\s+([가-힣]{2,4})\\s+('+roles+')$','i');
-  const names=raw.trim().split(/\s*[·ㆍ/]\s*/).map(part=>{
-   const label=part.replace(/\s+(?:면담|상담)$/,'');
-   const direct=label.match(lead)||label.match(orgLead);
-   const reversed=label.match(reverse);
-   if(label.match(actorOrg)&&!label.match(orgLead))return '';
-   return direct?compactBriefPerson(direct[1],direct[2]):reversed?compactBriefPerson(reversed[2],reversed[1]):'';
-  });
-  return names.every(Boolean)?[...new Set(names)]:[];
+ const briefRoles='새마을회장|동대표회장|상가회장|노인회장|노인회총무|관리이사|총무이사|총무국장|선관위원|부회장|사무장|실질대표|대의원|부위원장|추진위원장|준비위원장|위원장|사무국장|조합장|동대표|위원|대표|부장|실장|통장|이사|팀장|감사|총무|소장|회장|반장';
+ const briefAffiliation='(?:[가-힣A-Za-z0-9]{1,14}(?:부동산|공인중개사사무소|공인중개사|공인중개|건설|신탁|단지|구역|아파트)|LH|SH|경로당|상가|상가번영회|입대위|입주자대표회의|노인회|주민대표회의|정사위|추진위|준비위)';
+ const briefName='[가-힣]{2,4}[A-Z]?';
+ const personLabel=new RegExp('^('+briefName+')\\s*(?:(?:전임|전직|전|현직|현)\\s+)?(?:'+briefAffiliation+'\\s*)?('+briefRoles+')$','i');
+ const roleFirstLabel=new RegExp('^('+briefRoles+')\\s+('+briefName+')$');
+ const orgPersonLabel=new RegExp('^'+briefAffiliation+'\\s+('+briefName+')\\s+('+briefRoles+')$','i');
+ const orgBarePersonLabel=new RegExp('^((?:'+briefAffiliation+'|[가-힣A-Za-z0-9·]{1,16}(?:치킨|카페|식당|약국|상회|마트|세탁소|크리닝|떡방)))\\s+('+briefName+')$','i');
+ function oneBriefActor(raw){
+  const label=raw.trim().replace(/\s+(?:면담|상담)$/,'');
+  const direct=label.match(orgPersonLabel)||(!actorOrg.test(label)&&label.match(personLabel));
+  const reversed=label.match(roleFirstLabel);
+  if(direct)return compactBriefPerson(direct[1],direct[2]);
+  if(reversed)return compactBriefPerson(reversed[2],reversed[1]);
+  return actorOrg.test(label)?label:'';
  }
+ const barePerson=/^(?:김|이|박|최|정|강|조|윤|장|임|한|오|서|신|권|황|안|송|류|전|홍|고|문|양|손|배|백|허|유|남|심|노|하|곽|성|차|주|우|구|민|진|지|엄|채|원|천|방|공|현|변|염|여|추|도|소|석|선|설|표|명|기|반|왕|금|옥|육|인|맹|제|모|탁|국|봉|은|편|용|남궁|황보|제갈|선우|독고|사공|서문|동방)[가-힣]{2}[A-Z]?$/;
+ const bareNonPerson=/^(?:당사|정부|시공|신탁|상가|대우)|(?:시|구|동|역|청|사|위|율|금|회|정|대|상|자|간|전|후)$/;
+ function formatBriefActorLabel(raw,allowBare=false){
+  const parts=raw.trim().split(/\s*(?:[·ㆍ/]|(?:와|과)\s+)\s*/);
+  const names=parts.map((part,i)=>{
+   const label=part.trim();
+   // Standalone titles are not names. Keep them only after a separately named contact.
+   if(i&&/^(?:대표|감사|총무|위원|조합원)$/.test(label))return '';
+   if(barePerson.test(label)&&!bareNonPerson.test(label)&&allowBare)return label;
+   const orgBare=allowBare&&label.match(orgBarePersonLabel);
+   if(orgBare&&barePerson.test(orgBare[2])&&!bareNonPerson.test(orgBare[2]))return orgBare[2];
+   const courtesy=label.match(/^([가-힣]{3,4}[A-Z]?)\s*(?:씨|님)$/);
+   return courtesy?courtesy[1]:oneBriefActor(label)||oneBriefActor(label.replace(/\s+측$/,''));
+  });
+  return names.some(Boolean)&&parts.every((part,i)=>names[i]||i>0&&/^(?:대표|감사|총무|위원|조합원)$/.test(part))?[...new Set(names.filter(Boolean))]:[];
+ }
+ const stated=/(?:밝힘|밝혔음|밝혔다|전함|전했음|전했다|말함|말했음|말했다|설명(?:함|했음)?|언급함|요청(?:함)?|문의(?:함)?|제안(?:함)?|평가함|(?:조율|협의|참석|방문|지원|참여|협조|반대|찬성)\s*의사)\s*(?:\([^)]{1,18}\))?[.!?。]*$/;
  function briefAttributedNames(text){
-  const speakers=new Map();
-  const head=/^([가-힣]{3,4})\s+(?:(?:[가-힣A-Za-z0-9]{1,12}(?:단지|구역|아파트|부동산|건설|신탁)|LH|SH)\s+)?(부위원장|추진위원장|준비위원장|위원장|사무국장|조합장|동대표|위원|대표|부장|실장|통장|이사|팀장|감사|총무|소장|회장)(?:[ \t]*[,，][ \t]*|(?:은|는|도|이|가)[ \t]+)/;
-  const stated=/(?:밝힘|밝혔음|밝혔다|전함|전했음|전했다|말함|말했음|말했다|설명함|설명했음|언급함|요청함|문의함|제안함|평가함|(?:조율|협의|참석|방문|지원|참여|협조|반대|찬성)\s*의사)\s*(?:\([^)]{1,18}\))?[.!?。]*$/;
+  const speakers=new Set();
   for(const part of text.split(/(?<=[.!?。])\s+|\n+/)){
-   const sentence=part.trim(),who=sentence.match(head);
-   if(who&&stated.test(sentence.slice(who[0].length))&&!speakers.has(who[1])){
-    speakers.set(who[1],compactBriefPerson(who[1],who[2]));
+   const sentence=part.trim();
+   // Only sentence-leading labels with their own statement are speakers.
+   // A person in reported speech ("위원장이 ...했다고 전함") is not added.
+   const subject=sentence.match(/^([^,，\r\n]{2,32}?)(?:은|는|도|이|가)[ \t]+(.+)$/);
+   if(subject&&stated.test(subject[2])){
+    for(const name of formatBriefActorLabel(subject[1]))speakers.add(name);
+   }
+   const named=sentence.match(/^([^,，\r\n]{2,48})[,，][ \t]*(.+)$/);
+   if(!subject&&named&&stated.test(named[2])){
+    for(const name of formatBriefActorLabel(named[1]))speakers.add(name);
    }
   }
-  return [...speakers.values()];
+  const context=text.match(/^([^,，\r\n]{2,48}?)\s+(?:상담|면담|접촉)\s*(?:에서|에는|에|중|당시|기록에|보고에|내용에)(?=\s)/);
+  if(context){for(const name of formatBriefActorLabel(context[1],true))speakers.add(name);}
+  return [...speakers];
  }
  function renderBriefSpeakerStack(li,raw,speakers){
   const labels=document.createElement('strong');labels.className='scan-issue-actor scan-issue-speaker-stack';labels.setAttribute('aria-hidden','true');
@@ -62518,15 +62543,17 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
   if(li.querySelector('a,button,input,select,textarea,details,small,[contenteditable=true]'))return;
   const raw=li.textContent;if(processed.get(li)===raw)return;
   const monthly=!!li.closest('.report-brief[data-mark-month]:not([data-mark-month=""])');
-  if(monthly){
-   const speakers=briefAttributedNames(raw);
-   if(speakers.length>1){renderBriefSpeakerStack(li,raw,speakers);processed.set(li,raw);return;}
-  }
   // A comma inside a sentence (especially between rates or dates) is not an actor delimiter.
-  const match=raw.match(/^([^,，\r\n]{2,32})([,，][ \t]*)([\s\S]+)$/);
-  if(!match||!isBriefActorLabel(match[1])){processed.set(li,raw);li.classList.add('scan-issue-text');return;}
+  const match=raw.match(/^([^,，\r\n]{2,48})([,，][ \t]*)([\s\S]+)$/);
+  const names=monthly&&match?formatBriefActorLabel(match[1],true):[];
+  if(monthly){
+   const speakers=[...new Set([...names,...briefAttributedNames(raw)])];
+   if(speakers.length>1||(!names.length&&speakers.length)){
+    renderBriefSpeakerStack(li,raw,speakers);processed.set(li,raw);return;
+   }
+  }
+  if(!match||(!names.length&&!isBriefActorLabel(match[1]))){processed.set(li,raw);li.classList.add('scan-issue-text');return;}
   const actor=document.createElement('strong');actor.className='scan-issue-actor';
-  const names=monthly?formatBriefActorLabel(match[1]):[];
   if(names.length){
    actor.classList.add('scan-issue-speaker-stack');actor.dataset.briefSpeakers=names.join('\n');
    actor.title=match[1];
