@@ -11669,7 +11669,11 @@ function events(ex){
    let keep={...old},other=e;
    if(newRank>oldRank||(newRank===oldRank&&old.method==='미분류'&&e.method!=='미분류')){keep={...e};other=old}
    const kt=str(keep.text),ot=str(other.text);
-   if(ot&&(!kt||ot.length>kt.length))keep.text=ot;
+   if(!kt)keep.text=ot;
+   else if(ot&&ot!==kt&&!kt.includes(ot)){
+    if(ot.includes(kt))keep.text=ot;
+    else keep.text=[...new Set([...(kt.split('\n')),...(ot.split('\n'))])].join('\n');
+   }
    ['name','manager','unit','parcel','role','sourceRow','memberFlag'].forEach(f=>{if(!keep[f]&&other[f])keep[f]=other[f]});
    collapsed.set(k,keep);
  });
@@ -12013,8 +12017,14 @@ function schema(rows,X){
  }
  s.galleryColumns=root.GalleryLedger.columns(rows,start);
  s.loungeColumns=root.LoungeLedger.columns(rows,start);
- s.noteCol=headers.findIndex(v=>/상담내용/.test(norm(v)));
- if(s.noteCol<0)s.noteCol=headers.findIndex(v=>/비고/.test(norm(v)));
+ const noteLabel=v=>/상담내용|비고|특이사항/.test(norm(v));
+ const headerCols=Math.max(...rows.slice(hr,start).map(r=>r.length));
+ s.notes=Array.from({length:headerCols},(_,c)=>c).filter(c=>rows.slice(hr,start).some(r=>noteLabel(r[c])));
+ s.noteHeaders=Object.fromEntries(s.notes.map(c=>{
+  const labels=rows.slice(hr,start).map(r=>text(r[c])).filter(noteLabel);
+  return [c,labels.sort((a,b)=>b.length-a.length)[0]||''];
+ }));
+ s.noteCol=s.notes.find(c=>/상담내용/.test(norm(s.noteHeaders[c])))??s.notes.find(c=>/비고/.test(norm(s.noteHeaders[c])))??-1;
  s.labels=Array.from({length:Math.max(...rows.slice(hr,hr+3).map(r=>r.length))},(_,c)=>`${X.utils.encode_col(c)} · ${text(headers[c])||text(rows[hr+1]?.[c])||'열'}`);
  return s;
 }
@@ -12036,7 +12046,10 @@ function parseRows(candidate,options={}){
  if(!/^\d{4}-\d{2}-\d{2}$/.test(asOfDate||'')||!validDate(...asOfDate.split('-').map(Number)))throw Error('유효한 기준일을 선택하세요.');
  if(s.name<0||s.manager<0)throw Error('성명·담당 열을 확인하세요.');
  if(s.status<0)throw Error('접촉 상태 열을 찾지 못했습니다. 열 연결에서 명부의 접촉 열을 선택하세요. 과거 이력으로 대신 집계하지 않습니다.');
- const noteCol=Number.isInteger(s.noteCol)?s.noteCol:(s.notes||[]).find(c=>/상담내용|비고/.test(text(candidate.rows[s.headerRow]?.[c])))??-1;
+ const noteHeader=c=>s.noteHeaders?.[c]||text(candidate.rows[s.headerRow]?.[c]);
+ const noteColumns=[...new Set([...(s.notes||[]),...(Number.isInteger(s.noteCol)&&s.noteCol>=0?[s.noteCol]:[])])]
+  .sort((a,b)=>a-b).filter(c=>/상담내용|비고/.test(norm(noteHeader(c))));
+ const specialColumns=(s.notes||[]).filter(c=>/특이사항/.test(norm(noteHeader(c))));
  const people=[],events=[],dailyContactEvents=[],unresolved=[],warnings=[],ids=new Set();let named=0,excluded=0,duplicateRows=0;
  const warn=(row,column,value,reason)=>unresolved.push({row,column,value:text(value).slice(0,150),reason});
  function dates(value,month,knownMethod,row,column){
@@ -12061,7 +12074,9 @@ function parseRows(candidate,options={}){
   // A supplied current-status column is authoritative, including a blank. Historical contact is separate.
   const contactMethod=explicit||(rawStatus?'미분류':'미접촉');
   if(s.status>=0&&rawStatus&&!explicit)warn(i+1,s.labels[s.status],rawStatus,'현재 접촉상태 확인 필요');
-  const p={personId,name,rosterNo:s.serial>=0?text(r[s.serial]):'',manager:safe(r[s.manager]),unit,dong,parcel,role,roleFlag:!!role,memberFlag:text(r[s.member]),contactMethod,contacted:success(contactMethod),todayContactMethod:'',sourceRow:i+1,sourceContact:{column:s.labels[s.status],value:rawStatus},noteSources:noteCol>=0?[{header:text(candidate.rows[s.headerRow][noteCol]),column:s.labels[noteCol],text:r[noteCol]==null?'':String(r[noteCol])}]:[],note:noteCol>=0&&r[noteCol]!=null?String(r[noteCol]):'',specialNote:s.notes.filter(c=>/특이사항/.test(text(candidate.rows[s.headerRow][c]))).map(c=>r[c]==null?'':String(r[c])).filter(Boolean).join('\n')};
+  const noteSources=noteColumns.map(c=>({header:noteHeader(c),column:s.labels[c],text:r[c]==null?'':String(r[c])}));
+  const visibleNotes=[...new Set(noteSources.map(src=>src.text.replace(/\r\n?/g,'\n').trim()).filter(Boolean))];
+  const p={personId,name,rosterNo:s.serial>=0?text(r[s.serial]):'',manager:safe(r[s.manager]),unit,dong,parcel,role,roleFlag:!!role,memberFlag:text(r[s.member]),contactMethod,contacted:success(contactMethod),todayContactMethod:'',sourceRow:i+1,sourceContact:{column:s.labels[s.status],value:rawStatus},noteSources,note:visibleNotes.join('\n'),specialNote:[...new Set(specialColumns.map(c=>r[c]==null?'':String(r[c]).trim()).filter(Boolean))].join('\n')};
   const galleryColumns=['scheduled','attended',''].flatMap(status=>{
    const override=status==='scheduled'?s.galleryScheduled:status==='attended'?s.galleryAttended:undefined;
    return Number.isInteger(override)?(override<0?[]:[{column:override,status}]):(s.galleryColumns||[]).filter(item=>item.status===status);
@@ -17030,7 +17045,11 @@ function ffExcelProjection(s){
  if(ffWorkbookRows.has(s))return ffWorkbookRows.get(s);
  const owners=new Map(),reports=new Map(),rawCounts=new Map(),add=(map,key,val)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(val);};
  const snapshotRows=ffExcelWorksheetOrder([...(s.people||[]),...(s.nonMembers?.people||[])]);
- const rosterLayout=snapshotRows.map(p=>[ffOwnerKey(p),ffN(p.rosterNo),Number(p.sourceRow)||0]);
+ // Compare the entire imported row and not just displayed totals: linked
+ // secondary notes, their blank cells, and source values can change alone.
+ const stableImported=v=>Array.isArray(v)?v.map(stableImported):v&&typeof v==='object'
+  ?Object.fromEntries(Object.keys(v).sort().map(k=>[k,stableImported(v[k])])):v;
+ const rosterLayout=snapshotRows.map(stableImported);
  for(const p of snapshotRows){
   add(owners,ffOwnerKey(p),JSON.stringify([p.manager,p.role,p.contactMethod,p.todayContactMethod,p.dong,p.birthDate,p.personBirths,p.galleryTourStatus,p.loungeVisitStatus,p.note,p.specialNote].map(v=>typeof v==='object'?v:ffN(v))));
   const year=Number(s.importInfo?.year)||Number(String(s.syncedAt||'').slice(0,4));
@@ -34221,7 +34240,7 @@ async function miOpen(){
  <p class="mi-help">나이 표시 가능 ${x.people.filter(p=>p.birthDate||p.personBirths?.length).length}명 · 주민번호 원문은 저장하지 않습니다.<br>미리보기는 앞 8행입니다. 전체 ${x.people.length}행이 집계됩니다.</p>
  ${x.importInfo.warnings.map(w=>`<p class="mi-warning">${esc(w)}</p>`).join('')}
  ${x.importInfo.unresolved.length?`<div class="mi-table-wrap"><table><thead><tr><th>행</th><th>열</th><th>원본 값</th><th>사유</th></tr></thead><tbody>${x.importInfo.unresolved.slice(0,100).map(u=>`<tr><td>${u.row}</td><td>${esc(u.column)}</td><td>${esc(u.value)}</td><td>${esc(u.reason)}</td></tr>`).join('')}</tbody></table></div>`:''}
- <p class="mi-help">비고·상담내용 열: ${esc(c.schema.notes.map(k=>c.schema.labels[k]).join(' / ')||'없음')}<br>월별 이력 열: ${esc(c.schema.months.map(m=>c.schema.labels[m.c]).join(' / ')||'없음')}<br>누계는 명부의 접촉 열만 사용합니다. 빈칸·삭제 내용은 그대로 반영합니다.</p>
+ <p class="mi-help">비고·상담내용 열: ${esc(c.schema.notes.map(k=>c.schema.labels[k]).join(' / ')||'없음')}<br>월별 이력 열: ${esc(c.schema.months.map(m=>c.schema.labels[m.c]).join(' / ')||'없음')}<br>상담내용과 비고 열이 여러 개면 모두 읽습니다. 새 파일에서 비운 내용은 이전 자료로 채우지 않습니다.</p>
  </details>`;
  }
  function render(){
@@ -34820,15 +34839,53 @@ function uiReportComparisonMarkup(logs,minimum=2){
  }
  function uiSummaryNormalize(value){return String(value||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();}
  function uiSummaryUnit(value){return uiSummaryNormalize(value).replace(/[동호\-–]/g,'');}
- function uiSummaryIdentity(person,name,logs){
-  return {person:String(person||''),name:uiSummaryNormalize(name),units:[...new Set((logs||[]).map(log=>uiSummaryUnit(log.unit||log.parcel)).filter(Boolean))].sort()};
+ function uiSummaryPropertyKey(value){
+  const v=uiSummaryNormalize(value).replace(/[–—−]/g,'-');
+  if(!v||/^[-/]+$|^미기재$|^동호수미확인$/.test(v))return '';
+  // Retain the building/room boundary: 101-23 and 10-123 are different.
+  const m=v.match(/^(\d{1,5})(?:동-?|[-/])(\d{1,5})호?$/);
+  return m?m[1]+'-'+m[2]:v;
  }
- function uiSummaryLegacyIdentity(key){
-  try{const [site,person]=JSON.parse(key),parts=JSON.parse(person);if(!Array.isArray(parts))return null;
-   const contact=parts[0]==='contact';return {person,name:uiSummaryNormalize(parts[contact?1:0]),units:[uiSummaryUnit(parts[contact?2:1])].filter(Boolean)};
+ function uiSummaryPersonParts(person){
+  try{
+   const parts=JSON.parse(String(person||'').split('|row:')[0]);
+   if(!Array.isArray(parts)||parts.length<3)return null;
+   if(parts[0]==='contact')return {name:parts[1],property:parts[2],workbook:false};
+   if(parts.length!==4)return null;
+   return {name:parts[0],property:uiSummaryPropertyKey(parts[1])||parts[2],workbook:true};
   }catch{return null;}
  }
- function uiSummarySameOwner(a,b){return !!(a&&b&&a.name&&a.name===b.name&&a.units?.length&&b.units?.some(unit=>a.units.includes(unit)));}
+ function uiSummaryIdentity(person,name,logs){
+  const parts=uiSummaryPersonParts(person);
+  const pool=parts?.property?[parts.property]:(logs||[]).map(log=>uiSummaryPropertyKey(log.unit)||log.parcel);
+  return {person:String(person||''),name:uiSummaryNormalize(parts?.name||name),
+   units:[...new Set((logs||[]).map(log=>uiSummaryUnit(log.unit||log.parcel)).filter(Boolean))].sort(),
+   properties:[...new Set(pool.map(uiSummaryPropertyKey).filter(Boolean))].sort()};
+ }
+ function uiSummaryLegacyIdentity(key){
+  try{
+   const [,person]=JSON.parse(key),parts=uiSummaryPersonParts(person);
+   return parts?uiSummaryIdentity(person,parts.name,[]):null;
+  }catch{return null;}
+ }
+ const uiSummaryRosterIdentityCache=new WeakMap();
+ function uiSummaryRosterCount(site,identity){
+  const ex=site?.excelStats;
+  if(!ex||!Array.isArray(ex.people)||!identity?.name)return null;
+  let keys=uiSummaryRosterIdentityCache.get(ex);
+  if(!keys){
+   keys=new Map();
+   for(const p of [...ex.people,...(ex.nonMembers?.people||[])]){
+    const name=uiSummaryNormalize(p.name);
+    const property=uiSummaryPropertyKey(p.unit)||uiSummaryPropertyKey(p.parcel);
+    const k=JSON.stringify([name,property]);keys.set(k,(keys.get(k)||0)+1);
+   }
+   uiSummaryRosterIdentityCache.set(ex,keys);
+  }
+  const props=identity.properties?.length?identity.properties:[''];
+  return props.reduce((sum,property)=>sum+(keys.get(JSON.stringify([identity.name,property]))||0),0);
+ }
+ function uiSummarySameOwner(a,b){return !!(a&&b&&a.name&&a.name===b.name&&a.properties?.length===1&&b.properties?.length===1&&a.properties[0]===b.properties[0]);}
  let uiSummaryIndex=new WeakMap();let uiSummaryIndexQueued=false;
  function uiContactLogIndex(site){
   if(uiSummaryIndex.has(site))return uiSummaryIndex.get(site);
@@ -34887,6 +34944,8 @@ function uiReportComparisonMarkup(logs,minimum=2){
   return entries;
  }
  function uiLatestContactSummary(target){
+  const candidates=uiSummaryRosterCount(target.site,target.identity);
+  if(candidates>1)return undefined; // Ambiguous same name + unit; no row-number guessing.
   const admin=uiContactSummaryIdentity(),direct=admin?uiContactSummaryCache.get(target.key):null;
   const imported=target.site?.contactSummaryViews?.find(item=>item.key===target.key&&item.value?.fileSourceVersion&&item.value?.text);
   if(direct?.value?.text&&direct.version===target.version&&(!imported||String(direct.value.savedAt||'')>String(imported.value.savedAt||'')))return direct;
@@ -34897,11 +34956,14 @@ function uiReportComparisonMarkup(logs,minimum=2){
   const exact=entries.get(target.key);
   if(imported&&String(imported.value.savedAt||'')>=String(exact?.value?.savedAt||''))return imported;
   if(exact){const shared=target.site?.contactSummaryViews?.find(item=>item.key===target.key&&item.version===target.version);return exact.version===target.version?exact:shared||exact;}
-  // Legacy IDs can change after a workbook upload. Only use a unique match of
-  // both exact normalized name AND unit; never match by name or room alone.
+  // A changed No or moved row must never move a saved summary to another person.
+  // A fallback requires present, unique roster evidence for name + property.
+  if(candidates!==1||!target.identity?.properties?.length)return undefined;
   const matches=[...entries.values()].filter(item=>{
    let pair;try{pair=JSON.parse(item.key);}catch{return false;}
-   return String(pair[0])===String(target.site.id)&&uiSummarySameOwner(target.identity,item.identity||item.value?.identity||uiSummaryLegacyIdentity(item.key));
+   const saved=item.identity||item.value?.identity,legacy=uiSummaryLegacyIdentity(item.key);
+   const identity=saved?.properties?.length?saved:legacy;
+   return String(pair[0])===String(target.site.id)&&uiSummarySameOwner(target.identity,identity);
   });
   const texts=new Set(matches.map(item=>item.value.text));
   if(texts.size!==1)return undefined;
