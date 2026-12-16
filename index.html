@@ -35751,6 +35751,9 @@ function uiReportComparisonMarkup(logs,minimum=2){
   const file=make('input');file.type='file';file.accept='.json,application/json';file.hidden=true;
   const include=make('input');include.type='checkbox';const includeLabel=make('label','전체 인원 포함');includeLabel.prepend(include);
   const digest=make('div','','ui-contact-file-changes');digest.setAttribute('aria-live','polite');
+  const selectionBar=make('div','','ui-contact-file-selection');
+  selectionBar.setAttribute('role','group');selectionBar.setAttribute('aria-label','반영할 요약 선택');
+  const selectionCount=make('span','','ui-contact-file-selection-count');selectionCount.setAttribute('aria-live','polite');
   const reviewKey='summary:'+office+':'+site.id;
   let busy=false,sequence=0;const token=identity.token;const displayed=[];let reviewFile=null;
   function signalReview(n){
@@ -35772,7 +35775,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
   const upload=uxButton('요약 파일 올리기',()=>{if(allowed()&&!busy)file.click();},'btn btn-primary');
   const save=uxButton('선택한 요약 저장',async()=>{
    if(!allowed()||busy)return;
-   const selected=displayed.filter(r=>r.check.checked);
+   const selected=displayed.filter(r=>r.check.checked&&!r.check.disabled);
    if(!selected.length)return;
    if(selected.some(r=>!r.input.value.trim()||r.input.value.trim().length>2500)){status.textContent='선택한 요약의 내용을 입력해 주세요.';return;}
    const baseline=site.contactSummaryViews,next=new Map((baseline||[]).map(e=>[e.key,e]));
@@ -35785,7 +35788,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
     await bfSaveField(site,'contactSummaryViews',baseline,[...next.values()],(remote,fresh)=>{
      if(!allowed())throw Error('로그인 또는 선택 현장이 바뀌었어요. 다시 열어 주세요.');
      const own=remote.excelStats;
-     const workbook=own?.source==='excel-master'?smContactHistoryLedger(own):smExcel(site);
+     const workbook=own?.source==='excel-master'?smContactHistoryLedger(ffIdentityProject(remote,own)):smExcel(site);
      if(!own&&workbook){
       const localMatches=miPairs().filter(v=>v.site.excelStats?.source==='excel-master'&&smSiteLogicalKey(v.site.name)===smSiteLogicalKey(site.name));
       const peers=(Object.values(fresh.offices||{}).flat()).filter(s=>s.excelStats?.source==='excel-master'&&smSiteLogicalKey(s.name)===smSiteLogicalKey(site.name));
@@ -35804,10 +35807,24 @@ function uiReportComparisonMarkup(logs,minimum=2){
    }catch(error){status.textContent=error.message||'저장하지 못했어요. 다시 시도해 주세요.';}
    finally{busy=false;switchButtons();}
   },'btn btn-primary');
+  const eligibleRows=()=>displayed.filter(r=>r.check.dataset.saved!=='1');
+  function setSelection(checked){
+   if(!allowed()||busy)return;
+   for(const r of eligibleRows())r.check.checked=checked;
+   switchButtons();
+  }
+  const selectAll=uxButton('전체 선택',()=>setSelection(true),'btn btn-ghost');
+  const clearAll=uxButton('선택 해제',()=>setSelection(false),'btn btn-ghost');
+  selectionBar.append(selectAll,clearAll,selectionCount);
   function switchButtons(){
    download.disabled=upload.disabled=include.disabled=busy;
    for(const r of displayed){r.check.disabled=r.input.disabled=busy||r.check.dataset.saved==='1';}
-   save.disabled=busy||!displayed.some(r=>r.check.checked&&!r.check.disabled);
+   const eligible=eligibleRows(),selected=eligible.filter(r=>r.check.checked).length;
+   selectionBar.hidden=!eligible.length;
+   selectionCount.textContent='선택 '+selected.toLocaleString('ko-KR')+' / '+eligible.length.toLocaleString('ko-KR')+'명';
+   selectAll.disabled=busy||selected===eligible.length;
+   clearAll.disabled=busy||!selected;
+   save.disabled=busy||!selected;
   }
   async function preview(picked){
    const version=++sequence;if(!picked||!allowed()||busy)return;
@@ -35846,7 +35863,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
   top.append(download,upload,includeLabel);
   const fallback=make('details','','ui-contact-file-ai');fallback.append(make('summary','기존 AI 일괄 요약'),uxButton('AI 일괄 요약 열기 (비용 발생)',()=>{modal.close();uiOpenContactBulkSummary(site);},'btn btn-ghost'));
   const foot=make('div','','ui-contact-file-footer');foot.append(save);
-  h.append(top,file,status,digest,rows,foot,fallback);
+  h.append(top,file,status,digest,selectionBar,rows,foot,fallback);
   const modal=uxModal(site.name+' · 전체 한줄요약',h);modal.dialog.classList.add('ui-contact-file-modal');switchButtons();if(reviewInput)preview(reviewInput);
  }
 
@@ -62977,7 +62994,11 @@ body .ux-modal.ui-contact-file-modal{width:min(42rem, calc(100vw - 24px))!import
 .ui-contact-file{display:grid;gap:10px;font-size:13px;min-width:0}
 .ui-contact-file p{margin:0;overflow-wrap:anywhere}
 .ui-contact-file-count,.ui-contact-file details small{color:var(--text-sub,#655978)}
-.ui-contact-file-actions,.ui-contact-file-footer{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.ui-contact-file-actions,.ui-contact-file-footer,.ui-contact-file-selection{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.ui-contact-file-selection[hidden]{display:none!important}
+.ui-contact-file-selection .btn{min-height:32px;padding:5px 10px}
+.ui-contact-file-selection-count{margin-inline-start:auto;white-space:nowrap;font-weight:650;color:var(--text-sub,inherit)}
+
 .ui-contact-file-actions label,.ui-contact-file-rows summary label{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
 .ui-contact-file-actions label{padding:5px}
 .ui-contact-file-status:empty,.ui-contact-file-rows:empty{display:none}
