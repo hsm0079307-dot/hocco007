@@ -17017,13 +17017,21 @@ window.addEventListener('resize', ()=>{
 const ffWorkbookRows=new WeakMap();
 const ffN=v=>String(v??'').normalize('NFKC').replace(/\r\n?/g,'\n').trim();
 const ffKey=v=>ffN(v).toLowerCase().replace(/\s+/g,'');
+function ffExcelWorksheetOrder(rows){
+ // Source order, not No or the numerical apartment/unit order. Excel may
+ // insert a newly contacted owner between existing rows or renumber No.
+ return rows.map((p,i)=>({p,i,row:Number(p.sourceRow)||0}))
+  .sort((a,b)=>(a.row||Infinity)-(b.row||Infinity)||a.i-b.i).map(x=>x.p);
+}
 const ffOwnerKey=p=>JSON.stringify([ffKey(p.name),ffKey(p.unit),ffKey(p.parcel),ffKey(p.memberFlag)]);
 const ffReportKey=e=>JSON.stringify([ffKey(e.name),ffKey(e.unit),ffKey(e.parcel),ffKey(e.memberFlag),ffN(e.date),ffKey(ffN(e.manager).replace(/\s*(본부장|실장|팀장|부장|차장|과장|대리|사원|주임)$/,''))]);
 function ffExcelProjection(s){
  if(!s||typeof s!=='object')return {owners:new Map(),reports:new Map(),rawCounts:new Map(),signature:'',basis:'',date:''};
  if(ffWorkbookRows.has(s))return ffWorkbookRows.get(s);
  const owners=new Map(),reports=new Map(),rawCounts=new Map(),add=(map,key,val)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(val);};
- for(const p of [...(s.people||[]),...(s.nonMembers?.people||[])]){
+ const snapshotRows=ffExcelWorksheetOrder([...(s.people||[]),...(s.nonMembers?.people||[])]);
+ const rosterLayout=snapshotRows.map(p=>[ffOwnerKey(p),ffN(p.rosterNo),Number(p.sourceRow)||0]);
+ for(const p of snapshotRows){
   add(owners,ffOwnerKey(p),JSON.stringify([p.manager,p.role,p.contactMethod,p.todayContactMethod,p.dong,p.birthDate,p.personBirths,p.galleryTourStatus,p.loungeVisitStatus,p.note,p.specialNote].map(v=>typeof v==='object'?v:ffN(v))));
   const year=Number(s.importInfo?.year)||Number(String(s.syncedAt||'').slice(0,4));
   if(year>=2000&&year<=2100)for(const note of window.MemberExcelReports.datedNotes(p,year)){
@@ -17037,7 +17045,7 @@ function ffExcelProjection(s){
  const basis=JSON.stringify([serialize(owners),serialize(reports)]);
  const date=ffN(s.importInfo?.asOfDate);
  const totals=[s.totalOwners,s.contactedOwners,s.uncontactedOwners,s.todayContactedOwners,s.nonMembers?.totalOwners,s.nonMembers?.contactedOwners];
- const result={owners,reports,rawCounts,basis,date,signature:JSON.stringify([basis,date,s.importInfo?.scope,s.importInfo?.year,totals])};
+ const result={owners,reports,rawCounts,basis,date,signature:JSON.stringify([basis,rosterLayout,date,s.importInfo?.scope,s.importInfo?.year,s.importInfo?.schema,totals])};
  ffWorkbookRows.set(s,result);return result;
 }
 function ffExcelDiff(old,next){
@@ -17074,8 +17082,18 @@ async function ffDigest(value){
  return [...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 function ffHistory(s){return [...new Set([s?.importInfo?.verifiedFileHash,s?.importInfo?.fileHash,...(Array.isArray(s?.importInfo?.previousFileHashes)?s.importInfo.previousFileHashes:[])].filter(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))].slice(0,16);}
+function ffExcelImportHoldReasons(diff,oldFile=false){
+ // The selected new workbook is authoritative for imported roster/log data.
+ // Keep only stale snapshot checks here; concurrent-write checks are separate.
+ return [diff.older?'현재보다 이전 기준일':'',oldFile?'이전에 반영했던 파일':''].filter(Boolean);
+}
+function ffExcelImportDifferences(diff){
+ return [diff.missingOwners?'이번 파일에 없는 기존 명부 '+diff.missingOwners+'행':'',
+         diff.missingReports?'이번 파일에 없거나 비워진 기존 엑셀 일지 '+diff.missingReports+'건':'',
+         diff.review?'같은 대상·날짜의 기록 차이 '+diff.review+'곳':''].filter(Boolean);
+}
 function ffUploadMessage(diff){
- return '일지 신규 '+diff.added+' · 수정 '+diff.changed+' · 동일 '+diff.unchanged+' · 확인 '+(diff.review+diff.missingOwners+diff.missingReports);
+ return '일지 신규 '+diff.added+' · 수정 '+diff.changed+' · 동일 '+diff.unchanged;
 }
 function ffSignal(id,label,action){window.dispatchEvent(new CustomEvent('fieldflow:attention',{detail:{id,label,action,remove:!label}}));}
 const ffFollowKey='fieldflow:followups:v1',ffDraftKey='fieldflow:calendarDraft:v1',ffDoneKey='fieldflow:calendarDone:v1';
@@ -33055,7 +33073,7 @@ ead><body>
     if(site?._combinedContactStats)return site;
     const original=smExcel(site);if(!original)return site;
     const non=original.nonMembers||{},tag=(rows,prefix)=>(Array.isArray(rows)?rows:[]).map(row=>({...row,personId:prefix+String(miPersonKey(row)||''),memberFlag:prefix==='nonowner:'?'비':row.memberFlag||'',contactGroup:prefix==='nonowner:'?'비소유주':'소유주'}));
-    const people=[...tag(original.people,'owner:'),...tag(non.people,'nonowner:')];
+    const people=ffExcelWorksheetOrder([...tag(original.people,'owner:'),...tag(non.people,'nonowner:')]);
     const joined={...original,people,nonMembers:null,
       contactEvents:[...tag(original.contactEvents,'owner:'),...tag(non.contactEvents,'nonowner:')],
       reportEvents:[...tag(original.reportEvents,'owner:'),...tag(non.reportEvents,'nonowner:')],
@@ -34177,7 +34195,7 @@ async function miOpen(){
  <div class="mi-controls"><label class="mi-file">엑셀 파일 선택 <input id="miFiles" type="file" accept=".xlsx,.xls" multiple></label><label>이력 연도 <input id="miYear" type="number" min="2000" max="2100" value="${new Date().getFullYear()}"></label><label>금일 집계 기준일 <input id="miDate" type="date" value="${today}"></label></div>
  
  <div id="miStatus" role="status" aria-live="polite"></div><div id="miCards"></div>
- <div class="mi-actions"><button type="button" id="miApply" class="btn btn-primary" disabled>선택한 집계 반영</button></div>`;
+ <div class="mi-actions"><button type="button" id="miApply" class="btn btn-primary" disabled>선택한 엑셀로 반영</button></div>`;
  const modal=uxModal('조합원 엑셀 업로드',body);modal.dialog.classList.add('mi-modal');
  const el=id=>body.querySelector('#'+id),status=el('miStatus');
  const say=t=>{status.textContent=t};
@@ -34191,8 +34209,9 @@ async function miOpen(){
  function calculate(c){try{c.stats=miParser.parse(c,{year:el('miYear').value,asOfDate:el('miDate').value,scope:c.scope});c.error=''}catch(e){c.stats=null;c.error=e.message}}
  function detail(c){const x=c.stats;if(!x)return `<p class="mi-error">${esc(c.error)}</p>`;const old=pairs[c.target]?.site.excelStats;
  const diff=ffExcelDiff(old,x);
- const reasons=[diff.older?'현재보다 이전 기준일':'',diff.missingOwners?'기존 명부 누락 '+diff.missingOwners+'행':'',diff.missingReports?'기존 일지 누락 '+diff.missingReports+'건':'',diff.review?'일지 연결 확인 '+diff.review+'건':''].filter(Boolean);
- return `<div class="ff-import-status">${esc(diff.same?'변경 없음 · 다시 저장하지 않음':ffUploadMessage(diff))}</div>${reasons.length?`<p class="ff-import-warning">보류 · ${esc(reasons.join(' / '))}. 기존 자료를 유지합니다.</p>`:''}<div class="mi-metrics"><span>집계 대상 <b>${x.totalOwners.toLocaleString()}</b>행</span><span>누계 접촉 <b>${x.contactedOwners.toLocaleString()}</b>명</span><span>미접촉 <b>${x.uncontactedOwners.toLocaleString()}</b>명</span><span>접촉률 <b>${x.contactRate.toFixed(1)}%</b></span></div>
+ const reasons=ffExcelImportHoldReasons(diff,!!(c.fileHash&&ffHistory(old).includes(c.fileHash)&&c.fileHash!==(old?.importInfo?.verifiedFileHash||old?.importInfo?.fileHash)));
+ const differences=ffExcelImportDifferences(diff);
+ return `<div class="ff-import-status">${esc(diff.same?'변경 없음 · 다시 저장하지 않음':ffUploadMessage(diff))}</div>${reasons.length&&!diff.same?`<p class="ff-import-warning">보류 · ${esc(reasons.join(' / '))}. 기존 자료를 유지합니다.</p>`:''}${differences.length&&!diff.same?`<p class="mi-help"><b>기존과 달라요</b> · ${esc(differences.join(' / '))}. 반영하면 선택한 엑셀 내용이 기준이 됩니다.</p>`:''}<div class="mi-metrics"><span>집계 대상 <b>${x.totalOwners.toLocaleString()}</b>행</span><span>누계 접촉 <b>${x.contactedOwners.toLocaleString()}</b>명</span><span>미접촉 <b>${x.uncontactedOwners.toLocaleString()}</b>명</span><span>접촉률 <b>${x.contactRate.toFixed(1)}%</b></span></div>
  <p class="mi-help mi-gallery-check"><b>갤러리 · 참석 ${x.people.filter(p=>p.galleryTourStatus==='attended').length}명 · 예정 ${x.people.filter(p=>p.galleryTourStatus==='scheduled').length}명</b><br>예정 열: ${esc(c.schema.galleryScheduled===-1?'없음':Number.isInteger(c.schema.galleryScheduled)?c.schema.labels[c.schema.galleryScheduled]:(c.schema.galleryColumns||[]).filter(v=>v.status==='scheduled').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')} · 참석 열: ${esc(c.schema.galleryAttended===-1?'없음':Number.isInteger(c.schema.galleryAttended)?c.schema.labels[c.schema.galleryAttended]:(c.schema.galleryColumns||[]).filter(v=>v.status==='attended').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')}</p>
  <p class="mi-help mi-lounge-check"><b>라운지 · 참석 ${x.people.filter(p=>p.loungeVisitStatus==='attended').length}명 · 예정 ${x.people.filter(p=>p.loungeVisitStatus==='scheduled').length}명</b><br>예정 열: ${esc(c.schema.loungeScheduled===-1?'없음':Number.isInteger(c.schema.loungeScheduled)?c.schema.labels[c.schema.loungeScheduled]:(c.schema.loungeColumns||[]).filter(v=>v.status==='scheduled').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')} · 참석 열: ${esc(c.schema.loungeAttended===-1?'없음':Number.isInteger(c.schema.loungeAttended)?c.schema.labels[c.schema.loungeAttended]:(c.schema.loungeColumns||[]).filter(v=>v.status==='attended').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')}</p>
  <details class="mi-gallery-values"><summary>갤러리 원본 값과 판독 결과 확인</summary><div class="mi-table-wrap"><table><thead><tr><th>성명</th><th>열</th><th>원본 값</th><th>판독</th></tr></thead><tbody>${x.people.flatMap(p=>(p.gallerySourceValues||[]).map(v=>`<tr><td>${esc(p.name)}</td><td>${esc(v.column)}</td><td>${esc(v.raw)}</td><td>${v.result==='attended'?'참석':v.result==='scheduled'?'예정':'집계 제외'}</td></tr>`)).join('')||'<tr><td colspan="4">선택한 열에 기록된 값이 없습니다.</td></tr>'}</tbody></table></div></details>
@@ -34287,7 +34306,7 @@ async function miOpen(){
     const hash=c.fileHash||await ffDigest(ffExcelProjection(c.stats).basis);
     const previous=ffHistory(prev),head=prev?.importInfo?.verifiedFileHash||prev?.importInfo?.fileHash;
     const oldFile=hash&&previous.includes(hash)&&hash!==head;
-    const reasons=[diff.older?'이전 기준일':'',oldFile?'이전에 반영한 파일':'',diff.missingOwners?'기존 명부 누락 '+diff.missingOwners+'행':'',diff.missingReports?'기존 일지 누락 '+diff.missingReports+'건':'',diff.review?'동일 날짜 기록 연결 확인 '+diff.review+'건':''].filter(Boolean);
+    const reasons=ffExcelImportHoldReasons(diff,oldFile);
     if(reasons.length){hold(reasons.join(' / '));continue;}
     remote.excelStats={...c.stats,snapshotPolicy:'latest-workbook-only-v1',syncedAt:new Date().toISOString(),importInfo:{...c.stats.importInfo,importId,...(hash?{verifiedFileHash:hash}:{}),previousFileHashes:previous.filter(h=>h!==hash).slice(0,15)}};
     remote.ownerBirthDates=[...(c.stats.people||[]),...(c.stats.nonMembers?.people||[])].filter(p=>p.birthDate||p.personBirths?.length).map(p=>({personId:p.personId,name:p.name,unit:p.unit||p.parcel||'',...(p.birthDate?{birthDate:p.birthDate}:{}),...(p.personBirths?.length?{personBirths:p.personBirths}:{})}));
@@ -34299,7 +34318,11 @@ async function miOpen(){
     done.setAttribute('role','status');
     done.textContent='엑셀 업로드 · 반영 '+applied.length+' · 변경 없음 '+unchanged.length+' · 보류 '+held.length;
     body.append(done);const list=document.createElement('ul');
-    for(const row of applied){const li=document.createElement('li');li.textContent=row.p.site.name+' · 반영 완료 · '+ffUploadMessage(row.diff);list.append(li);ffSignal('excel:'+row.p.site.id);}
+    for(const row of applied){
+     const li=document.createElement('li'),differences=ffExcelImportDifferences(row.diff);
+     li.textContent=row.p.site.name+' · 반영 완료 (선택한 엑셀 기준) · '+ffUploadMessage(row.diff)+(differences.length?' · '+differences.join(' / '):'');
+     list.append(li);ffSignal('excel:'+row.p.site.id);
+    }
     for(const row of unchanged){const li=document.createElement('li');li.textContent=row.p.site.name+' · 기존과 동일해 다시 저장하지 않음';list.append(li);ffSignal('excel:'+row.p.site.id);}
     for(const row of held){const li=document.createElement('li');li.textContent=row.p.site.name+' · '+row.reason+' · 기존 기록 유지';list.append(li);ffSignal('excel:'+row.p.site.id,'엑셀 반영 확인 · '+row.p.site.name,()=>void miOpen());}
     body.append(list);
