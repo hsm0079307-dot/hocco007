@@ -20593,6 +20593,30 @@ function rcTidyFreeRelationship(original){
  for(const n of moved)Object.assign(n,{manualPosition:true,rowId:'',rowLeft:null,rowWidth:null,rowSlot:null});
  return {data,moved:moved.length};
 }
+const RC_REPORT_CARD_PREFIX='report-placement:';
+function rcReportCardKey(name){return RC_REPORT_CARD_PREFIX+rcNativeKeyString(name);}
+function rcReportCardBlocked(data,name){return (data.excludedSources||[]).includes(rcReportCardKey(name));}
+function rcReportCardIsGenerated(n){return n?.kind==='person'&&n.sourceKey===rcReportCardKey(n.name)&&String(n.id).startsWith('rc-report-card-');}
+function rcExistingSpouseCard(data,name){
+ const k=rcNativeKeyString(name);if(!/^[가-힣]{2,5}[A-Za-z]?$/.test(k))return null;
+ const relation='(?:남편|부인|아내|배우자|남편분|부인분|아내분)';const sep='[\\s·:：/()（）\\[\\]-]*';
+ const re=new RegExp('(?:^|[^가-힣a-zA-Z0-9])(?:'+relation+sep+k+'|'+k+sep+relation+')(?=$|[^가-힣a-zA-Z0-9]|(?:님|씨)(?=$|[^가-힣a-zA-Z0-9]))');
+ const hits=data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&!rcReportCardIsGenerated(n)&&rcNativeKeyString(n.name)!==k&&re.test([n.name,n.memo].join(' ')));
+ return hits.length===1?hits[0]:null;
+}
+function rcHideReportCardCandidate(chart,node){
+ const key=rcReportCardKey(node.name);
+ const existing=chart.nodes.find(n=>n.id===node.id);
+ if(existing){
+  if(!rcReportCardIsGenerated(existing)||existing.role||existing.displayRole||existing.manager||existing.unit||existing.memo||existing.personId||existing.parentId||existing.important||
+     chart.nodes.some(n=>n.parentId===existing.id)||
+     chart.relations.some(r=>(r.from===existing.id||r.to===existing.id)&&(r.manual||!String(r.id).startsWith('rc-native-report-'))))
+   throw Error('이 카드에 직접 입력한 정보나 연결선이 있어요. 카드를 확인한 뒤 정리해 주세요.');
+  chart.nodes=chart.nodes.filter(n=>n!==existing);
+  chart.relations=chart.relations.filter(r=>r.from!==existing.id&&r.to!==existing.id);
+ }
+ chart.excludedSources=[...new Set([...(chart.excludedSources||[]),key])];
+}
 function rcContentPlacement(original,bank,pilot=false){
   const data=rcClone(original), old=new Set(data.nodes.map(n=>n.id)), all=[...bank].filter(e=>e.fromName&&e.toName&&rcNativeRelationKind(e)), items=new Map(), degree=new Map();
   const alias=new Map();
@@ -20600,7 +20624,7 @@ function rcContentPlacement(original,bank,pilot=false){
     const names=rcNativeNameParts(n.name).filter(s=>s===rcNativeKeyString(rcCardName(n))||/^[가-힣]{2,4}[A-Za-z]?$/.test(s));
     for(const name of names){if(!alias.has(name))alias.set(name,[]);alias.get(name).push(n);}
   }
-  const nameKey=rcNativeKeyString, excluded=k=>(data.excludedSources||[]).some(x=>x.includes('"'+k+'"')||x.includes('"'+k+'['));
+  const nameKey=rcNativeKeyString, excluded=k=>rcReportCardBlocked(data,k)||(data.excludedSources||[]).some(x=>x.includes('"'+k+'"')||x.includes('"'+k+'['));
   const live=name=>{const a=alias.get(nameKey(name))||[];return a.length===1&&!a[0].hidden&&!a[0].contextOnly?a[0]:null;};
   const able=name=>live(name)||(!alias.has(nameKey(name))&&!excluded(nameKey(name)));
   for(const e of all)if(able(e.fromName)&&able(e.toName)){
@@ -20970,6 +20994,7 @@ function rcPlanNativeRelations(data,bank){
    const type=rcNativeRelationKind(e);if(!e?.fromName||!e?.toName||!type)continue;
    const from=find(e.fromName),to=find(e.toName);
    if(!from||!to){
+     if((!from&&rcReportCardBlocked(data,e.fromName))||(!to&&rcReportCardBlocked(data,e.toName)))continue;
      if(!from)missing.add(e.fromName);
      if(!to)missing.add(e.toName);
      continue;
@@ -21468,8 +21493,24 @@ function renderRelationshipChart(site,free=false){
     if(highlightPane.innerHTML!==text)highlightPane.innerHTML=text;
     highlightPane.hidden=!lines.length;
   }
-  let showDuplicates=false;
-  function paint(){const rcDrawing=rcFontPreviewDrawing(nativeDisplayData());nativeState();const focusView=focusDrawing(rcDrawing);renderKeyRelations();const duplicateButton=root.querySelector('[data-rc-duplicate-check]');const duplicateGroups=showDuplicates?rcRepeatedNames(data.nodes):[];const duplicateIds=new Set(duplicateGroups.flatMap(([,cards])=>cards.map(card=>card.id)));if(duplicateButton){duplicateButton.setAttribute('aria-pressed',String(showDuplicates));duplicateButton.textContent=showDuplicates?(duplicateIds.size?'중복 확인 끄기 ('+duplicateIds.size+')':'중복 없음 · 끄기'):'중복 확인';}const fold=root.querySelector('.rc-roster-fold');if(fold){fold.hidden=rcProtectedSite(site)||data.rosterMode!=='fold'||!data.rosterHiddenIds?.length;const toggle=fold.querySelector('[data-rc-roster-expand]');toggle.textContent='담당 없는 일반 대의원 '+(data.rosterHiddenIds?.length||0)+'명 '+(data.rosterExpanded?'접기':'펼치기');toggle.setAttribute('aria-expanded',String(!!data.rosterExpanded));}root.querySelector(".rc-reader").innerHTML=rcGroupsMarkup(rcDrawing,selectedId,admin,focusView);root.querySelector('.rc-reader').style.setProperty('--rc-total-cols',rcCardColumns(data).reduce((a,b)=>a+b,0));const labelControl=root.querySelector('[data-rc-committee-label]');if(labelControl){const labels=[...new Set(['정사위원','임대의원',rcGroupLabel(data,'committee')])];labelControl.innerHTML=labels.map(label=>'<option value="'+escapeHtml(label)+'">'+escapeHtml(label)+'</option>').join('');labelControl.value=rcGroupLabel(data,'committee');}readerScale();root.setAttribute("data-rc-mobile-moving",String(mobileMoving));preview.innerHTML=rcSvg(site,rcDrawing,{interactive:admin&&(!narrow()||mobileMoving),focusId:focusView,selectedId,selectedGroup,selectedIds:[...selection],routeSelection:free&&selectedPart.startsWith('ai:')?selectedPart.slice(3):null,duplicateIds,guides:guideLines,marquee,cardDrop:drag?.drop});const svg=preview.querySelector('svg');const page=rcPage(data),scale=zoom==='fit'?fitWorkspaceScale(page):zoom;svg.style.setProperty('--rc-sheet-width',(page.width*scale)+'px');svg.style.setProperty('--rc-sheet-height',(page.height*scale)+'px');root.querySelector('.rc-stage').style.setProperty('--rc-stage-height',Math.max(240,Math.min(650,page.height*scale+80))+'px');root.querySelector('[data-rc-zoom-label]').textContent=Math.round(scale*100)+'%';if(root.classList.contains('rc-phone-tidy')){root.querySelector('[data-rc-mobile-fit]').setAttribute('aria-pressed',String(zoom==='fit'));root.querySelector('[data-rc-mobile-read]').setAttribute('aria-pressed',String(zoom!=='fit'));}const font=root.querySelector('[data-rc-font]'),paper=root.querySelector('[data-rc-paper]');if(font)font.value=data.fontFamily;if(paper)paper.value=data.paperColor;const paperStyle=root.querySelector('[data-rc-paper-style]');if(paperStyle)paperStyle.value=data.paperStyle||'solid';root.querySelector('[data-rc-print-orientation]').value=data.printOrientation;buttons();s7Refresh();root.querySelector('.rc-ws-view [data-rc-workspace-fit]')?.setAttribute('aria-pressed',String(zoom==='fit'));}
+  let showDuplicates=false,recentNativeCards=new Set(),recentNativeTimeout=0;
+  function paintNewNativeCards(svg){
+    if(!free||!recentNativeCards.size||!svg)return;
+    for(const id of recentNativeCards){
+      const g=svg.querySelector('[data-rc-node="'+CSS.escape(id)+'"]'),node=data.nodes.find(n=>n.id===id);
+      if(!g||!node)continue;
+      const ns='http://www.w3.org/2000/svg',badge=document.createElementNS(ns,'g');
+      badge.classList.add('rc-newly-assigned');badge.setAttribute('transform','translate('+(node.x+node.w-41)+' '+(node.y-7)+')');badge.setAttribute('pointer-events','none');
+      const bg=document.createElementNS(ns,'rect');for(const [k,v] of Object.entries({width:43,height:16,rx:5}))bg.setAttribute(k,v);
+      const text=document.createElementNS(ns,'text');text.setAttribute('x',21.5);text.setAttribute('y',11.4);text.textContent='새 배정';
+      badge.append(bg,text);g.setAttribute('data-newly-assigned','');g.append(badge);
+    }
+  }
+  function highlightNativeCards(ids){
+    recentNativeCards=new Set(ids);clearTimeout(recentNativeTimeout);
+    if(ids.length)recentNativeTimeout=setTimeout(()=>{recentNativeCards.clear();if(root.isConnected)paint();},12000);
+  }
+  function paint(){const rcDrawing=rcFontPreviewDrawing(nativeDisplayData());nativeState();const focusView=focusDrawing(rcDrawing);renderKeyRelations();const duplicateButton=root.querySelector('[data-rc-duplicate-check]');const duplicateGroups=showDuplicates?rcRepeatedNames(data.nodes):[];const duplicateIds=new Set(duplicateGroups.flatMap(([,cards])=>cards.map(card=>card.id)));if(duplicateButton){duplicateButton.setAttribute('aria-pressed',String(showDuplicates));duplicateButton.textContent=showDuplicates?(duplicateIds.size?'중복 확인 끄기 ('+duplicateIds.size+')':'중복 없음 · 끄기'):'중복 확인';}const fold=root.querySelector('.rc-roster-fold');if(fold){fold.hidden=rcProtectedSite(site)||data.rosterMode!=='fold'||!data.rosterHiddenIds?.length;const toggle=fold.querySelector('[data-rc-roster-expand]');toggle.textContent='담당 없는 일반 대의원 '+(data.rosterHiddenIds?.length||0)+'명 '+(data.rosterExpanded?'접기':'펼치기');toggle.setAttribute('aria-expanded',String(!!data.rosterExpanded));}root.querySelector(".rc-reader").innerHTML=rcGroupsMarkup(rcDrawing,selectedId,admin,focusView);root.querySelector('.rc-reader').style.setProperty('--rc-total-cols',rcCardColumns(data).reduce((a,b)=>a+b,0));const labelControl=root.querySelector('[data-rc-committee-label]');if(labelControl){const labels=[...new Set(['정사위원','임대의원',rcGroupLabel(data,'committee')])];labelControl.innerHTML=labels.map(label=>'<option value="'+escapeHtml(label)+'">'+escapeHtml(label)+'</option>').join('');labelControl.value=rcGroupLabel(data,'committee');}readerScale();root.setAttribute("data-rc-mobile-moving",String(mobileMoving));preview.innerHTML=rcSvg(site,rcDrawing,{interactive:admin&&(!narrow()||mobileMoving),focusId:focusView,selectedId,selectedGroup,selectedIds:[...selection],routeSelection:free&&selectedPart.startsWith('ai:')?selectedPart.slice(3):null,duplicateIds,guides:guideLines,marquee,cardDrop:drag?.drop});const svg=preview.querySelector('svg');paintNewNativeCards(svg);const page=rcPage(data),scale=zoom==='fit'?fitWorkspaceScale(page):zoom;svg.style.setProperty('--rc-sheet-width',(page.width*scale)+'px');svg.style.setProperty('--rc-sheet-height',(page.height*scale)+'px');root.querySelector('.rc-stage').style.setProperty('--rc-stage-height',Math.max(240,Math.min(650,page.height*scale+80))+'px');root.querySelector('[data-rc-zoom-label]').textContent=Math.round(scale*100)+'%';if(root.classList.contains('rc-phone-tidy')){root.querySelector('[data-rc-mobile-fit]').setAttribute('aria-pressed',String(zoom==='fit'));root.querySelector('[data-rc-mobile-read]').setAttribute('aria-pressed',String(zoom!=='fit'));}const font=root.querySelector('[data-rc-font]'),paper=root.querySelector('[data-rc-paper]');if(font)font.value=data.fontFamily;if(paper)paper.value=data.paperColor;const paperStyle=root.querySelector('[data-rc-paper-style]');if(paperStyle)paperStyle.value=data.paperStyle||'solid';root.querySelector('[data-rc-print-orientation]').value=data.printOrientation;buttons();s7Refresh();root.querySelector('.rc-ws-view [data-rc-workspace-fit]')?.setAttribute('aria-pressed',String(zoom==='fit'));}
   function selectEvery(){
     if(busy||!rcAdmin())return;
     selection=new Set(data.nodes.filter(n=>!n.hidden&&['person','title'].includes(n.kind)).map(n=>n.id));
@@ -21522,6 +21563,52 @@ function renderRelationshipChart(site,free=false){
       card.append(subject,proof,from.wrap,to.wrap,button,statusLine);list.append(card);
     }
   }
+  function showNativeCardDecisions(result){
+    const panel=nativePanel.querySelector('[data-native-card-decisions]'),list=panel.querySelector('ul');
+    const hidden=nativePanel.querySelector('[data-native-hidden-cards]'),hiddenList=hidden.querySelector('ul');
+    const previousIds=new Set(data.nodes.map(n=>n.id));
+    list.replaceChildren();hiddenList.replaceChildren();
+    function renderItem(n,existing,spouse){
+      const li=document.createElement('li'),t=document.createElement('span'),button=document.createElement('button');
+      t.textContent=n.name+(spouse?' · '+spouse.name+' 카드 비고에 이미 표시':'');
+      button.type='button';button.textContent='× 다시 안 보기';button.dataset.nativeSkipCard=n.id;
+      button.setAttribute('aria-label',n.name+' 다시 안 보기');
+      button.onclick=()=>{
+        if(!rcAdmin()||busy)return;
+        if(existing&&!confirm(n.name+' 자동 생성 카드와 그 카드의 자동 연결만 정리할까요? 기존 인물 카드는 그대로 둡니다.'))return;
+        const next=rcClone(data);
+        try{rcHideReportCardCandidate(next,n);rcValidate(next);}
+        catch(e){status.textContent=e.message;return;}
+        const oldSelect=selectedId;
+        change(()=>{data=next;
+          if(!data.nodes.some(n=>n.id===oldSelect)){selection.clear();selectedId=null;}
+          nativeRepaint();
+        });
+        runNativeReview();status.textContent=n.name+' 별도 후보 숨김 · 관계도 저장 전';
+      };
+      li.append(t,button);list.append(li);
+    }
+    for(const n of result.data.nodes.filter(n=>!previousIds.has(n.id)&&rcReportCardIsGenerated(n)))renderItem(n,false,rcExistingSpouseCard(data,n.name));
+    // Candidates already placed by the report review can be corrected here,
+    // but only suggest cleanup when an exact spouse note is present.
+    for(const n of data.nodes.filter(n=>!n.hidden&&rcReportCardIsGenerated(n))){
+      const spouse=rcExistingSpouseCard(data,n.name);if(spouse)renderItem(n,true,spouse);
+    }
+    panel.hidden=!list.childElementCount;
+    const keys=(data.excludedSources||[]).filter(k=>k.startsWith(RC_REPORT_CARD_PREFIX));
+    hidden.hidden=keys.length===0;
+    hidden.querySelector('summary').textContent='숨긴 후보 '+keys.length+'명';
+    for(const key of keys){
+      const li=document.createElement('li'),t=document.createElement('span'),b=document.createElement('button');
+      t.textContent=key.slice(RC_REPORT_CARD_PREFIX.length);b.type='button';b.textContent='후보 다시 보기';
+      b.setAttribute('aria-label',t.textContent+' 후보 다시 보기');
+      b.onclick=()=>{if(!rcAdmin()||busy)return;
+        change(()=>{data.excludedSources=data.excludedSources.filter(k=>k!==key);nativeRepaint();});
+        runNativeReview();status.textContent=t.textContent+' 후보 숨김 해제 · 관계도 저장 전';
+      };
+      li.append(t,b);hiddenList.append(li);
+    }
+  }
   function runNativeReview(){
     if(!rcAdmin()||busy)return;
     nativeOpen=true;nativeOn=false;nativeReview=null;
@@ -21559,6 +21646,7 @@ function renderRelationshipChart(site,free=false){
         li.append(title,note);list.append(li);
       }
       list.hidden=!list.childElementCount;
+      showNativeCardDecisions(result);
     }catch(error){nativeReviewStatus='보고서 확인을 마치지 못했어요 · '+error.message;}
     paint();
     if(narrow()){const mobile=root.querySelector('.rc-mobile-edit-menu');if(mobile)mobile.open=false;requestAnimationFrame(()=>nativePanel.scrollIntoView({block:'nearest'}));}
@@ -21613,6 +21701,11 @@ function renderRelationshipChart(site,free=false){
     root.querySelector('.rc-workspace').before(nativePanel);
     const reviewList=document.createElement('ul');reviewList.dataset.nativeReviewList='';reviewList.hidden=true;
     nativePanel.querySelector('[data-native-count]').after(reviewList);
+    const cardDecisions=document.createElement('div');cardDecisions.dataset.nativeCardDecisions='';cardDecisions.hidden=true;
+    cardDecisions.innerHTML='<strong>별도 카드 검토</strong><ul></ul>';
+    const hiddenCards=document.createElement('details');hiddenCards.dataset.nativeHiddenCards='';hiddenCards.hidden=true;
+    hiddenCards.innerHTML='<summary>숨긴 후보</summary><ul></ul>';
+    reviewList.after(cardDecisions,hiddenCards);
     const rosterCheck=document.createElement('details');rosterCheck.dataset.nativeRosterCheck='';rosterCheck.hidden=true;
     rosterCheck.innerHTML='<summary>명부 비고 확인 필요</summary><ul class="rc-unresolved-note-list"></ul>';reviewList.after(rosterCheck);
     const homonyms=document.createElement('details');homonyms.dataset.nativeHomonyms='';homonyms.hidden=true;
@@ -21659,9 +21752,10 @@ function renderRelationshipChart(site,free=false){
       if(!rcAdmin()||busy||!nativeReview)return;
       if(nativeReview.stamp!==JSON.stringify(data)){runNativeReview();return;}
       const {result}=nativeReview;nativeReview=null;nativeOn=false;rcFocusEnabled=false;rcFocusId=null;
+      const previously=new Set(data.nodes.map(n=>n.id));highlightNativeCards(result.data.nodes.filter(n=>!previously.has(n.id)).map(n=>n.id));
       nativeReviewStatus='새 카드 '+result.added+'명 · 관계 '+result.links+'건 반영 · 관계도 저장 전';
       nativePanel.querySelector('[data-native-review-list]').hidden=true;
-      change(()=>{data=result.data;nativeRepaint();});status.textContent=nativeReviewStatus;
+      change(()=>{data=result.data;nativeRepaint();});showNativeCardDecisions({data});status.textContent=nativeReviewStatus;
     };
     nativePanel.querySelector('.rc-native-report-controls').append(fill);
     nativePanel.querySelector('[data-native-toggle]').closest('label').hidden=true;
@@ -21927,6 +22021,17 @@ function renderRelationshipChart(site,free=false){
       const n=current(),part=selectedPart;
       if(free&&part==='sheet-heading'){const h=inspector.querySelector('h4');if(h)h.textContent='관계도 제목';const field=inspector.querySelector('fieldset');if(field){const d=document.createElement('details');d.className='rc-edit-fold';d.innerHTML='<summary>범례 설정</summary>';field.before(d);d.append(field);}}
       if(n?.kind==='person'&&selection.size===1&&part==='node'){
+        if(free&&rcReportCardIsGenerated(n)){
+          const hide=uxButton('× 다시 안 보기',()=>{
+            if(!rcAdmin()||busy||!confirm(n.name+' 자동 생성 카드만 정리하고, 다음 업데이트에서 별도 후보로 숨길까요?'))return;
+            const next=rcClone(data);
+            try{rcHideReportCardCandidate(next,n);rcValidate(next);}catch(e){status.textContent=e.message;return;}
+            change(()=>{data=next;selectedId=null;selection.clear();nativeRepaint();});
+            if(nativeOpen)runNativeReview();
+            status.textContent=n.name+' 별도 후보 숨김 · 관계도 저장 전';
+          },'btn rc-hide-generated-card');
+          hide.setAttribute('aria-label',n.name+' 선택 카드 다시 안 보기');inspector.prepend(hide);
+        }
         if(n.unit&&/^\d{2,4}-\d{1,5}$/.test(n.unit)){
           const unit=document.createElement('p');unit.className='rc-verified-unit';unit.textContent='동·호수 '+n.unit;
           const row=inspector.querySelector('.rc-simple-two');if(row)row.after(unit);
@@ -57488,6 +57593,18 @@ html body.ux383 .person-search-modal .person-search-query-field>.person-search-s
  html body.ux383 .person-search-modal .person-search-chips{margin-bottom:4px!important;max-height:48px;overflow:auto}
  html body.ux383 .person-search-modal .person-search-count{margin-bottom:4px!important}
 }
+</style><style id="relationship-candidate-decisions-1217">
+ .rc-app [data-native-card-decisions],.rc-app [data-native-hidden-cards]{margin-top:7px}
+ .rc-app :is([data-native-card-decisions],[data-native-hidden-cards]) ul{list-style:none;margin:3px 0 0;padding:0;max-height:180px;overflow:auto}
+ .rc-app :is([data-native-card-decisions],[data-native-hidden-cards]) li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--line,#e5dded)}
+ html body.theme-dark .rc-app .rc-native-review-visible button:not(:disabled){color:#efe7fb!important;background:#372b4a!important;border-color:#65527c!important}
+ html body.theme-dark .rc-app .rc-native-review-visible button:not(:disabled):hover{background:#4b3868!important}
+ html body.theme-dark .rc-app .rc-native-review-visible button:disabled{color:#aaa0b7!important;background:#30283b!important}
+ .rc-app .rc-preview [data-newly-assigned]>.rc-node-frame{stroke:#864bd1!important;stroke-opacity:1!important;stroke-width:2.5!important;animation:rcNewAssignment 1s ease-in-out 2}
+ .rc-app .rc-preview .rc-newly-assigned rect{fill:#6634a1}
+ .rc-app .rc-preview .rc-newly-assigned text{fill:white!important;font-size:10px!important;font-weight:750!important;text-anchor:middle;paint-order:normal}
+ @keyframes rcNewAssignment{50%{stroke-width:4;filter:drop-shadow(0 0 2px #9f6ce5)}}
+ @media(prefers-reduced-motion:reduce){.rc-app .rc-preview [data-newly-assigned]>.rc-node-frame{animation:none}}
 </style></body>
 </html>
 
