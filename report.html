@@ -533,7 +533,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       <div class="toolbar-spacer"></div>
       <button class="btn btn-ghost" id="copyBtn">요약 복사</button>
       <button class="btn btn-ghost" id="downloadBtn">TXT 저장</button>
-      <button class="btn btn-ghost" id="printBtn" onclick="window.print()">인쇄 / PDF</button>
+      <button class="btn btn-ghost" id="printBtn">인쇄 / PDF</button>
       <button class="btn btn-danger-soft" id="clearBtn" title="현재 화면을 비우고 새 파일 시작">초기화</button>
     </div>
     <div id="reportPastePanel" hidden>
@@ -2240,6 +2240,27 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
       return '<article class="structured-person builder-person"><b><span class="speaker-rank">'+(i+1)+'</span><button type="button" class="builder-author-link" data-author="'+escapeHtml(record.name)+'">'+escapeHtml(record.name)+'</button> <small>('+record.count+'회 발언)</small>'+stanceBadges(person)+'</b>'+(person?oneLineHtml(person):'')+(!person?'<button class="btn builder-one-line-action" type="button" data-author-summary="'+escapeHtml(record.name)+'">요약하기</button>':'')+'<details class="builder-evidence"><summary>관련 원문 '+messages.length+'건 보기</summary>'+evidence.map(row=>'<div class="builder-source"><time>'+escapeHtml(reportDateOptionLabel(row.date))+' '+String(row.hour??0).padStart(2,'0')+':'+String(row.min??0).padStart(2,'0')+'</time><p>'+highlightedReportText(row.text)+'</p></div>').join('')+'</details></article>';
     }).join('')+(matches.length?'':'<p class="r-empty">해당 시공사를 언급한 발언이 없습니다.</p>');
   }
+
+  window.reportOnePrintData1218=function(){
+    const room=rooms.find(r=>r.id===activeRoom),all=activeRoom==='all';
+    const raw=(all?rooms.flatMap(periodRows):reportSourceRows()).filter(r=>r&&r.date);
+    const brief=raw.map(r=>({name:r.name,text:r.text,iso:reportDateIso(r.date),hour:r.hour,min:r.min}));
+    const selected=typeof selectedAuthor==='string'?selectedAuthor:'', author=all?'':selected;
+    const current=author?brief.filter(r=>r.name===author):brief;
+    const rows=current.map(({iso,hour,min})=>({iso,hour,min}));
+    const issue=p=>({title:p.title||p.category||'이슈',tag:p.category||'',meta:p.date?reportDateIso(p.date):'',body:String(p.summary||'')});
+    const summary=all?null:getStructuredReport(raw);
+    const selectedRoom=all?'':[room?.title==='관리자 메모'?'':room?.title,author].filter(Boolean).join(' · ');
+    const issueData=summary?.issues?.filter(p=>!author||p.sources?.some(s=>s.name===author)).map(issue)||[];
+    const recent=current.filter(r=>usefulReportText(r.text)).sort((a,b)=>String(b.iso).localeCompare(String(a.iso))||b.hour-a.hour||b.min-a.min).slice(0,5).map(r=>({title:r.name,meta:r.iso+' '+String(r.hour).padStart(2,'0')+':'+String(r.min).padStart(2,'0'),body:r.text}));
+    const roomData=all?(window.__roomsDigests||[]).filter(x=>x?.rows?.length).map(x=>({name:String(x.room?.title||'단톡방'),issues:(x.points||[]).filter(k=>k?.summary).map(k=>({title:k.title,body:k.summary}))})).filter(x=>x.issues.length):[];
+    const records=speakerRecords(author?raw.filter(r=>r.name===author):raw);
+    const selectedPattern=all?null:selectedBuilderPattern();
+    const matches=records.map(r=>({r,evidence:r.messages.filter(m=>selectedPattern?selectedPattern.test(m.text):builders.some(([,,p])=>p.test(m.text))).sort((a,b)=>rowOrder(b)-rowOrder(a))})).filter(x=>x.evidence.length);
+    const builderRows=matches.map(({r,evidence})=>{const p=savedAuthorPerson(r,summary);return {title:r.name,meta:evidence.length+'건',body:String(evidence[0]?.text||p?.summary||'')};});
+    const speakerRows=records.slice(0,5).map(r=>({title:r.name,meta:r.count+'건',body:String(savedAuthorPerson(r,summary)?.summary||'')}));
+    return {name:selectedRoom,rows,issues:issueData,recent,rooms:roomData,builders:builderRows,speakers:speakerRows};
+  };
   function compactRoomReport(a,daily){
     const root=document.createElement('div');root.innerHTML=buildReportHtmlLegacy(a,daily);const sections=[...root.querySelectorAll(':scope > .r-report-section')];
     if(sections[0]){sections[0].classList.add('conversation-section');sections[0].querySelector('.r-mode').textContent=getStructuredReport(reportSourceRows())?'요약 · 원문 근거 확인':'대화 쟁점 정리 · 요약전';}
@@ -3363,3 +3384,177 @@ body{background:#edf1f6!important;}#app .hero{padding-top:4px!important;padding-
 }
 
 </style>
+
+<style id="conversation-paper-1218">
+#reportPaperTitle1218{display:none!important}
+@media print{
+ @page{size:A4 portrait;margin:12mm 11mm}
+ html,body{background:#fff!important;color:#282635!important;min-height:0!important;margin:0!important;padding:0!important}
+ html body #app{width:auto!important;max-width:none!important;margin:0!important;padding:0!important;background:#fff!important;color:#282635!important}
+ html body #app .hero{background:none!important;border:0!important;border-bottom:1px solid #48435f!important;margin:0 0 4mm!important;padding:0 0 2.5mm!important;min-height:0!important;height:auto!important}
+ html body #app .hero-copy .title-line{align-items:baseline!important;gap:4mm!important}
+ html body #app #reportPaperTitle1218{display:block!important;margin:0!important;color:#27223c!important;font-size:17pt!important;line-height:1.35!important;font-weight:750!important}
+ html body #app #titleDate{color:#545060!important;font-size:9pt!important}
+ html body #app :is(.no-print,.toolbar-card,.toolbar,.hero-status,.eyebrow,.status-pill,.room-navigation,.room-context .actions,.preview-banner,
+ .stats-toolbar,.shared-stats-controls,.stats-tabs,.stats-scope,.report-period,.report-reading-tabs,.monitoring-tabs,.owner-search,.report-source-strip,.report-source,
+ .report-reading-guide,.toolbar-hint,.placeholder-text,.conversation-review-note,.stats-hint,.overview-note,.r-mode,.analysis-source,
+ .room-summary footer,.speaker-room-scope,.report-local-excerpts h4 small,.empty-icon,.empty-state,button,input,select,textarea,[role="status"]),
+ html body :is(#toast,#reportAiLogin,[role="dialog"]){display:none!important}
+ html body #app .monitoring-toolbar>:not(h3){display:none!important}
+ html body #app :is(.section,.r-report-section,.room-summary,.conversation-section,.combined-stats,.overview-layout,.report-reading-context){height:auto!important;max-height:none!important;min-height:0!important;overflow:visible!important;box-shadow:none!important}
+ html body #app :is(.r-report-section,.room-summary,.conversation-section,.combined-stats,.stats-part){break-inside:auto!important;margin:0 0 3mm!important;border-color:#ddd8e3!important;background:#fff!important}
+ html body #app :is(.r-section-header,.room-summary>header){break-after:avoid;background:#f3f0f6!important;color:#393047!important;padding:1.7mm 2.5mm!important}
+ html body #app :is(.room-summary-body,.overview-layout,.monitoring-speakers-pair,.r-history-grid){display:block!important}
+ html body #app :is(.r-issues,.standalone-conversation-issues){gap:2mm!important}
+ html body #app :is(.conversation-issue,.speaker-top-list>li,.report-point,tr,.author-message){break-inside:avoid}
+ html body #app :is(h2,h3,h4){break-after:avoid}
+ html body #app :is(.r-stance-body,.speaker-room-scroll,.report-reading-context,.room-desktop-workspace,#reportHourlyContent){max-height:none!important;height:auto!important;overflow:visible!important}
+ html body #app#app .builder-author-link{display:inline!important;appearance:none!important;background:none!important;border:0!important;padding:0!important;font:inherit!important;color:inherit!important}
+ html body #app :is(details.report-local-excerpt,details.builder-evidence)::details-content{content-visibility:visible!important;display:block!important}
+ html body #app details.report-local-excerpt>summary span,html body #app details.builder-evidence>summary{display:none!important}
+ html body #app .report-local-excerpt p{margin:1mm 0!important}
+ html body #app#app .room-desktop-workspace{display:flex!important;flex-direction:column;gap:0!important}
+ html body #app#app .room-desktop-workspace>.conversation-section{order:-2}
+ html body #app#app .room-desktop-workspace>.combined-stats{order:2}
+ html body #app#app .room-desktop-workspace>.combined-stats,#app#app .dual-report-stats .stats-panels{display:block!important;padding:2mm!important}
+ html body #app#app .dual-report-stats .hour-segments{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:2mm!important}
+ html body #app#app .dual-report-stats .hour-segment .r-hourchart{height:18mm!important;max-height:18mm!important;padding:0!important}
+ html body #app#app .dual-report-stats .weekday-analysis{height:auto!important;min-height:0!important;margin-top:2mm!important}
+ html body #app#app .dual-report-stats .weekday-analysis .r-hourchart{height:19mm!important;min-height:0!important}
+ html body #app#app .dual-report-stats .stats-part+.stats-part{border-left:0!important;padding:0!important}
+ html body #app#app .r-hourchart .r-hour-bar:not(:disabled){display:block!important;background:#6b5a85!important;max-height:11mm!important;pointer-events:none}
+ html body #app#app .r-hourchart .r-hour-bar:disabled{display:none!important}
+ html body #app#app :is(.conversation-issue,.structured-person,.builder-evidence,.combined-stats){page-break-inside:avoid!important;break-inside:avoid!important}
+ html body #app#app .r-report-section:not(.conversation-section):not(.combined-stats)>.r-section-header{page-break-after:avoid!important;break-after:avoid!important}
+
+ html body #app details.report-local-excerpt>summary span::before{content:none!important}
+ html body #app .title-date:empty{display:none!important}
+}
+</style>
+<script id="conversation-paper-title-1218">
+(function(){
+ const source=document.getElementById('titleInput');
+ if(!source)return;
+ const title=document.createElement('h1');title.id='reportPaperTitle1218';source.after(title);
+ const sync=()=>{title.textContent=String(source.value||source.defaultValue||'단톡방 일일 보고').trim();};
+ sync();source.addEventListener('input',sync);window.addEventListener('beforeprint',sync);
+})();
+</script>
+<style id="report-one-a4-1218">
+#reportOnePaper1218{position:fixed;left:-300vw;top:0;display:block;width:188mm;margin:0;padding:0;color:#292537;background:white;font:10pt/1.42 "Pretendard","Noto Sans CJK KR","Malgun Gothic",sans-serif;box-shadow:none}
+#reportOnePaper1218 *,#reportOnePaper1218 *::before,#reportOnePaper1218 *::after{box-sizing:border-box}
+#reportOnePaper1218 .rp-head{padding:0 0 11px;margin:0 0 13px;border:0;border-bottom:2px solid #493b61;background:white;min-height:0;position:static;box-shadow:none;border-radius:0}
+#reportOnePaper1218 h1{font-size:20pt;line-height:1.2;letter-spacing:-.03em;color:#2e2442;margin:0!important;padding:0;overflow-wrap:anywhere}
+#reportOnePaper1218 h1::before,#reportOnePaper1218 .rp-head::before,#reportOnePaper1218 .rp-head::after{content:none!important;display:none!important}
+#reportOnePaper1218 p{margin:0;padding:0}
+#reportOnePaper1218 .rp-meta{font-size:9.3pt;color:#585068;line-height:1.4;margin:6px 0 0;display:flex;flex-wrap:wrap;gap:4px 9px}
+#reportOnePaper1218 .rp-meta>*+*{border-left:1px solid #d7d1df;padding-left:9px}
+#reportOnePaper1218 .rp-grid{display:grid;grid-template-columns:minmax(0,1.53fr) minmax(0,1fr);gap:16px;align-items:start}
+#reportOnePaper1218 .rp-grid>*{min-width:0}
+#reportOnePaper1218 .rp-section{margin:0 0 13px;background:white}
+#reportOnePaper1218 .rp-section:last-child{margin-bottom:0}
+#reportOnePaper1218 h2{margin:0 0 7px;padding:6px 9px;line-height:1.3;font-size:11.5pt;letter-spacing:-.015em;color:#3c3051;background:#f0edf5;border-radius:2px;display:flex;gap:5px;justify-content:space-between;align-items:baseline}
+#reportOnePaper1218 h2 small{font-size:8.6pt;color:#5d546e;font-weight:600;white-space:nowrap}
+#reportOnePaper1218 .rp-row{margin:0;padding:7px 1px;border-bottom:1px solid #e8e4ec;break-inside:avoid;overflow-wrap:anywhere}
+#reportOnePaper1218 .rp-row:first-of-type{padding-top:5px}
+#reportOnePaper1218 .rp-row:last-child{border-bottom:0}
+#reportOnePaper1218 .rp-row-title{display:flex;align-items:baseline;justify-content:space-between;gap:5px}
+#reportOnePaper1218 .rp-row-title b{font-weight:750;color:#392e4c;min-width:0;overflow-wrap:anywhere}
+#reportOnePaper1218 .rp-tag{font-size:8.6pt;color:#61556f;display:block;margin:0 0 1px}
+#reportOnePaper1218 .rp-row-title small{font-size:8.3pt;color:#625a70;white-space:nowrap}
+#reportOnePaper1218 .rp-copy{white-space:pre-wrap;padding:2px 0 0;color:#302d39}
+#reportOnePaper1218 .rp-stat{border-top:1px solid #d7d1dd;padding-top:9px;margin-top:15px;display:grid;grid-template-columns:1fr 1fr;gap:15px}
+#reportOnePaper1218 .rp-stat h2{font-size:10pt;margin:0 0 5px;background:none;padding:0}
+#reportOnePaper1218 .rp-chart{display:flex;justify-content:space-between;gap:3px;color:#574e63}
+#reportOnePaper1218 .rp-tick{flex:1 1 0;min-width:0;text-align:center;font-size:8pt;line-height:1.25}
+#reportOnePaper1218 .rp-bar{display:block;line-height:0;margin:3px 0;padding:0;border-bottom:2px solid #72608c;width:100%}
+#reportOnePaper1218.rp-dense .rp-grid{gap:12px}
+#reportOnePaper1218.rp-dense .rp-row{padding:4px 1px}
+#reportOnePaper1218.rp-dense .rp-section{margin-bottom:9px}
+#reportOnePaper1218.rp-dense .rp-copy{padding-top:1px}
+@media print{
+ @page{size:A4 portrait;margin:11mm}
+ html body:has(>#reportOnePaper1218[data-paper-ready])>:not(#reportOnePaper1218){display:none!important}
+ html body>#reportOnePaper1218[data-paper-ready]{display:block!important;position:static!important;width:188mm!important;margin:auto!important;min-height:0!important;height:auto!important;overflow:visible!important;break-inside:avoid;page-break-inside:avoid;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+ html body #reportOnePaper1218 .rp-head{display:block!important}
+}
+</style>
+<script id="report-one-paper-script-1218">
+(function(){
+ 'use strict';
+ const root=document.createElement('main');root.id='reportOnePaper1218';root.setAttribute('aria-hidden','true');root.inert=true;document.body.append(root);
+ const txt=v=>String(v??'').replace(/\r\n?/g,'\n').trim();
+ const compact=v=>txt(v).replace(/\s+/g,' ');
+ const latest=(a,b)=>String(b.iso||'').localeCompare(String(a.iso||''))||(b.hour||0)-(a.hour||0)||(b.min||0)-(a.min||0);
+ const dateLabel=k=>k?String(k).replace(/-/g,'.'):'';
+ function cut(s,limit){const q=txt(s);if(!limit||q.length<=limit)return q;const clip=q.slice(0,limit-1), sentence=[...clip.matchAll(/[.!?。](?=\s|$)/g)].at(-1);return (sentence&&sentence.index>limit*.55?clip.slice(0,sentence.index+1):clip.trimEnd())+'…';}
+ function n(tag,v,cls){const o=document.createElement(tag);if(v!=null)o.textContent=v;if(cls)o.className=cls;return o;}
+ function model(){
+  if(document.getElementById('app')?.hidden||document.getElementById('app')?.inert)return null;
+  const src=window.reportOnePrintData1218?.();if(!src)return null;
+  const primary=src.issues?.length?src.issues:src.rooms?.length?src.rooms.flatMap(q=>q.issues.map(it=>({...it,tag:q.name}))):src.recent;
+  const dates=[...new Set(src.rows.map(r=>r.iso).filter(Boolean))].sort();
+  return {...src,primary,dates,title:txt(document.getElementById('titleInput')?.value)||'단톡방 일일 보고'};
+ }
+ function render(m,limit,dense,sizes,hideStats=false){
+  root.replaceChildren();root.classList.toggle('rp-dense',dense);root.setAttribute('data-paper-ready','');
+  const head=n('header',null,'rp-head');head.append(n('h1',cut(m.title,110)));
+  const meta=n('p',null,'rp-meta');
+  const dates=m.dates,first=dates[0],last=dates.at(-1);
+  if(first)meta.append(n('span',dateLabel(first)+(last&&last!==first?' ~ '+dateLabel(last):'')));
+  if(m.name)meta.append(n('span',cut(m.name,85)));
+  if(m.rows.length)meta.append(n('span',m.rows.length.toLocaleString('ko-KR')+'건'));
+  if(meta.childNodes.length)head.append(meta);root.append(head);
+  const grid=n('div',null,'rp-grid');const left=n('div'),right=n('div');grid.append(left,right);root.append(grid);
+  function section(host,title,items,kind){
+   if(!items?.length)return;
+   const s=n('section',null,'rp-section'),heading=n('h2',title);
+   const take=sizes[kind],displayed=items.slice(0,take);
+   if(displayed.length!==items.length)heading.append(n('small',displayed.length+' / '+items.length+(kind==='main'?'건':'명')));
+   s.append(heading);
+   displayed.forEach(it=>{
+    const row=n('article',null,'rp-row'),h=n('div',null,'rp-row-title');
+    if(it.tag&&it.tag!==it.name)row.append(n('span',cut(it.tag,42),'rp-tag'));
+    h.append(n('b',cut(it.title||it.name,kind==='main'?140:72)||'—'));
+    if(it.meta)h.append(n('small',compact(it.meta)));
+    row.append(h);
+    if(txt(it.body))row.append(n('p',cut(it.body,kind==='main'?limit:limit?Math.max(55,Math.floor(limit*.74)):0),'rp-copy'));
+    s.append(row);
+   });
+   host.append(s);
+  }
+  section(left,m.issues.length||m.rooms.length?'핵심 내용':'주요 발언',m.primary,'main');
+  section(right,'시공사 관련',m.builders,'builders');
+  section(right,'주요 발언자',m.speakers,'speakers');
+  if(!m.primary.length&&!m.builders.length&&!m.speakers.length)root.append(n('p','보고 내용 없음'));
+  if(!hideStats&&m.rows.length){
+   const charts=n('section',null,'rp-stat'),hours=Array(4).fill(0),week=Array(7).fill(0);
+   m.rows.forEach(r=>{if(Number.isInteger(r.hour)&&r.hour>=0&&r.hour<24)hours[Math.floor(r.hour/6)]++;if(r.iso){const day=new Date(r.iso+'T12:00:00').getDay();if(day>=0)week[day]++;}});
+   function chart(title,labels,counts){const part=n('div'),line=n('div',null,'rp-chart'),max=Math.max(1,...counts);part.append(n('h2',title),line);counts.forEach((c,i)=>{const cell=n('div',null,'rp-tick'),bar=n('i',null,'rp-bar');bar.style.opacity=c?String(.25+.75*c/max):'.12';cell.append(n('b',c||'–'),bar,n('span',labels[i]));line.append(cell);});return part;}
+   charts.append(chart('시간대별 대화',['00~05','06~11','12~17','18~23'],hours),chart('요일별 대화',['일','월','화','수','목','금','토'],week));root.append(charts);
+  }
+ }
+ function prepare(){
+  const m=model();if(!m){root.removeAttribute('data-paper-ready');return;}
+  const count={main:m.primary.length,builders:m.builders.length,speakers:m.speakers.length};
+  const fits=()=>root.getBoundingClientRect().height<=990;
+  render(m,0,false,count);if(fits())return;
+  render(m,0,true,count);if(fits())return;
+  for(const limit of [360,230,150,100]){
+   render(m,limit,true,count);if(fits())return;
+  }
+  count.main=Math.min(count.main,12);count.builders=Math.min(count.builders,6);count.speakers=Math.min(count.speakers,6);
+  render(m,100,true,count);
+  for(let tries=0;!fits()&&tries<24;tries++){
+   if(count.builders+count.speakers>=count.main&&Math.max(count.builders,count.speakers)>1){
+    if(count.builders>=count.speakers)count.builders--;else count.speakers--;
+   }else if(count.main>1)count.main--;else if(count.speakers>1)count.speakers--;else if(count.builders>1)count.builders--;else break;
+   render(m,100,true,count);
+  }
+  if(!fits())render(m,60,true,count,true);
+ }
+ document.getElementById('printBtn')?.addEventListener('click',e=>{e.preventDefault();e.stopImmediatePropagation();prepare();window.print();},true);
+ window.addEventListener('beforeprint',prepare);
+ window.addEventListener('afterprint',()=>{root.removeAttribute('data-paper-ready');root.replaceChildren();});
+})();
+</script>
