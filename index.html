@@ -11150,6 +11150,9 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
 .ff-identity-review .mi-correction-list input[type=checkbox]{width:15px!important;height:15px!important;min-width:15px!important;min-height:15px!important;max-width:15px!important;max-height:15px!important;margin:1px 0 0!important;padding:0!important;flex:0 0 15px!important}
 @media(max-width:660px){.ff-identity-review .mi-correction-list .mi-card .mi-controls{grid-template-columns:minmax(0,1fr)!important}.ff-identity-review .mi-correction-list .mi-card-title{align-items:flex-start}}
 </style>
+<style id="person-search-match-types">
+.person-search-result .person-search-hit-note{display:inline-block;max-width:100%;margin:5px 0 2px;color:var(--text3,#6b607a);font-size:10px;line-height:1.35;font-weight:650;}
+</style>
 </head>
 <body data-report-source="excel-only">
 
@@ -36608,8 +36611,22 @@ function uiPersonSearchPreview(row,query){
  preview.append(label,copy);return preview;
 }
 
+function uiPersonSearchOrder(row,q){
+ const needle=uiSummaryNormalize(q);
+ if(!needle)return 0;
+ if(uiSummaryNormalize(row.name).includes(needle))return 2;
+ const unit=uiSummaryUnit(needle);
+ if(unit&&/^[0-9동호\-–\s]+$/.test(String(q||''))&&uiSummaryUnit(row.unit).includes(unit))return 1;
+ return 0;
+}
 function uiOpenPersonSearch(site){
- const accessible=sites.filter(s=>s&&s.id!=null),scope=accessible.includes(site)?accessible:[site,...accessible];
+ // The same site can be passed as a fresh object after saving or switching views.
+ // A search scope is keyed by the persisted site ID, never by object identity.
+ const scopeById=new Map();
+ for(const s of sites){if(!s||s.id==null)continue;const k=String(s.id),current=scopeById.get(k);if(!current||smPreferExcelSite(s,current))scopeById.set(k,s);}
+ const siteKey=String(site.id),stored=scopeById.get(siteKey);
+ if(!stored||smPreferExcelSite(site,stored))scopeById.set(siteKey,site);
+ const scope=[...scopeById.values()];
  const host=document.createElement('div');host.className='person-search';
  const filters=document.createElement('form');filters.className='person-search-filters';filters.addEventListener('submit',e=>e.preventDefault());
  const fields={};function select(key,label,options){const wrap=document.createElement('label');wrap.append(document.createTextNode(label));const el=document.createElement('select');el.setAttribute('aria-label',label);for(const [value,text]of options)el.add(new Option(text,value));fields[key]=el;wrap.append(el);filters.append(wrap);return el;}
@@ -36624,10 +36641,19 @@ function uiOpenPersonSearch(site){
  const chips=document.createElement('div');chips.className='person-search-chips';chips.setAttribute('aria-label','선택한 검색 조건');host.append(chips);
  function drawChips(){chips.replaceChildren();for(const key of ['manager','contact','role','gallery','quiet','query']){const field=fields[key];if(!field.value)continue;const text=key==='query'?'검색어 '+field.value:field.selectedOptions[0].textContent;const chip=uxButton(text+' ×',()=>{clearTimeout(timer);field.value='';render();},'person-search-chip');chip.setAttribute('aria-label',text+' 조건 해제');chips.append(chip);}chips.hidden=!chips.children.length;}
  const status=document.createElement('p');status.className='person-search-count';status.setAttribute('role','status');const results=document.createElement('div');results.className='person-search-results';const more=uxButton('더 보기',()=>render(true),'btn');host.append(status,results,more);
- const directories=new Map();function selectedSites(){return scope.filter(s=>!fields.site.value||String(s.id)===fields.site.value);}
- function allRows(){return selectedSites().flatMap(s=>directories.get(s)||[]);}
+ const directories=new Map();function selectedSites(){return fields.site.value?[scopeById.get(fields.site.value)].filter(Boolean):scope;}
+ function allRows(){return selectedSites().flatMap(s=>directories.get(String(s.id))||[]);}
  function updateManagers(){const selected=fields.manager.value,names=[...new Set(allRows().flatMap(row=>row.managerNames))].sort((a,b)=>a.localeCompare(b,'ko'));fields.manager.replaceChildren(new Option('전체 담당',''),new Option('담당 미배정','__none__'));for(const name of names)fields.manager.add(new Option(name,name));fields.manager.value=selected==='__none__'||names.includes(selected)?selected:'';}
- let shown=0,timer=0,composing=false,loading=false,preparation=0;function render(append=false){if(loading)return;drawChips();if(!append){shown=0;results.replaceChildren();}const values=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value])),matches=allRows().filter(row=>uiPersonMatches(row,values));matches.sort((a,b)=>b.lastContact.localeCompare(a.lastContact)||a.name.localeCompare(b.name,'ko'));status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 상담 '+row.count+'건';card.append(latest);const preview=uiPersonSearchPreview(row,values.query);if(preview)card.append(preview);else if(!guestMode&&!guestViewerMode){
+ let shown=0,timer=0,composing=false,loading=false,preparation=0;function render(append=false){if(loading)return;drawChips();if(!append){shown=0;results.replaceChildren();}const values=Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value])),matches=allRows().filter(row=>uiPersonMatches(row,values));matches.sort((a,b)=>uiPersonSearchOrder(b,values.query)-uiPersonSearchOrder(a,values.query)||b.lastContact.localeCompare(a.lastContact)||a.name.localeCompare(b.name,'ko'));status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 상담 '+row.count+'건';card.append(latest);const preview=uiPersonSearchPreview(row,values.query);
+    if(values.query&&(!guestMode&&!guestViewerMode)){
+     const needle=uiSummaryNormalize(values.query),nameHit=needle&&uiSummaryNormalize(row.name).includes(needle);
+     if(needle&&(nameHit||preview)){
+      const reason=document.createElement('span');reason.className='person-search-hit-note';
+      reason.textContent=nameHit?'이름 일치':preview.dataset.searchPreview==='consultation'?'상담내용에 언급':'명부 메모에 언급';
+      card.insertBefore(reason,meta);
+     }
+    }
+    if(preview)card.append(preview);else if(!guestMode&&!guestViewerMode){
      const current=(row.logs||[]).filter(l=>!isTourBookingLog(l)&&String(l.text||'').trim()).reduce((a,b)=>!a||String(b.date||'')>String(a.date||'')?b:a,null);
      if(current){
       const line=String(current.text).split(/\r?\n+|(?<=[.!?。！？])\s+/u).map(x=>x.trim()).find(Boolean);
@@ -36639,7 +36665,7 @@ function uiOpenPersonSearch(site){
       }
      }
     }results.append(card);}shown=Math.min(shown+40,matches.length);more.hidden=shown>=matches.length;more.textContent='더 보기 ('+shown+'/'+matches.length+')';if(!matches.length)uiPersonText(results,'조건에 맞는 대상이 없습니다.');}
- async function prepare(){const turn=++preparation,list=selectedSites();loading=true;results.replaceChildren();more.hidden=true;for(let i=0;i<list.length;i++){status.textContent='대상 확인 중 '+i+'/'+list.length+'개 현장';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';await new Promise(resolve=>setTimeout(resolve,0));if(turn!==preparation)return;if(!directories.has(list[i]))directories.set(list[i],uiPersonDirectory(list[i]));}if(turn!==preparation)return;loading=false;updateManagers();render();}
+ async function prepare(){const turn=++preparation,list=selectedSites();loading=true;results.replaceChildren();more.hidden=true;for(let i=0;i<list.length;i++){status.textContent='대상 확인 중 '+i+'/'+list.length+'개 현장';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';if(!results.children.length)results.innerHTML=window.dashboardUIPolish?.loadingMarkup('검색 대상을 확인하고 있습니다…')||'';await new Promise(resolve=>setTimeout(resolve,0));if(turn!==preparation)return;const siteId=String(list[i].id);if(!directories.has(siteId))directories.set(siteId,uiPersonDirectory(list[i]));}if(turn!==preparation)return;loading=false;updateManagers();render();}
  for(const [key,el]of Object.entries(fields))if(key!=='query')el.onchange=()=>{clearTimeout(timer);if(key==='site')prepare();else render();};
  query.addEventListener('compositionstart',()=>{composing=true;clearTimeout(timer);});query.addEventListener('compositionend',()=>{composing=false;clearTimeout(timer);timer=setTimeout(()=>render(),160);});query.oninput=()=>{if(composing)return;clearTimeout(timer);timer=setTimeout(()=>render(),160);};query.onkeydown=e=>{if(e.key==='Enter'&&!composing&&!e.isComposing){clearTimeout(timer);render();}};
  const modal=uxModal('대상 검색',host);modal.dialog.classList.add('person-search-modal');modal.setOnClose(()=>{clearTimeout(timer);preparation++;});prepare();return modal;
