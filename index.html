@@ -35408,9 +35408,10 @@ async function miOpen(){
    if(!(await ffIdentityLoad({refresh:true})))throw Error('이전 기록을 안전하게 이을 수 있도록 정정 목록의 연결부터 확인해 주세요.');
    const fr=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store',headers:{'X-Firebase-ETag':'true'}});
    if(!fr.ok)throw Error('최신 자료를 읽지 못했습니다. 연결 및 관리자 권한을 확인하세요.');
-   const fresh=await fr.json(),etag=fr.headers.get('ETag');
+   let fresh=await fr.json();
+   const etag=fr.headers.get('ETag');
    if(!etag||!fresh?.offices)throw Error('서버의 최신 버전을 확인하지 못해 반영을 중단했습니다.');
-   const importId=Date.now()+'-'+Math.random().toString(36).slice(2,8);
+   const importId=Date.now()+'-'+(globalThis.crypto?.randomUUID?.()||Math.random().toString(36).slice(2));
    const applied=[],unchanged=[],held=[];
    for(const c of chosen){
     const p=pairs[c.target],arr=fresh.offices[p.office];
@@ -35459,12 +35460,32 @@ async function miOpen(){
    if(!applied.length){ffReportResult();return;}
    fresh.dataVersion=importId;
    fresh.changeLog=[{at:new Date().toISOString(),who:'관리자',site:applied.map(r=>r.p.site.name).join(', '),note:`조합원 엑셀 ${applied.length}개 명부 반영`} ,...(fresh.changeLog||[])].slice(0,300);
-   // Conditional PUT preserves every current root field and rejects concurrent writes.
-   // https://firebase.google.com/docs/database/rest/save-data#section-conditional-requests
-   const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
-   if(wr.status===412)throw Error('저장 중 다른 기기에서 자료를 변경했습니다. 아직 반영되지 않았습니다. 다시 반영 버튼을 눌러 주세요.');
-   if([502,503,504].includes(wr.status))throw Error(`서버 응답 오류 (${wr.status})로 저장 완료를 확인할 수 없어요. 다시 반영하기 전에 해당 현장의 최근 반영 시각을 확인해 주세요.`);
-   if(!wr.ok)throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}). 연결 및 저장 권한을 확인하세요.`);
+   // Keep the conditional all-or-nothing write, but don't download its full JSON echo.
+   // https://firebase.google.com/docs/database/rest/save-data#improving_write_performance
+   const writeUrl=new URL(FIREBASE_DATA_WRITE_URL,location.href);
+   writeUrl.searchParams.set('print','silent');
+   let wr;
+   try{wr=await fetch(writeUrl.href,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});}
+   catch{}
+   if(wr?.status===412)throw Error('저장 중 다른 기기에서 자료를 변경했습니다. 아직 반영되지 않았습니다. 엑셀을 다시 선택해 새 자료와 비교해 주세요.');
+   if(!wr||[502,503,504].includes(wr.status)){
+    const reason=wr?'서버 응답 오류 ('+wr.status+')':'저장 연결 끊김';
+    // A lost reply is not a failed commit. Read only; never submit another PUT here.
+    let confirmed=null;
+    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),15000);
+    try{
+     const readBack=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store',signal:ctl.signal});
+     if(readBack.ok)confirmed=await readBack.json();
+    }catch{}finally{clearTimeout(timer)}
+    const found=applied.filter(({p,c})=>{
+     const office=confirmed?.offices?.[p.office];
+     const site=Array.isArray(office)?office.find(s=>String(s.id)===String(p.site.id)&&s.name===p.site.name):null;
+     const info=site?.excelStats?.importInfo;
+     return info?.importId===importId&&(!c.fileHash||info.verifiedFileHash===c.fileHash);
+    }).length;
+    if(found!==applied.length)throw Error(reason+'로 저장 완료를 확인할 수 없어요. '+(found?'서버에서 '+found+'/'+applied.length+'개 현장만 이번 반영을 확인했습니다. ':'')+'같은 파일을 다시 반영하지 마세요.');
+    fresh=confirmed;
+   }else if(!wr.ok)throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}).`);
    const reviewRows=applied.filter(row=>row.pendingAdded);
    const reviewFailed=reviewRows.length&&!(await ffIdentityStore(current=>{
     const next={...current};
@@ -35483,7 +35504,7 @@ async function miOpen(){
    try{localStorage.setItem(miPrefsKey,JSON.stringify(prefs))}catch(e){}
    renderAll();renderSyncStatus();try{renderContactReport();renderGlobalStats()}catch(e){}
    ffReportResult(cacheFailed,reviewFailed);
-  }catch(error){busy=false;body.querySelectorAll('input,select').forEach(e=>e.disabled=false);validate();say(error.message+' 확인 후 다시 시도해 주세요.');status.classList.add('mi-error')}
+  }catch(error){busy=false;body.querySelectorAll('input,select').forEach(e=>e.disabled=false);validate();say(error.message);status.classList.add('mi-error')}
  };
 }
 const ffRosterPreviewCache=new WeakMap();
