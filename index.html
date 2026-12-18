@@ -30189,8 +30189,11 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     input.addEventListener('compositionstart',()=>{searchComposing=true;clearTimeout(searchTimer);});
     input.addEventListener('compositionend',()=>{searchComposing=false;clearTimeout(searchTimer);searchTimer=setTimeout(runSearch,220);});
     input.addEventListener('input',()=>{if(searchComposing)return;clearTimeout(searchTimer);searchTimer=setTimeout(runSearch,220);});
-    loadGalleryBookingsIfNeeded().then(()=>{
-      if(reportViewTab==='search' && document.getElementById('reportSearchInput')) runSearch();
+    loadGalleryBookingsIfNeeded().then(next=>{
+      if(reportViewTab!=='search' || document.getElementById('reportSearchInput')!==input ||
+        !document.getElementById('contactReportOverlay')?.classList.contains('show')) return;
+      publishReportBookings(next);
+      runSearch();
     });
     if(reportSearchQuery) runSearch();
   }
@@ -30536,8 +30539,13 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   // ---------- 투어예약 달력 뷰: Calendar.html에서 잡은 갤러리/현장 투어 예약을 월별 달력으로 보여줌 ----------
   let reportBookingLoadError='';
   let reportCalendarAvailability={};
+  let reportTourRenderEpoch=0;
+  function publishReportBookings(next){
+    reportBookingLoadError=next.error||'';
+    reportCalendarAvailability=next.availability||{};
+    reportGalleryRows=next.gallery||null;reportTourRows=next.tour||null;reportLoungeRows=next.lounge||null;
+  }
   async function loadGalleryBookingsIfNeeded(){
-    reportBookingLoadError='';
     try{
       const year=reportToursMonth.getFullYear();
       const url=FIREBASE_DATA_URL.replace(/\/data\.json$/, '/offices/__calendar_sync_v1__/year_'+year+'.json');
@@ -30545,23 +30553,28 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       if(!res.ok)throw Error('일정 연결 실패 ('+res.status+')');
       const snapshot=await res.json();
       let schedule;
-      reportCalendarAvailability={};
+      let availability={}, checks={};
       if(snapshot!==null){
         if(snapshot.schema!==1||!snapshot.values)throw Error('캘린더 저장 형식을 확인해주세요.');
         schedule=snapshot.values.manual_schedule_data_v1||{};
-        reportCalendarAvailability=snapshot.values.calendar_site_availability_v1||{};
-        if(typeof reportCalendarAvailability==='string'){try{reportCalendarAvailability=JSON.parse(reportCalendarAvailability)}catch{reportCalendarAvailability={}}}
+        availability=snapshot.values.calendar_site_availability_v1||{};
+        if(typeof availability==='string'){try{availability=JSON.parse(availability)||{}}catch{availability={}}}
+        checks=snapshot.values.calendar_checkmarks_v1||{};
+        if(typeof checks==='string'){try{checks=JSON.parse(checks)||{}}catch{checks={}}}
       }else{
         const old=await fetch(FIREBASE_DATA_URL+'?_='+Date.now(),{cache:'no-store'});
         if(!old.ok)throw Error('이전 일정 연결 실패 ('+old.status+')');
         schedule=(await old.json())?.galleryBookings||{};
       }
-      const gallery=schedule.GALLERY_ROWS||{};
+      const active=(kind,source)=>Object.fromEntries(Object.entries(source||{}).map(([day,rows])=>[day,(Array.isArray(rows)?rows:[]).filter((row,i)=>Array.isArray(row)&&checks[kind+'_'+day+'_'+i]!=='canceled')]));
+      const gallery=active('gallery',schedule.GALLERY_ROWS);
       // Dashboard's old booking-card renderer uses the tour-shaped column order.
-      reportGalleryRows=Object.fromEntries(Object.entries(gallery).map(([day,rows])=>[day,(rows||[]).map(r=>[r[0],r[5]||'갤러리',r[6]||'',r[2],r[3],r[4],r[1]])]));
-      reportTourRows=schedule.TOUR_ROWS||{};
-      reportLoungeRows=schedule.LOUNGE_ROWS||{};
-    }catch(error){reportBookingLoadError=error.message||'일정을 불러오지 못했습니다.';reportGalleryRows=null;reportTourRows=null;reportLoungeRows=null;}
+      return {
+        availability,
+        gallery:Object.fromEntries(Object.entries(gallery).map(([day,rows])=>[day,rows.map(r=>[r[0],r[5]||'갤러리',r[6]||'',r[2],r[3],r[4],r[1]])])),
+        tour:active('tour',schedule.TOUR_ROWS),lounge:active('lounge',schedule.LOUNGE_ROWS)
+      };
+    }catch(error){return {error:error.message||'일정을 불러오지 못했습니다.'};}
   }
   function openTourBookingFromReport(selectedKey){
     if(guestMode || guestViewerMode || document.body.classList.contains('guest-readonly') || document.body.classList.contains('guest-viewer-readonly')) return;
@@ -30586,11 +30599,17 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   }
   function renderToursView(){
     const body = document.getElementById('contactReportBody');
+    const previousFocus=document.activeElement;
+    const focusSel=previousFocus?.matches('#toursPrevBtn,#toursNextBtn')?'#'+previousFocus.id:
+      previousFocus?.matches('.report-tour-cell[data-key]')?'.report-tour-cell[data-key="'+CSS.escape(previousFocus.dataset.key)+'"]':'';
     const tourViewReadonly = guestMode || guestViewerMode || document.body.classList.contains('guest-readonly') || document.body.classList.contains('guest-viewer-readonly');
     body.innerHTML = window.dashboardUIPolish?.loadingMarkup('예약 현황을 불러오고 있습니다…') || '<div role="status">불러오는 중…</div>';
-    loadGalleryBookingsIfNeeded().then(()=>{
+    const epoch=++reportTourRenderEpoch;
+    loadGalleryBookingsIfNeeded().then(next=>{
+      if(epoch!==reportTourRenderEpoch || reportViewTab!=='tours' ||
+        !document.getElementById('contactReportOverlay')?.classList.contains('show')) return;
+      publishReportBookings(next);
       if(reportBookingLoadError){body.innerHTML='<div role="alert" style="padding:18px;color:var(--text-main)">'+escapeHtml(reportBookingLoadError)+' · 새로고침 후 다시 확인해주세요.</div>';return;}
-      if(reportViewTab !== 'tours') return; // 그 사이 다른 탭으로 넘어갔으면 그리지 않음
       const y = reportToursMonth.getFullYear(), m = reportToursMonth.getMonth(); // 0-based
       const daysInMonth = new Date(y, m+1, 0).getDate();
       const firstDow = new Date(y, m, 1).getDay(); // 0=일요일
@@ -30680,6 +30699,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
         </aside>
         </div>
       `;
+      if(focusSel && document.activeElement===document.body) body.querySelector(focusSel)?.focus({preventScroll:true});
       document.getElementById('toursPrevBtn').addEventListener('click', ()=>{
         reportToursMonth = new Date(y, m-1, 1); reportToursSelectedKey = null; renderToursView();
       });
@@ -35277,7 +35297,7 @@ async function miOpen(){
  if(!(await ensureUnlocked()))return;
  await ffIdentityLoad();
  let prefs={};try{prefs=JSON.parse(localStorage.getItem(miPrefsKey)||'{}')}catch(e){}
- const pairs=miPairs(),today=smDateKey(new Date());let candidates=[],busy=false;
+ const pairs=miPairs(),today=smDateKey(new Date());let candidates=[],busy=false,readGeneration=0;
  const body=document.createElement('div');body.className='mi-import';
  body.innerHTML=`
  <div class="mi-controls"><label class="mi-file">엑셀 파일 선택 <input id="miFiles" type="file" accept=".xlsx,.xls" multiple></label><label>이력 연도 <input id="miYear" type="number" min="2000" max="2100" value="${new Date().getFullYear()}"></label><label>금일 집계 기준일 <input id="miDate" type="date" value="${today}"></label></div>
@@ -35332,9 +35352,12 @@ async function miOpen(){
  }
  el('miYear').onchange=el('miDate').onchange=()=>{candidates.forEach(calculate);render()};
  el('miFiles').onchange=async e=>{
-  const files=[...e.target.files];if(!files.length)return;
-  if(files.length>30||files.some(f=>f.size>50*1024*1024)||files.reduce((n,f)=>n+f.size,0)>120*1024*1024){say('한 번에 30개 이하, 파일당 50MB 이하, 전체 120MB 이하로 선택해 주세요.');return}
-  busy=true;candidates=[];el('miApply').disabled=true;el('miCards').replaceChildren();let skipped=0,failures=[];
+  const files=[...e.target.files], generation=++readGeneration;
+  const isCurrent=()=>generation===readGeneration&&modal.dialog.isConnected;
+  candidates=[];el('miApply').disabled=true;el('miCards').replaceChildren();
+  if(!files.length){busy=false;validate();return;}
+  if(files.length>30||files.some(f=>f.size>50*1024*1024)||files.reduce((n,f)=>n+f.size,0)>120*1024*1024){busy=false;say('한 번에 30개 이하, 파일당 50MB 이하, 전체 120MB 이하로 선택해 주세요.');return}
+  busy=true;status.classList.remove('mi-error');let skipped=0,failures=[];
   // 파일을 고르는 순간 서버의 최신 excelStats를 기준점으로 잡는다.
   // 페이지를 오래 열어둔 사이 텔레그램/다른 PC에서 데이터가 갱신돼도
   // 파일 선택 전에 이미 끝난 정상 변경을 충돌로 오인하지 않게 한다.
@@ -35343,11 +35366,15 @@ async function miOpen(){
    const sr=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store'});
    if(sr.ok) freshAtPick=await sr.json();
   }catch(e){}
+  if(!isCurrent())return;
   try{
    window.hoccoLoadBundledSheetJS();
    for(let i=0;i<files.length;i++){
+    if(!isCurrent())return;
     const f=files[i];say(`${i+1}/${files.length} · ${f.name} 읽는 중…`);await new Promise(r=>setTimeout(r,20));
+    if(!isCurrent())return;
     try{const data=await f.arrayBuffer(),hash=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join(''):'';
+     if(!isCurrent())return;
      const wb=XLSX.read(data,{type:'array',cellFormula:true,cellNF:true});
      for(const name of wb.SheetNames){const ref=wb.Sheets[name]['!ref'];if(ref){const r=XLSX.utils.decode_range(ref);if((r.e.r+1)*(r.e.c+1)>2000000)throw Error('시트의 사용 범위가 너무 큽니다. 빈 행·열의 서식을 정리한 파일을 사용하세요.')}}
      const result=miParser.inspect(wb,f.name,XLSX);skipped+=result.ignored.length;
@@ -35369,7 +35396,7 @@ async function miOpen(){
     }catch(error){failures.push(`${f.name}: ${error.message}`)}
    }
   }catch(error){failures.push(error.message)}
-  finally{busy=false;render();const note=document.createElement('p');note.className='mi-help';note.textContent=`집계표·현황 등 명부가 아닌 ${skipped}개 시트는 제외했습니다.`+(failures.length?' 읽지 못한 파일: '+failures.join(' / '):'');el('miCards').prepend(note)}
+  finally{if(isCurrent()){busy=false;render();const note=document.createElement('p');note.className='mi-help';note.textContent=`집계표·현황 등 명부가 아닌 ${skipped}개 시트는 제외했습니다.`+(failures.length?' 읽지 못한 파일: '+failures.join(' / '):'');el('miCards').prepend(note)}}
  };
  el('miApply').onclick=async()=>{
   if(busy)return;validate();if(el('miApply').disabled)return;
@@ -35436,6 +35463,7 @@ async function miOpen(){
    // https://firebase.google.com/docs/database/rest/save-data#section-conditional-requests
    const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
    if(wr.status===412)throw Error('저장 중 다른 기기에서 자료를 변경했습니다. 아직 반영되지 않았습니다. 다시 반영 버튼을 눌러 주세요.');
+   if([502,503,504].includes(wr.status))throw Error(`서버 응답 오류 (${wr.status})로 저장 완료를 확인할 수 없어요. 다시 반영하기 전에 해당 현장의 최근 반영 시각을 확인해 주세요.`);
    if(!wr.ok)throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}). 연결 및 저장 권한을 확인하세요.`);
    const reviewRows=applied.filter(row=>row.pendingAdded);
    const reviewFailed=reviewRows.length&&!(await ffIdentityStore(current=>{
@@ -35475,6 +35503,13 @@ function ffRosterPreviewChanges(before,after){
  };
  const fullIndex=(p)=>p.personId&&ffIdentityProperty(p)?String(p.personId)+'|'+key(p):'';
  pair(fullIndex);pair(p=>p.name&&ffIdentityProperty(p)?key(p):'');
+ // Preview only: an unchanged workbook No + exact name + ownership is a
+ // conservative comparison key when BOTH versions lack a property value.
+ // pair() requires uniqueness in both files. This never authorizes an alias.
+ pair(p=>{
+  const no=ffN(p.rosterNo),name=ffKey(p.name);
+  return /^[0-9]+$/.test(no)&&name&&!ffIdentityProperty(p)?JSON.stringify([no,name,ffIdentityMember(p)]):'';
+ });
  const unchangedIdentity=pairData.slice().sort((a,b)=>a.b-b.b);
  // Longest increasing sequence: ordinary inserts/removals do not make every
  // later row look reordered.
@@ -35491,7 +35526,7 @@ function ffRosterPreviewChanges(before,after){
   return {p,q,type,labels,row:a===b?'':type==='변경'&&labels.includes('순서')?[a,b].filter(Boolean).join(' → '):''};
  };
  const rows=unchangedIdentity.flatMap(it=>{
-  const p=past[it.a],q=next[it.b],changes=baseFields.filter(([k])=>normValue(p[k])!==normValue(q[k])).map(x=>x[1]);
+  const p=past[it.a],q=next[it.b],changes=baseFields.filter(([k])=>((k==='unit'||k==='parcel')?uiSummaryPropertyKey(p[k])!==uiSummaryPropertyKey(q[k]):normValue(p[k])!==normValue(q[k]))).map(x=>x[1]);
   if(!steady.has(it))changes.push('순서');
   return changes.length?[entry(p,q,'변경',changes)]:[];
  });
@@ -60146,7 +60181,7 @@ html body.ux383 #detailBody .overview-core-grid .detail-quad-box .spec-stage-det
    else if(pdf){const frame=el('iframe');frame.title=name;frame.src=href;frame.setAttribute('referrerpolicy','no-referrer');content.append(frame);}
    else content.append(el('p','hint','이 형식은 원본 열기로 확인합니다. 파일과 링크는 기존 저장 방식 그대로 사용합니다.'));
   }
-  list.addEventListener('click',event=>{const anchor=event.target.closest('.doc-item-link');if(!anchor||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();select(anchor);});
+  list.addEventListener('click',event=>{const anchor=event.target.closest('.doc-item-link');if(!anchor||!desktop()||event.ctrlKey||event.metaKey||event.shiftKey||event.altKey)return;event.preventDefault();select(anchor);});
   const first=list.querySelector('.doc-item-link');if(first)select(first);
  }
  function run(){

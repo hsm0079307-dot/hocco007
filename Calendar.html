@@ -2892,38 +2892,60 @@ function onScheduleDataChanged(){
 
 // ---- 일정 데이터 백업/불러오기 (JSON 파일) ----
 function backupScheduleData(){
-  const blob = new Blob([JSON.stringify({GALLERY_ROWS, TOUR_ROWS, LOUNGE_ROWS, GALLERY_CLOSED, personMemos, checkState}, null, 2)], {type:"application/json"});
+  const year=CalendarFoundation.year;
+  const blob = new Blob([JSON.stringify({year,GALLERY_ROWS,TOUR_ROWS,LOUNGE_ROWS,GALLERY_CLOSED,personMemos,checkState}, null, 2)], {type:"application/json"});
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url;
-  a.download = "통합일정표_일정백업.json";
-  a.click();
-  URL.revokeObjectURL(url);
+  a.href=url;a.download=year+"년_통합일정표_일정백업.json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function restoreScheduleDataPrompt(){
-  const input = document.createElement("input");
-  input.type = "file";
-  input.accept = "application/json";
-  input.onchange = (e)=>{
-    const file = e.target.files[0];
-    if(!file) return;
-    const reader = new FileReader();
-    reader.onload = (ev)=>{
-      try{
-        const parsed = JSON.parse(ev.target.result);
-        GALLERY_ROWS = parsed.GALLERY_ROWS || {};
-        TOUR_ROWS = parsed.TOUR_ROWS || {};
-      LOUNGE_ROWS = parsed.LOUNGE_ROWS || {};
-        GALLERY_CLOSED = parsed.GALLERY_CLOSED || {};
-        if(parsed.personMemos&&typeof parsed.personMemos==='object'&&!Array.isArray(parsed.personMemos)){personMemos=parsed.personMemos;persistMemos();}
-        if(parsed.checkState&&typeof parsed.checkState==='object'&&!Array.isArray(parsed.checkState)){checkState=parsed.checkState;persistCheck();}
-        onScheduleDataChanged();
-      }catch(err){
-        alert("파일을 읽을 수 없습니다. 올바른 백업 JSON 파일인지 확인해주세요.");
-        console.error("restoreScheduleDataPrompt: invalid JSON file");
-      }
-    };
-    reader.readAsText(file);
+  const isAdmin=()=>window.CalendarAuthentication?.current()?.role==='admin';
+  const year=CalendarFoundation.year;
+  const input=document.createElement("input");input.type="file";input.accept=".json,application/json";
+  const plain=v=>!!v&&typeof v==="object"&&!Array.isArray(v);
+  const scalar=v=>v===null||typeof v==="string"||typeof v==="number"||typeof v==="boolean";
+  const day=k=>{
+    if(!/^[1-9]\d?-[1-9]\d?$/.test(k))return false;
+    const [m,d]=k.split("-").map(Number),dt=new Date(year,m-1,d,12);
+    return dt.getFullYear()===year&&dt.getMonth()===m-1&&dt.getDate()===d;
+  };
+  const dict=(v,validate)=>plain(v)&&Object.entries(v).every(([key,value])=>validate(key,value));
+  const snapshot=()=>JSON.stringify([GALLERY_ROWS,TOUR_ROWS,LOUNGE_ROWS,GALLERY_CLOSED,personMemos,checkState]);
+  const initial=snapshot();
+  input.onchange=async()=>{
+    const file=input.files[0];if(!file)return;
+    let v;
+    try{
+      v=JSON.parse(await file.text());
+      if(!plain(v))throw Error();
+      const rowMeta=v=>plain(v)&&Object.entries(v).every(([k,x])=>k==="fieldflowChanged"?typeof x==="boolean":k==="fieldflowDraft"?typeof x==="string":false);
+      const rows=(key,value)=>day(key)&&Array.isArray(value)&&value.every(row=>Array.isArray(row)&&row.length&&row.every((cell,i)=>scalar(cell)||(i===7&&rowMeta(cell))));
+      const detail=k=>/^(gallery|tour|lounge)_([1-9]\d?-[1-9]\d?)_\d+$/.test(k)&&day(k.split("_")[1]);
+      if(!['GALLERY_ROWS','TOUR_ROWS','LOUNGE_ROWS'].every(key=>dict(v[key],rows))||
+        !dict(v.GALLERY_CLOSED,(key,value)=>day(key)&&typeof value==="string")||
+        (Object.hasOwn(v,'personMemos')&&!dict(v.personMemos,(key,value)=>detail(key)&&typeof value==="string"))||
+        (Object.hasOwn(v,'checkState')&&!dict(v.checkState,(key,value)=>detail(key)&&(typeof value==="boolean"||['scheduled','attended','noshow','canceled'].includes(value)))))throw Error();
+      if(Object.hasOwn(v,'year')&&(!Number.isInteger(v.year)||v.year<2000||v.year>9999))throw Error();
+    }catch{alert("올바른 일정표 백업 파일이 아닙니다. 기존 일정은 그대로입니다.");return;}
+    if(!isAdmin()||year!==CalendarFoundation.year||initial!==snapshot()){
+      alert("파일을 여는 동안 일정 또는 편집 권한이 바뀌었습니다. 다시 불러와 주세요.");return;
+    }
+    if(v.year&&v.year!==year){
+      alert(v.year+"년 백업입니다. "+v.year+"년 일정표를 연 뒤 불러와 주세요.");return;
+    }
+    const warning=v.year?"":"이전 형식의 백업이라 연도를 확인할 수 없습니다.\n";
+    if(!confirm(warning+year+"년 일정을 이 백업으로 덮어쓸까요? 일정·참석 상태·메모가 바뀝니다."))return;
+    if(!isAdmin()||year!==CalendarFoundation.year||initial!==snapshot())return;
+    const prior=[GALLERY_ROWS,TOUR_ROWS,LOUNGE_ROWS,GALLERY_CLOSED,personMemos,checkState];
+    try{
+      [GALLERY_ROWS,TOUR_ROWS,LOUNGE_ROWS,GALLERY_CLOSED,personMemos,checkState]=[v.GALLERY_ROWS,v.TOUR_ROWS,v.LOUNGE_ROWS,v.GALLERY_CLOSED,v.personMemos||{},v.checkState||{}];
+      persistMemos();persistCheck();onScheduleDataChanged();
+    }catch{
+      [GALLERY_ROWS,TOUR_ROWS,LOUNGE_ROWS,GALLERY_CLOSED,personMemos,checkState]=prior;
+      try{persistMemos();persistCheck();onScheduleDataChanged();}catch{}
+      alert("백업을 적용하지 못했습니다. 저장 공간을 확인해 주세요.");
+    }
   };
   input.click();
 }

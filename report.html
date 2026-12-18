@@ -1726,6 +1726,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   });
 
   const ROOMS_STORE='hocco_rooms_report_v1';
+  let reportSavedRoomsRaw=null,reportSaveError='';
   let rooms=[],activeRoom='all',roomSerial=0,previewMode=false,roomPendingFiles=[],roomPendingTexts=null;
   const messageIdentity=m=>JSON.stringify([reportDateIso(m.date),m.hour,m.min,m.name,m.text]);
   const scopeKey=rows=>rows.map(m=>[m.date,m.hour,m.min,m.name,m.text].join('|')).join('\n');
@@ -1733,13 +1734,26 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   const shortText=(x,n=125)=>{const t=fullText(x);return t.length>n?t.slice(0,n)+'…':t;};
   const rowOrder=(a,b)=>reportDateIso(a.date).localeCompare(reportDateIso(b.date))||(a.hour-b.hour)||(a.min-b.min);
   function makeRoom(title='관리자 메모'){return {id:'room-'+(++roomSerial)+'-'+Date.now(),number:roomSerial,title,messages:[],analysis:{},sources:{}};}
-  function saveRooms(){try{localStorage.setItem(ROOMS_STORE,JSON.stringify({rooms,serial:roomSerial}));document.getElementById('saveStatusText').textContent='자동저장 완료';return true;}catch{toast('브라우저 저장 공간이 부족합니다. TXT 원본을 보관해 주세요.','warn');return false;}}
+  function saveRooms(){
+    reportSaveError='';
+    const status=document.getElementById('saveStatusText');
+    try{
+      if(localStorage.getItem(ROOMS_STORE)!==reportSavedRoomsRaw){
+        reportSaveError='다른 탭에 더 최신 내용이 저장되어 있어 이 탭의 변경을 저장하지 않았습니다. 입력을 복사해 두고 새로고침하세요.';
+      }else{
+        const next=JSON.stringify({rooms,serial:roomSerial});
+        localStorage.setItem(ROOMS_STORE,next);reportSavedRoomsRaw=next;
+        status.textContent='자동저장 완료';return true;
+      }
+    }catch{reportSaveError='브라우저 저장 공간이 부족합니다. TXT 원본을 보관해 주세요.';}
+    status.textContent='저장되지 않음';toast(reportSaveError,'warn');return false;
+  }
   function stashRoom(){if(activeRoom==='all')return;const room=rooms.find(r=>r.id===activeRoom);if(room){room.analysis=aiAnalysisCache;room.sources=analysisSourceCache;}}
   function roomCleanupApplied(){try{return localStorage.getItem(ROOMS_STORE+':empty-mokdong14-cleanup')==='1';}catch{return false;}}
   function markRoomCleanup(){try{localStorage.setItem(ROOMS_STORE+':empty-mokdong14-cleanup','1');}catch{}}
   function restoreRooms(){
     let hasSaved=false;
-    try{const saved=JSON.parse(localStorage.getItem(ROOMS_STORE)||'null');if(saved&&Array.isArray(saved.rooms)){hasSaved=true;rooms=saved.rooms.filter(r=>r&&r.id&&Array.isArray(r.messages)).map(r=>({...r,title:String(r.title||'관리자 메모'),analysis:r.analysis||{},sources:r.sources||{}}));roomSerial=Math.max(Number(saved.serial||0),...rooms.map(r=>Number(r.number)||0));}}catch{}
+    try{reportSavedRoomsRaw=localStorage.getItem(ROOMS_STORE);const saved=JSON.parse(reportSavedRoomsRaw||'null');if(saved&&Array.isArray(saved.rooms)){hasSaved=true;rooms=saved.rooms.filter(r=>r&&r.id&&Array.isArray(r.messages)).map(r=>({...r,title:String(r.title||'관리자 메모'),analysis:r.analysis||{},sources:r.sources||{}}));roomSerial=Math.max(Number(saved.serial||0),...rooms.map(r=>Number(r.number)||0));}}catch{}
     if(!hasSaved){rooms=[makeRoom()];saveRooms();}
     else if(!roomCleanupApplied()){
       const retained=rooms.filter(room=>room.title.trim()!=='목동14'||room.messages.length||Object.keys(room.analysis).length||Object.keys(room.sources).length||room.dayAssessment);
@@ -1860,7 +1874,7 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     if(added){
       const index=rooms.indexOf(r);
       rooms[index]={...r,messages:next.sort(rowOrder),analysis:{},sources:{},scopes:{}};
-      if(!saveRooms()){rooms[index]=r;error.textContent='저장 공간 부족으로 대화를 추가하지 못했습니다. 원문은 이 창에 남아 있어요.';return false;}
+      if(!saveRooms()){rooms[index]=r;error.textContent=reportSaveError+' 원문은 이 창에 남아 있어요.';return false;}
       if(activeRoom===id){aiAnalysisCache={};analysisSourceCache={};}
     }
     activeRoom='all';selectRoom(id);
@@ -1883,7 +1897,18 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     const nav=document.createElement('nav');nav.id='roomsNav';nav.className='rooms-nav';nav.setAttribute('aria-label','보고서 방 선택');document.querySelector('.toolbar-card').before(nav);
     const context=document.createElement('section');context.id='roomContext';context.className='room-context';content.before(context);
     const editor=document.createElement('dialog');editor.id='roomEditor';editor.className='rooms-dialog';editor.innerHTML='<h2 id="roomEditorTitle">방 추가</h2><label for="roomMemo">제목 · 관리자 메모</label><input id="roomMemo" placeholder="예: 목동 조합원 단톡방"><div class="actions"><button class="btn btn-ghost" id="roomEditorCancel">취소</button><button class="btn btn-primary" id="roomEditorSave">저장</button></div>';document.body.append(editor);
-    document.getElementById('roomEditorCancel').onclick=()=>editor.close();document.getElementById('roomEditorSave').onclick=()=>{const title=document.getElementById('roomMemo').value.trim()||'관리자 메모';const r=rooms.find(x=>x.id===editor.dataset.room);if(r)r.title=title;else {const added=makeRoom(title);rooms.push(added);selectRoom(added.id);}saveRooms();editor.close();render();};
+    document.getElementById('roomEditorCancel').onclick=()=>editor.close();document.getElementById('roomEditorSave').onclick=()=>{
+      const title=document.getElementById('roomMemo').value.trim()||'관리자 메모',room=rooms.find(x=>x.id===editor.dataset.room);
+      if(room){
+        const previousTitle=room.title;room.title=title;
+        if(!saveRooms()){room.title=previousTitle;return;}
+        editor.close();render();return;
+      }
+      const previousSerial=roomSerial,added=makeRoom(title);
+      rooms.push(added);
+      if(!saveRooms()){rooms.pop();roomSerial=previousSerial;return;}
+      editor.close();selectRoom(added.id);
+    };
     const imp=document.createElement('dialog');imp.id='roomImport';imp.className='rooms-dialog';imp.innerHTML='<h2>방에 대화 추가</h2><label for="importRoom">대상 방</label><select id="importRoom"></select><div id="roomFileNames" class="hint"></div><label for="roomPaste">대화 붙여넣기</label><textarea id="roomPaste" placeholder="날짜·발언자·시간을 포함한 카톡 원문"></textarea><div id="importError" class="error" role="alert"></div><div class="actions"><button class="btn btn-ghost" id="roomImportCancel">취소</button><button class="btn btn-primary" id="roomImportSave">불러오기</button></div>';document.body.append(imp);
     const paste=document.getElementById('roomPaste'),names=document.getElementById('roomFileNames'),save=document.getElementById('roomImportSave'),error=document.getElementById('importError');
     imp.addEventListener('close',()=>{if(imp.open)return;roomPendingFiles=[];roomPendingTexts=null;names.textContent='';paste.value='';paste.readOnly=false;save.disabled=false;});
@@ -1948,10 +1973,38 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     save.onclick=()=>{stashRoom();if(!saveRooms())return;document.getElementById('saveStatusText').textContent='저장 완료';toast('이 브라우저에 저장했습니다.');};
     const backup=document.createElement('button');backup.type='button';backup.className='btn';backup.textContent='백업';backup.id='reportBackupBtn';save.after(backup);
     backup.onclick=()=>{stashRoom();const blob=new Blob([JSON.stringify({format:'hocco-rooms-backup-v1',savedAt:new Date().toISOString(),rooms,serial:roomSerial},null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='톡방리포트_백업_'+new Date().toLocaleDateString('sv-SE')+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);};
-    const load=document.createElement('button');load.type='button';load.className='btn';load.textContent='백업 불러오기';load.id='reportRestoreBtn';backup.after(load);const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;load.after(input);load.onclick=()=>input.click();input.onchange=async()=>{try{const data=JSON.parse(await input.files[0].text());if(data.format!=='hocco-rooms-backup-v1'||!Array.isArray(data.rooms)||!data.rooms.every(r=>r&&typeof r.id==='string'&&typeof r.title==='string'&&Array.isArray(r.messages)))throw Error('리포트 백업 파일을 선택해주세요.');if(!confirm('현재 보고서를 이 백업으로 교체할까요?'))return;const previous=[rooms,roomSerial,activeRoom];
-      if(roomAiBusy)throw Error('요약이 끝난 뒤 백업을 불러와 주세요.');
-      rooms=data.rooms.map(r=>({...r,analysis:r.analysis||{},sources:r.sources||{}}));roomSerial=Math.max(0,Number(data.serial)||0,...rooms.map(r=>Number(r.number)||0));activeRoom='all';
-      if(!saveRooms()){[rooms,roomSerial,activeRoom]=previous;return;}structuredReports.clear();parsed=null;aiAnalysisCache={};analysisSourceCache={};render();toast('백업을 불러왔습니다.');}catch(e){toast(e.message,'warn');}finally{input.value='';}};
+    const load=document.createElement('button');load.type='button';load.className='btn';load.textContent='백업 불러오기';load.id='reportRestoreBtn';backup.after(load);const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.hidden=true;load.after(input);
+    let restoreRead=0;
+    load.onclick=()=>input.click();
+    function parseBackup(data){
+      const plain=x=>!!x&&typeof x==='object'&&!Array.isArray(x),ids=new Set();
+      const validMessage=m=>plain(m)&&typeof m.name==='string'&&m.name.trim()&&typeof m.text==='string'&&typeof m.date==='string'&&reportDateIso(m.date)&&Number.isInteger(m.hour)&&m.hour>=0&&m.hour<=23&&Number.isInteger(m.min)&&m.min>=0&&m.min<=59;
+      if(!plain(data)||data.format!=='hocco-rooms-backup-v1'||!Array.isArray(data.rooms))throw Error('리포트 백업 파일을 선택해 주세요.');
+      for(const r of data.rooms){
+        if(!plain(r)||typeof r.id!=='string'||!r.id.trim()||r.id==='all'||ids.has(r.id)||typeof r.title!=='string'||!Array.isArray(r.messages)||!r.messages.every(validMessage)||
+          ['analysis','sources','scopes','structuredReport','authorBriefs','dayAssessment','aiConversations'].some(k=>r[k]!=null&&!plain(r[k])&&!(['aiConversations'].includes(k)&&Array.isArray(r[k]))))
+          throw Error('백업에 형식이 맞지 않거나 중복된 방이 있습니다. 현재 리포트는 변경하지 않았습니다.');
+        ids.add(r.id);
+      }
+      return data;
+    }
+    input.onchange=async()=>{
+      const file=input.files[0];input.value='';if(!file)return;
+      const read=++restoreRead,initial=reportSavedRoomsRaw,session=reportAiSession;
+      try{
+        const data=parseBackup(JSON.parse(await file.text()));
+        if(read!==restoreRead)return;
+        if(reportAiSession!==session||document.getElementById('reportAiLogin')?.open)return;
+        if(roomAiBusy)throw Error('요약이 끝난 뒤 백업을 불러와 주세요.');
+        if(reportSavedRoomsRaw!==initial||localStorage.getItem(ROOMS_STORE)!==initial)
+          throw Error('파일을 읽는 동안 리포트가 변경되었습니다. 최신 내용을 확인한 뒤 다시 불러와 주세요.');
+        if(!confirm('현재 보고서를 이 백업으로 교체할까요?'))return;
+        const previous=[rooms,roomSerial,activeRoom];
+        rooms=data.rooms.map(r=>({...r,analysis:r.analysis||{},sources:r.sources||{}}));roomSerial=rooms.reduce((n,r)=>Math.max(n,Number(r.number)||0),Math.max(0,Number(data.serial)||0));activeRoom='all';
+        if(!saveRooms()){[rooms,roomSerial,activeRoom]=previous;return;}
+        structuredReports.clear();parsed=null;aiAnalysisCache={};analysisSourceCache={};render();toast('백업을 불러왔습니다.');
+      }catch(e){if(read===restoreRead)toast(e instanceof SyntaxError?'리포트 백업 JSON을 읽을 수 없습니다. 현재 리포트는 그대로입니다.':e.message,'warn');}
+    };
     const password=document.createElement('button');password.type='button';password.className='btn';password.textContent='비밀번호 변경';password.id='reportPasswordBtn';document.getElementById('printBtn').after(password);password.onclick=()=>window.ServicePassword.open('report',reportAiSession?.token||'');
     const lock=document.createElement('button');lock.type='button';lock.className='btn';lock.textContent='화면 잠금';lock.id='reportLockBtn';password.after(lock);
     lock.onclick=()=>{if(roomAiBusy){toast('요약이 끝난 뒤 화면을 잠가 주세요.','warn');return;}reportAiSession=null;reportAiConsent=false;lock.closest('details')?.removeAttribute('open');lockReportEntry();};
@@ -2193,9 +2246,19 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   document.addEventListener('click',async event=>{
     const button=event.target.closest('[data-author-summary]');if(!button||roomAiBusy)return;
     const record=speakerRecords(reportSourceRows()).find(r=>r.name===button.dataset.authorSummary);if(!record)return;
-    const room=rooms.find(r=>r.id===activeRoom);if(!room)return;roomAiBusy=true;button.disabled=true;button.textContent='요약 중';
-    try{const result=await synthesizeReport(record.messages,[record.name]);const person=findReportPerson(result,record.name);if(!person)throw Error('작성자 요약을 받지 못했습니다.');room.authorBriefs=room.authorBriefs||{};room.authorBriefs[scopeKey(record.messages)]=person;saveRooms();render();}
-    catch(error){button.disabled=false;button.textContent='작성자 요약';toast(error.message,'warn');}finally{roomAiBusy=false;}
+    const originRoomId=activeRoom;if(!rooms.some(r=>r.id===originRoomId))return;roomAiBusy=true;button.disabled=true;button.textContent='요약 중';
+    const oldButtonText=button.dataset.authorSummary&&button.classList.contains('builder-one-line-action')?'요약하기':'작성자 요약';
+    try{
+      const result=await synthesizeReport(record.messages,[record.name]);
+      const person=findReportPerson(result,record.name);if(!person)throw Error('작성자 요약을 받지 못했습니다.');
+      const room=rooms.find(r=>r.id===originRoomId);
+      if(!room||!record.messages.every(row=>room.messages.includes(row)))return;
+      const previous=room.authorBriefs;
+      room.authorBriefs={...previous,[scopeKey(record.messages)]:person};
+      if(!saveRooms()){if(previous)room.authorBriefs=previous;else delete room.authorBriefs;return;}
+      if(activeRoom===originRoomId)render();
+    }catch(error){toast(error.message,'warn');}
+    finally{roomAiBusy=false;button.disabled=false;button.textContent=oldButtonText;}
   });
   const builders=[
     ['포','포스코',/포스코|더샵/],['삼','삼성',/삼성|래미안/],['현','현대건설',/현대건설|힐스테이트|디에이치/],
