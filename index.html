@@ -1847,8 +1847,7 @@ function createPasswordDatabaseClient(nativeFetch,endpoint,databaseOrigin){
       const snapshot=initialSnapshot;setTimeout(()=>{if(initialSnapshot===snapshot)initialSnapshot=null;},0);
       return new Response(JSON.stringify(await expandStaff(snapshot.data,active)),{headers:{'Content-Type':'application/json','ETag':snapshot.etag}});
     }
-    const target=new URL(endpoint),rosterBatch=template.method==='PUT'&&url.pathname==='/data.json'&&url.searchParams.get('rosterBatch')==='v1';
-    target.searchParams.set('action',rosterBatch?'roster-import':'data');target.searchParams.set('path',rosterBatch?'/__roster_import_v1__.json':url.pathname);
+    const target=new URL(endpoint);target.searchParams.set('action','data');target.searchParams.set('path',url.pathname);
     const headers=new Headers(template.headers);headers.set('Authorization','Bearer '+active.token);
     const options={method:template.method,headers,cache:'no-store',signal:init?.signal||AbortSignal.timeout(60000)};
     if(!['GET','HEAD'].includes(template.method)){
@@ -35301,6 +35300,25 @@ async function ffIdentityOpen(){
  return modal;
 }
 
+// Canonical dates are already ISO strings. Keep separate source evidence only when it adds information.
+function ffExcelCompactEventStorage(stats){
+ if(!stats||typeof stats!=='object')return stats;
+ const copy={...stats};
+ for(const field of ['reportEvents','contactEvents','dailyContactEvents']){
+  if(!Array.isArray(stats[field]))continue;
+  copy[field]=stats[field].map(event=>{
+   const {sourceYear,yearBasis,dateSources,...core}=event;
+   if(sourceYear!=null&&sourceYear!==Number(String(event.date||'').slice(0,4)))core.sourceYear=sourceYear;
+   if(field==='reportEvents'){
+    if(yearBasis&&yearBasis!=='import-anchor')core.yearBasis=yearBasis;
+    if(Array.isArray(dateSources)&&dateSources.length>1)core.dateSources=dateSources;
+   }
+   return core;
+  });
+ }
+ if(stats.nonMembers)copy.nonMembers=ffExcelCompactEventStorage(stats.nonMembers);
+ return copy;
+}
 async function miOpen(){
  if(guestMode){alert('조합원 엑셀 반영은 관리자 모드에서 이용할 수 있습니다.');return}
  if(!(await ensureUnlocked()))return;
@@ -35438,7 +35456,7 @@ async function miOpen(){
     const oldQueue=ffIdentityQueue(remote).length;
     const queue=ffIdentityCollect(remote,prev,c.stats);
     const pendingAdded=queue.length-oldQueue;
-    remote.excelStats={...c.stats,snapshotPolicy:'latest-workbook-only-v1',syncedAt:new Date().toISOString(),importInfo:{...c.stats.importInfo,importId,...(hash?{verifiedFileHash:hash}:{}),previousFileHashes:previous.filter(h=>h!==hash).slice(0,15)}};
+    remote.excelStats={...ffExcelCompactEventStorage(c.stats),snapshotPolicy:'latest-workbook-only-v1',syncedAt:new Date().toISOString(),importInfo:{...c.stats.importInfo,importId,...(hash?{verifiedFileHash:hash}:{}),previousFileHashes:previous.filter(h=>h!==hash).slice(0,15)}};
     remote.ownerBirthDates=[...(c.stats.people||[]),...(c.stats.nonMembers?.people||[])].filter(p=>p.birthDate||p.personBirths?.length).map(p=>({personId:p.personId,name:p.name,unit:p.unit||p.parcel||'',...(p.birthDate?{birthDate:p.birthDate}:{}),...(p.personBirths?.length?{personBirths:p.personBirths}:{})}));
     applied.push({c,p,diff,pendingAdded,queue});
    }
@@ -35469,15 +35487,9 @@ async function miOpen(){
    if(!applied.length){ffReportResult();return;}
    fresh.dataVersion=importId;
    fresh.changeLog=[{at:new Date().toISOString(),who:'관리자',site:applied.map(r=>r.p.site.name).join(', '),note:`조합원 엑셀 ${applied.length}개 명부 반영`} ,...(fresh.changeLog||[])].slice(0,300);
-   // Authenticated batch endpoint accepts only selected site roster data, keeps the root CAS.
-   const writeUrl=new URL(FIREBASE_DATA_WRITE_URL,location.href);
-   writeUrl.searchParams.set('rosterBatch','v1');
-   const rosterPayload={importId,sites:applied.map(({p})=>{
-    const remote=fresh.offices[p.office].find(s=>String(s.id)===String(p.site.id)&&s.name===p.site.name);
-    return {office:p.office,id:String(p.site.id),name:p.site.name,excelStats:remote.excelStats,ownerBirthDates:remote.ownerBirthDates};
-   })};
+   // Use the existing deployed server contract; no server migration or new endpoint.
    let wr;
-   try{wr=await fetch(writeUrl.href,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(rosterPayload)});}
+   try{wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});}
    catch{}
    if(wr?.status===412)throw Error('저장 중 다른 기기에서 자료를 변경했습니다. 아직 반영되지 않았습니다. 엑셀을 다시 선택해 새 자료와 비교해 주세요.');
    if(!wr||[502,503,504].includes(wr.status)){
@@ -35497,11 +35509,7 @@ async function miOpen(){
     }).length;
     if(found!==applied.length)throw Error(reason+'로 저장 완료를 확인할 수 없어요. '+(found?'서버에서 '+found+'/'+applied.length+'개 현장만 이번 반영을 확인했습니다. ':'')+'같은 파일을 다시 반영하지 마세요.');
     fresh=confirmed;
-   }else if(!wr.ok){
-    if(wr.status===400||wr.status===403)throw Error('명부 일괄 저장을 시작하지 못했어요. 서버 업데이트와 관리자 권한을 확인해 주세요. 자료는 다시 보내지 않았습니다.');
-    if(wr.status===413)throw Error('선택한 명부가 서버의 한 번 저장 용량을 넘었어요. 아직 반영되지 않았습니다.');
-    throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}).`);
-   }
+   }else if(!wr.ok)throw Error(`서버가 반영을 완료하지 못했습니다 (${wr.status}).`);
    const reviewRows=applied.filter(row=>row.pendingAdded);
    const reviewFailed=reviewRows.length&&!(await ffIdentityStore(current=>{
     const next={...current};
