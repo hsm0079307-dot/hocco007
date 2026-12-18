@@ -1816,7 +1816,7 @@ function createPasswordDatabaseClient(nativeFetch,endpoint,databaseOrigin){
     tasks.forEach((task,index)=>{if(results[index]?.length)(data.offices[task.office]||=[]).push(...results[index]);});
     return data;
   }
-  function setSession(next){session=next;if(next){for(const resolve of waiters)resolve(next);waiters.clear();}window.syncDashboardAdminAccess?.();}
+  function setSession(next){session=next;if(next){for(const resolve of waiters)resolve(next);waiters.clear();}window.syncDashboardAdminAccess?.();window.dispatchEvent(new Event('fieldflow:admin-session'));}
   async function requestIdentity(role,password,key,includeData){
     let response;
     try{response=await window.SharedLoginGuard.request(()=>nativeFetch((role==='viewer'?endpoint.replace('/api/password-access','/.netlify/functions/password-access'):endpoint)+'?action=login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role,password,key,includeData}),signal:AbortSignal.timeout(45000)}),role+'|'+(key||''),password);}
@@ -11756,7 +11756,7 @@ function noteSources(p){
 function datedNotes(p,year){
  const result=[];
  for(const source of noteSources(p)){
-  const headerYear=str(source.header).match(/(?:^|[^\d])(20\d{2}|\d{2})[.년/-]\s*\d{1,2}/);
+  const headerYear=str(source.header).match(/(?:^|[^\d])(20\d{2}|\d{2})\s*[.년/-]\s*\d{1,2}/);
   const inferred=headerYear?(Number(headerYear[1])<100?2000+Number(headerYear[1]):Number(headerYear[1])):year;
   let item=null;
   for(const line of str(source.text).split(/\r?\n/)){
@@ -11779,7 +11779,7 @@ function events(ex){
  function put(e){if(!/^\d{4}-\d{2}-\d{2}$/.test(str(e.date))||e.date>end)return;const p=getPerson(e);if(ex.snapshotPolicy==='latest-workbook-only-v1'&&!p)return;const item={...e,personId:e.personId||(p?pid(p):pid(e)),name:e.name||p?.name||'',manager:e.manager||p?.manager||'',unit:e.unit||p?.unit||'',parcel:e.parcel||p?.parcel||'',role:e.role||p?.role||'',method:e.method||'미분류',sourceRow:e.sourceRow||p?.sourceRow||'',memberFlag:e.memberFlag||p?.memberFlag||'',text:str(e.text)};const k=item.personId+'|'+item.date+'|'+item.method;const old=map.get(k);if(old){if(item.text&&!old.text)old.text=item.text}else {map.set(k,item);const day=item.personId+'|'+item.date;if(!byPersonDate.has(day))byPersonDate.set(day,[]);byPersonDate.get(day).push(item)}}
  const raw=[...(Array.isArray(ex.contactEvents)?ex.contactEvents:[]),...(Array.isArray(ex.reportEvents)?ex.reportEvents:[])];raw.forEach(put);
  // Recover date-only cells from previously uploaded version-1 ledgers without another upload.
- (info.unresolved||[]).filter(u=>u.reason==='접촉방법 미표기').forEach(u=>{const month=str(u.column).match(/(\d{1,2})월/),p=people.find(p=>Number(p.sourceRow)===Number(u.row));if(!month||!p||!info.year)return;for(const m of str(u.value).matchAll(/(\d{1,2})\s*일(?!\s*[(（])/g)){const d=date(+info.year,+month[1],+m[1]);if(d)put({...p,date:d,method:'미분류',sourceColumn:u.column})}});
+ if(Number(info.version||1)<2)(info.unresolved||[]).filter(u=>u.reason==='접촉방법 미표기').forEach(u=>{const month=str(u.column).match(/(\d{1,2})월/),p=people.find(p=>Number(p.sourceRow)===Number(u.row));if(!month||!p||!info.year)return;for(const m of str(u.value).matchAll(/(\d{1,2})\s*일(?!\s*[(（])/g)){const d=date(+info.year,+month[1],+m[1]);if(d)put({...p,date:d,method:'미분류',sourceColumn:u.column})}});
  const inferredYear=Number(info.year)||Number(str(raw[0]?.date).slice(0,4))||Number(str(ex.syncedAt).slice(0,4));
  if(inferredYear>=2000&&inferredYear<=2100){
   people.forEach(p=>{const notes=datedNotes(p,inferredYear);notes.forEach(n=>{
@@ -12181,7 +12181,7 @@ function schema(rows,X){
  let start=hr+1;while(start<Math.min(rows.length,hr+4)&&!text(rows[start]?.[find(['성명','성명(소유주)','소유자명','소유주명','이름'])]))start++;
  const s={headerRow:hr,startRow:start,name:find(['성명','성명(소유주)','소유자명','소유주명','이름']),member:find(['조합원','소유주']),manager:find(['담당','담당자']),unit:find(['동호수','동-호수']),dong:find(['동','동명']),parcel:find(['지번','번지']),hosu:find(['호수','호']),status:find(['접촉','누계접촉']),serial:headers.findIndex(v=>/^(?:no\.?|번호|연번)$/i.test(norm(v))),roles:[],notes:[],months:[],categories:[]};
  s.birth=find(['생년월일','생년월일(주민번호)','생년월일/주민번호','주민번호','주민등록번호','주민번호(생년월일)']);
- headers.forEach((v,c)=>{const h=norm(v);if(/^\d{1,2}월날짜$/.test(h))s.months.push({c,month:parseInt(h)});if(/^(임대의원|정사위원?|동대표|통장|통반장|직책|어머니회|노인정|그외|추진위|재준위원|비대위|BM|20기동대표)$/.test(h))s.roles.push(c);if(/(비고|상담내용|특이사항)/.test(h))s.notes.push(c)});
+ headers.forEach((v,c)=>{const h=norm(v);const hm=h.match(/^(?:(20\d{2}|\d{2})(?:년|[.\/-]))?(1[0-2]|0?[1-9])월날짜$/);if(hm)s.months.push({c,month:+hm[2],year:hm[1]?Number(hm[1])+(hm[1].length===2?2000:0):null});if(/^(임대의원|정사위원?|동대표|통장|통반장|직책|어머니회|노인정|그외|추진위|재준위원|비대위|BM|20기동대표)$/.test(h))s.roles.push(c);if(/(비고|상담내용|특이사항)/.test(h))s.notes.push(c)});
  const group=headers.findIndex(v=>/접촉내역|접촉여부|금일접촉/.test(norm(v)));
  if(group>=0){for(let c=group;c<Math.min(group+9,headers.length);c++){if(c>group&&norm(headers[c]))break;const h=[rows[hr+1]?.[c],rows[hr+2]?.[c]].map(method).find(Boolean);if(h)s.categories.push({c,method:h})}}
  // Only property columns before the primary owner name identify the owned unit; later addresses may be residences.
@@ -12220,6 +12220,18 @@ function inspect(wb,fileName,X){
  let title=rows.slice(0,s.headerRow).flat().find(v=>typeof v==='string'&&/[■▣]/.test(v))||sheetName;
  title=text(title).replace(/^[\s■▣□◆]+/,'').replace(/\s*명부.*$/,'').trim()||sheetName;
  const data=rows.slice(s.startRow).filter(r=>text(r[s.name])&&!/^#|^성명$|^합\s*계$|^총\s*계$/.test(text(r[s.name])));
+ // Preserve actual Excel calendar dates only in date-history fields. Plain numbers are not serial dates.
+ const historyCols=new Set(s.months.map(c=>c.c));
+ const date1904=!!wb.Workbook?.WBProps?.date1904;
+ for(let i=s.startRow;i<rows.length;i++){
+  for(const c of historyCols){
+   const cell=ws[X.utils.encode_cell({r:i,c})];
+   if(cell?.t==='n'&&cell.z&&X.SSF?.is_date(cell.z)){
+    const d=X.SSF.parse_date_code(cell.v,{date1904});
+    if(d&&validDate(d.y,d.m,d.d))rows[i][c]=validDate(d.y,d.m,d.d);
+   }
+  }
+ }
  // Exact contact header only; no history fallback.
  const members=data.filter(r=>norm(r[s.member])==='1').length;
  candidates.push({fileName,sheetName,title,rows,schema:s,named:data.length,members,scope:members?'members':'all',selected:s.manager>=0&&data.length>0&&!/\(\d+\)|접촉명부/.test(sheetName),duplicate:/\(\d+\)|접촉명부/.test(sheetName),ignored});
@@ -12238,10 +12250,40 @@ function parseRows(candidate,options={}){
  const specialColumns=(s.notes||[]).filter(c=>/특이사항/.test(norm(noteHeader(c))));
  const people=[],events=[],dailyContactEvents=[],unresolved=[],warnings=[],ids=new Set();let named=0,excluded=0,duplicateRows=0;
  const warn=(row,column,value,reason)=>unresolved.push({row,column,value:text(value).slice(0,150),reason});
- function dates(value,month,knownMethod,row,column){
-  const v=text(value);if(!v||v==='0'||v==='-')return[];let out=[];
-  const add=(y,m,d,me)=>{const date=validDate(y,m,d);if(!date){warn(row,column,v,'유효하지 않은 날짜');return}if(date>asOfDate){warn(row,column,v,'기준일 이후 날짜');return}if(!me)warn(row,column,v,'접촉방법 미표기');out.push({date,method:me||'미분류',sourceColumn:column});};
-  if(month){const re=/(\d{1,2})\s*일\s*(?:[（(]\s*([^）)]+)\s*[）)])?/g;let a,count=0;while((a=re.exec(v))){count++;add(year,month,Number(a[1]),method(a[2])||knownMethod)}if(!count)warn(row,column,v,'월별 날짜 형식 확인 필요');}
+ const yearFromHeader=v=>{const m=text(v).match(/(?:^|[^\d])(20\d{2}|\d{2})\s*[.년/-]\s*\d{1,2}/);return m?+m[1]+(m[1].length===2?2000:0):null;};
+ const cutoffYear=+asOfDate.slice(0,4),cutoffMonth=+asOfDate.slice(5,7);
+ const previousYearEvidence=s.months.some(c=>c.year===year-1)||noteColumns.some(c=>yearFromHeader(noteHeader(c))===year-1);
+ const explicitCycle=s.months.some(c=>c.year===year);
+ const firstExplicitCurrent=Math.min(Infinity,...s.months.filter(c=>c.year===year).map(c=>c.c));
+ const legacyCycleColumns=s.months.filter(c=>!c.year&&c.c<firstExplicitCurrent).sort((a,b)=>a.c-b.c);
+ const isLegacyBlock=explicitCycle&&previousYearEvidence&&legacyCycleColumns.length>=2&&legacyCycleColumns.every((c,i)=>!i||c.month>legacyCycleColumns[i-1].month);
+ const resolveMonthYear=c=>{
+  if(c.year)return {year:c.year,basis:'explicit-column'};
+  const duplicate=s.months.some(v=>v.year===year&&v.month===c.month);
+  const crosses=cutoffYear===year&&c.month>cutoffMonth;
+  if(previousYearEvidence&&explicitCycle&&(duplicate||crosses||(isLegacyBlock&&c.c<firstExplicitCurrent)))return {year:year-1,basis:'legacy-previous-cycle'};
+  if(explicitCycle&&(duplicate||crosses))return {year:null,basis:'unresolved'};
+  return {year,basis:'import-anchor'};
+ };
+ function dates(value,month,knownMethod,row,column,descriptor=null){
+  const v=text(value).normalize('NFKC').replace(/\b(20\d{2}|\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일/g,'$1-$2-$3');if(!v||v==='0'||v==='-')return[];let out=[];
+  const add=(y,m,d,me,basis='import-anchor')=>{const date=validDate(y,m,d);if(!date){warn(row,column,v,'유효하지 않은 날짜');return}if(date>asOfDate){warn(row,column,v,'기준일 이후 날짜');return}if(!me)warn(row,column,v,'접촉방법 미표기');out.push({date,method:me||'미분류',sourceColumn:column,sourceYear:y,yearBasis:basis});};
+  if(/^■+$/.test(v))return out;
+  if(month){
+   const cy=resolveMonthYear(descriptor||{month});
+   const token=/(?:\b(20\d{2}|\d{2})\s*[.\/-]\s*(\d{1,2})\s*[.\/-]\s*(\d{1,2})(?!\d)|(?:^|[^\d./-])(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일)\s*(?:[（(]\s*([^）)]+)\s*[）)])?/g;
+   let a,count=0;while((a=token.exec(v))){
+    count++;
+    if(a[1]){
+     const ey=+a[1]+(a[1].length===2?2000:0),em=+a[2];
+     if((descriptor?.year&&ey!==descriptor.year)||em!==month)warn(row,column,v,'셀 날짜와 열 날짜가 다름');
+     add(ey,em,+a[3],method(a[6])||knownMethod,'explicit-cell');
+    }else if(a[4]&&+a[4]!==month)warn(row,column,v,'셀 날짜와 열 날짜가 다름');
+    else if(cy.year)add(cy.year,month,+a[5],method(a[6])||knownMethod,cy.basis);
+    else warn(row,column,v,'월별 이력 연도 확인 필요');
+   }
+   if(!count)warn(row,column,v,'월별 날짜 형식 확인 필요');
+  }
   else if(/^\d{3,4}$/.test(v)){add(year,Number(v.slice(0,-2)),Number(v.slice(-2)),knownMethod)}
   else if(/^\d{4}[-./]\d{1,2}[-./]\d{1,2}$/.test(v)){const a=v.split(/[-./]/).map(Number);add(...a,knownMethod)}
   else if(/^\d{1,2}[-./]\d{1,2}$/.test(v)){const a=v.split(/[-./]/).map(Number);add(year,...a,knownMethod)}
@@ -12303,12 +12345,12 @@ function parseRows(candidate,options={}){
     if(names.length===births.length&&names.every(n=>/^[가-힣]{2,4}$/.test(n)))p.personBirths=names.map((n,i)=>({name:n,birthDate:births[i]})).filter(p=>p.birthDate);
    }
   }
-  let pe=[];s.months.forEach(c=>{pe.push(...dates(r[c.c],c.month,'',i+1,s.labels[c.c]))});
+  let pe=[];s.months.forEach(c=>{pe.push(...dates(r[c.c],c.month,'',i+1,s.labels[c.c],c))});
   const daily=marks.filter(c=>['상담','단순','TM','거부','부재','불명'].includes(c.method)).flatMap(c=>dates(r[c.c],0,c.method,i+1,s.labels[c.c]).map(e=>({...e,eventSource:'daily-column'})));
   pe.push(...daily);
   const dailyUnique=new Map();daily.forEach(e=>dailyUnique.set(e.date+'|'+e.method,e));
   dailyUnique.forEach(e=>dailyContactEvents.push({...e,personId,name,manager:p.manager,unit,dong,parcel,role,sourceRow:i+1}));
-  const unique=new Map();pe.forEach(e=>unique.set(e.date+'|'+e.method,e));pe=[...unique.values()].sort((a,b)=>a.date.localeCompare(b.date));
+  const unique=new Map();pe.forEach(e=>{const key=e.date+'|'+e.method,old=unique.get(key);const origin={column:e.sourceColumn,year:e.sourceYear,basis:e.yearBasis};if(old){const arr=old.dateSources||[];if(!arr.some(o=>o.column===origin.column&&o.basis===origin.basis))arr.push(origin);old.dateSources=arr;}else unique.set(key,{...e,dateSources:[origin]});});pe=[...unique.values()].sort((a,b)=>a.date.localeCompare(b.date));
   p.todayContactMethod=daily.filter(e=>e.date===asOfDate&&success(e.method)).at(-1)?.method||'';
   pe.forEach(e=>events.push({...e,personId,name,manager:p.manager,unit,dong,parcel,role,sourceRow:i+1}));people.push(p);
  }
@@ -12326,7 +12368,7 @@ function parseRows(candidate,options={}){
  people.forEach(p=>{group(byManager,p.manager||'(미지정)',p);if(p.role)group(byRole,p.role,p);if(p.dong)group(byDong,p.dong,p)});
  [byManager,byRole,byDong].forEach(map=>Object.values(map).forEach(g=>{g.uncontacted=Math.max(0,g.total-['상담','단순','TM','거부','부재','불명'].reduce((n,m)=>n+(g.methods[m]||0),0));g.contactRate=g.total?g.contacted/g.total*100:0}));
  const total=people.length,contacted=people.filter(p=>p.contacted).length;
- return{source:'excel-master',syncedAt:options.syncedAt||new Date().toISOString(),totalOwners:total,contactedOwners:contacted,uncontactedOwners:total-people.filter(p=>['상담','단순','TM','거부','부재','불명'].includes(p.contactMethod)).length,contactRate:total?contacted/total*100:0,todayContactedOwners:people.filter(p=>success(p.todayContactMethod)).length,roleOwners:people.filter(p=>p.role).length,people,byManager,byRole,byDong,contactEvents:events.filter(e=>success(e.method)),reportEvents:events,dailyContactEvents,contactBasis:'status-column-and-daily-columns-v1',snapshotPolicy:'latest-workbook-only-v1',monthDateColumns:Object.fromEntries(s.months.map(c=>[String(c.month),s.labels[c.c]])),importInfo:{version:2,fileName:candidate.fileName,sheetName:candidate.sheetName,title:candidate.title,fileHash:candidate.fileHash||'',year,asOfDate,scope,namedRows:named,excludedRows:excluded,duplicateRows,warnings,unresolved,schema:s,history:'dated-reports-and-contact-events'}};
+ return{source:'excel-master',syncedAt:options.syncedAt||new Date().toISOString(),totalOwners:total,contactedOwners:contacted,uncontactedOwners:total-people.filter(p=>['상담','단순','TM','거부','부재','불명'].includes(p.contactMethod)).length,contactRate:total?contacted/total*100:0,todayContactedOwners:people.filter(p=>success(p.todayContactMethod)).length,roleOwners:people.filter(p=>p.role).length,people,byManager,byRole,byDong,contactEvents:events.filter(e=>success(e.method)),reportEvents:events,dailyContactEvents,contactBasis:'status-column-and-daily-columns-v1',snapshotPolicy:'latest-workbook-only-v1',monthDateColumns:Object.fromEntries(s.months.map(c=>{const y=resolveMonthYear(c).year;return[(y||'미확인')+'-'+String(c.month).padStart(2,'0')+'-'+c.c,s.labels[c.c]]})),importInfo:{version:2,fileName:candidate.fileName,sheetName:candidate.sheetName,title:candidate.title,fileHash:candidate.fileHash||'',year,asOfDate,scope,namedRows:named,excludedRows:excluded,duplicateRows,warnings,unresolved,schema:s,history:'dated-reports-and-contact-events'}};
 }
 function parse(candidate,options={}){
  const s=options.schema||candidate.schema;
@@ -17280,67 +17322,197 @@ function ffReadLocal(key,fallback){
 }
 function ffFollowList(){const result=ffReadLocal(ffFollowKey,[]);return Array.isArray(result)?result.filter(x=>x&&typeof x.key==='string'):[];}
 function ffFollowWrite(list){localStorage.setItem(ffFollowKey,JSON.stringify(list));}
-function ffFollowReceipt(){
- const done=ffReadLocal(ffDoneKey,null);
- if(!done?.key)return;
- try{
-  ffFollowWrite(ffFollowList().filter(x=>x.key!==done.key));localStorage.removeItem(ffDoneKey);
-  ffSignal('follow:'+done.key);
- }catch(e){}
+const ffSharedPath=()=>FIREBASE_DB_URL+'/offices/__dashboard_followups_v1__/state.json';
+const ffHandoffRev='fieldflow:calendarDraftRevision:v1';
+let ffSharedRows=null,ffSharedOwner=null,ffWork=Promise.resolve(),ffRefreshing=false;
+function ffAdmin(){const a=window.dashboardPasswordAccess?.identity();return rcAdmin()&&a?.token?a:null;}
+function ffGuard(a){if(!a||a!==ffAdmin())throw Error('관리자로 다시 입장해 주세요.');}
+function ffWatchPrivateDialog(modal,a){
+ const signal='fieldflow:admin-session';
+ const closeIfChanged=()=>{if(!a||a!==ffAdmin())modal.close();};
+ window.addEventListener(signal,closeIfChanged);
+ modal.setOnClose(()=>window.removeEventListener(signal,closeIfChanged));
+ closeIfChanged();
 }
-function ffFollowSignals(){
- if(guestMode)return;
- ffFollowReceipt();
- for(const draft of ffFollowList())ffSignal('follow:'+draft.key,'일정 확인 · '+draft.site,()=>void ffFollowupOpen(null,null,draft));
+function ffSerial(task){const p=ffWork.then(task,task);ffWork=p.catch(()=>{});return p;}
+async function ffReadRemote(a){
+ ffGuard(a);
+ const res=await window.dashboardPasswordAccess.fetch(ffSharedPath(),{headers:{'X-Firebase-ETag':'true'},cache:'no-store'});
+ const etag=res.headers.get('ETag');if(!res.ok||!etag)throw Error('기기 간 연결을 확인해 주세요.');
+ const d=await res.json();ffGuard(a);
+ const rows=d===null?[]:d.v===1&&typeof d.payload==='string'?JSON.parse(d.payload):null;
+ if(!Array.isArray(rows)||rows.some(r=>!r||typeof r.key!=='string'||typeof r.rev!=='string'||typeof r.closed!=='boolean'||(!r.closed&&(['title','site','suggestedDate','suggestedTime'].some(k=>typeof r[k]!=='string')||['person','unit'].some(k=>r[k]!=null&&(typeof r[k]!=='string'||r[k].length>90)))))||new Set(rows.map(r=>r.key)).size!==rows.length)throw Error('서버 후속 업무를 확인하지 못했습니다.');
+ ffSharedOwner=a;ffSharedRows=rows;
+ return {etag,rows};
+}
+function ffConflict(){const e=Error('다른 기기에서 먼저 변경했어요. 목록을 다시 열어 확인해 주세요.');e.conflict=true;return e;}
+async function ffCommit(a,key,base,value){
+ return ffSerial(async()=>{
+  for(let attempt=0;attempt<2;attempt++){
+   let {etag,rows}=await ffReadRemote(a);
+   const current=rows.find(x=>x.key===key);
+   if(current?.closed){if(!value)return current;throw ffConflict();}
+   if((current?.rev||'')!==base)throw ffConflict();
+   if(value&&!current&&rows.filter(x=>!x.closed).length>=100)throw Error('후속 업무가 100건입니다. 기존 항목을 먼저 정리해 주세요.');
+   const row={...(value||{}),key,rev:crypto.randomUUID(),closed:!value};
+   rows=[...rows.filter(x=>x.key!==key),row];ffGuard(a);
+   const res=await window.dashboardPasswordAccess.fetch(ffSharedPath(),{method:'PUT',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify({v:1,payload:JSON.stringify(rows)}),cache:'no-store'});
+   ffGuard(a);
+   if(res.status===412){if(attempt===0)continue;throw ffConflict();}
+   if(!res.ok)throw Error('기기 간 저장이 되지 않았습니다.');
+   ffSharedOwner=a;ffSharedRows=rows;return row;
+  }
+ });
+}
+function ffBucket(date,today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date())){
+ return !date||date===today?'오늘': date<today?'지난 기한':'예정';
+}
+function ffFollowVisible(){
+ const remote=ffSharedOwner===ffAdmin()?ffSharedRows||[]:[];
+ const seen=new Map(remote.map(row=>[row.key,row]));
+ const local=ffFollowList().map(row=>{
+  const existing=seen.get(row.key);
+  const conflict=!!existing&&(existing.closed||!row.localPending||existing.rev!==row.base);
+  return {...row,localOnly:true,localConflict:conflict};
+ });
+ const pending=new Set(local.filter(row=>!row.localConflict).map(row=>row.key));
+ return [...remote.filter(row=>!row.closed&&!pending.has(row.key)),...local]
+ .sort((a,b)=>(a.suggestedDate||'').localeCompare(b.suggestedDate||''));
+}
+function ffLocalSet(key,value){
+ const rows=ffFollowList().filter(x=>x.key!==key);ffFollowWrite(value?[...rows,value]:rows);
+}
+function ffReceiptRows(raw){return (Array.isArray(raw)?raw:raw?.key?[raw]:[]).filter(row=>row&&typeof row.key==='string');}
+async function ffFollowReceipt(a){
+ const queue=ffReceiptRows(ffReadLocal(ffDoneKey,null));
+ for(const done of queue){
+  const link=ffReadLocal(ffHandoffRev,null);
+  const rev=typeof done.rev==='string'?done.rev:(link?.key===done.key?link.rev:'');
+  let confirmed=false;
+  if(done.shared===true&&rev){
+   try{await ffCommit(a,done.key,rev,null);confirmed=true;}catch(e){if(!e.conflict)continue;}
+  }
+  const local=ffFollowList().find(row=>row.key===done.key);
+  if(confirmed&&local&&!local.localPending&&local.rev===rev)ffLocalSet(done.key);
+  const rest=ffReceiptRows(ffReadLocal(ffDoneKey,null)).filter(row=>row.key!==done.key||row.at!==done.at||row.rev!==done.rev);
+  if(rest.length)localStorage.setItem(ffDoneKey,JSON.stringify(rest));else localStorage.removeItem(ffDoneKey);
+  const active=ffReadLocal(ffDraftKey,null),latest=ffReadLocal(ffHandoffRev,null);
+  if(done.shared===true&&rev&&active?.key!==done.key&&latest?.key===done.key&&latest.rev===rev)localStorage.removeItem(ffHandoffRev);
+ }
+}
+function ffPaintToday(){
+ const a=ffAdmin();
+ if(!a)return;
+ const rows=ffFollowVisible();
+ ffSignal('follow:today','오늘 할 일'+(rows.length?' · '+rows.length:''),()=>void ffOpenToday());
+}
+async function ffFollowSignals(){
+ const a=ffAdmin();if(!a){ffSharedRows=null;ffSharedOwner=null;return;}
+ ffPaintToday();
+ if(ffRefreshing)return;
+ ffRefreshing=true;
+ try{await ffFollowReceipt(a);await ffSerial(()=>ffReadRemote(a));}
+ catch{}finally{ffRefreshing=false;ffPaintToday();}
+}
+async function ffOpenToday(){
+ const a=ffAdmin();if(!a)return;
+ const box=document.createElement('div');box.className='ff-followup-list';box.textContent='불러오는 중…';
+ const modal=uxModal('오늘 할 일',box);ffWatchPrivateDialog(modal,a);
+ let fail=false;
+ try{await ffFollowReceipt(a);await ffSerial(()=>ffReadRemote(a));}catch{fail=true;}
+ if(a!==ffAdmin()){modal.close();return;}
+ const list=ffFollowVisible();box.replaceChildren();
+ if(fail){const p=document.createElement('p');p.textContent='연결 안 됨 · 마지막 목록과 이 기기 초안만 보여요.';box.append(p);}
+ for(const group of ['오늘','지난 기한','예정']){
+  const subset=list.filter(r=>ffBucket(r.suggestedDate)===group);if(!subset.length)continue;
+  const label=document.createElement('h4');label.textContent=group+' '+subset.length;box.append(label);
+  for(const r of subset){
+   const title=[r.title,r.person,r.unit,r.site,r.suggestedDate,r.suggestedTime,r.localConflict?'이 기기 초안 · 변경 충돌':r.localOnly?'이 기기 초안':''].filter(Boolean).join(' · ');
+   box.append(uxButton(title,()=>{modal.close();void ffFollowupOpen(null,null,r);},'ff-followup-row'));
+  }
+ }
+ if(!list.length){const p=document.createElement('p');p.textContent='보관한 할 일이 없어요.';box.append(p);}
 }
 window.addEventListener('focus',ffFollowSignals);
 window.addEventListener('pageshow',ffFollowSignals);
-window.addEventListener('storage',e=>{if(e.key===ffDoneKey&&!guestMode)ffFollowSignals();});
+window.addEventListener('online',ffFollowSignals);
+window.addEventListener('storage',e=>{if(e.key===ffDoneKey||e.key===ffFollowKey)void ffFollowSignals();});
+window.addEventListener('fieldflow:admin-session',ffFollowSignals);
 async function ffFollowupOpen(site,log,prior){
- if(guestMode||!(await ensureUnlocked()))return;
+ if(guestMode||!(await ensureUnlocked())||!ffAdmin())return;
  if(!prior&&(!site||!log?.id))return;
  const identity=log?._excelReceipt?['excel',log.personId||log.contactName,log.unit||log.parcel,log.date,ffKey(log.author)]:log?.id;
  const key=prior?.key||(await ffDigest(JSON.stringify([site.id,identity])));
  if(!key){alert('이 화면에서 초안을 안전하게 만들지 못했습니다. 배포된 대시보드에서 다시 열어 주세요.');return;}
- const old=prior||ffFollowList().find(row=>row.key===key);
+ const account=ffAdmin();let remote;
+ try{remote=(await ffSerial(()=>ffReadRemote(account))).rows.find(r=>r.key===key);}catch{}
+ if(account!==ffAdmin())return;
+ const localConflict=prior?.localOnly&&(prior.localConflict||!!remote&&(remote.closed||!prior.localPending||remote.rev!==prior.base));
+ if(remote?.closed&&!localConflict){alert('이미 완료한 할 일입니다.');return;}
+ const old=prior?.localOnly?prior:remote||prior||ffFollowVisible().find(r=>r.key===key);
+ const baseRev=prior?.localOnly?(prior.base||''):(remote?.rev||old?.rev||'');
  const name=ffN(old?.site||site?.name),body=document.createElement('div');
  body.className='ff-followup';
  body.innerHTML='<label>할 일 <input data-ff-title maxlength="70" placeholder="예: 라운지 일정 다시 확인"></label><div class="ff-followup-when"><label>후보 날짜 <input data-ff-date type="date"></label><label>후보 시간 <input data-ff-time type="time"></label></div><p role="status" aria-live="polite"></p><div class="ff-followup-tools"></div>';
  const ref=k=>body.querySelector('[data-ff-'+k+']'),status=body.querySelector('[role=status]'),tools=body.querySelector('.ff-followup-tools');
  ref('title').value=old?.title||'';ref('date').value=old?.suggestedDate||'';ref('time').value=old?.suggestedTime||'';
+ const clean=v=>String(v||'').replace(/\s+/g,' ').trim().slice(0,90);
+ const person=clean(old?.person||log?.contactName),unit=clean(old?.unit||log?.unit||log?.parcel);
+ if(person||unit){const contact=document.createElement('p');contact.textContent=[person,unit].filter(Boolean).join(' · ');body.prepend(contact);}
  const source=String(log?.text||'');
  if(source){const details=document.createElement('details'),summary=document.createElement('summary'),text=document.createElement('p');summary.textContent=(log?.date||'')+' 상담 원문';text.textContent=source;details.append(summary,text);body.insertBefore(details,status);}
- const modal=uxModal(name+' · 후속 업무',body);modal.dialog.classList.add('ff-followup-modal');
+ const modal=uxModal(name+' · 후속 업무',body);modal.dialog.classList.add('ff-followup-modal');ffWatchPrivateDialog(modal,account);
+ if(localConflict){
+  status.textContent='공유 목록과 다른 이 기기의 초안이에요. 내용을 복사할 수 있지만 공유 항목은 바뀌지 않습니다.';
+  for(const field of ['title','date','time'])ref(field).readOnly=true;
+  tools.append(uxButton('이 기기 초안 정리',()=>{
+   if(account!==ffAdmin()||!window.confirm('이 기기의 초안만 정리할까요?'))return;
+   ffLocalSet(key);ffPaintToday();modal.close();
+  }));
+  return;
+ }
  function pending(){
   const title=ref('title').value.trim();
   if(!title){status.textContent='할 일을 먼저 입력해 주세요.';ref('title').focus();return null;}
-  return {key,site:name,title,suggestedDate:ref('date').value,suggestedTime:ref('time').value};
+  return {key,site:name,title,person,unit,suggestedDate:ref('date').value,suggestedTime:ref('time').value};
  }
- const memo=()=>{const value=pending();if(!value)return;try{
-  const rows=ffFollowList(),next=rows.filter(x=>x.key!==key);
-  if(next.length>=100)throw Error('후속 업무가 100건입니다. 기존 항목을 먼저 정리해 주세요.');
-  ffFollowWrite([...next,value]);ffFollowSignals();modal.close();
- }catch(e){status.textContent=e.message||'이 기기에 저장하지 못했습니다.';}};
- tools.append(uxButton('후속 보관',memo));
- tools.append(uxButton('일정표에서 확인',()=>{
-  const value=pending();if(!value)return;
+ async function save(value){
   try{
-   const dest=new URL(GALLERY_CALENDAR_URL,location.href);
-   if(dest.origin!==location.origin)throw Error('같은 사이트에 배치된 일정표에서만 넘길 수 있습니다.');
-   const active=ffReadLocal(ffDraftKey,null);
-   if(active?.key&&active.key!==key){
-    if(!window.confirm('일정표에 열어둔 다른 초안을 바꿀까요? 이전 후속 업무는 목록에 남습니다.'))return;
-   }
-   const rows=ffFollowList(),next=rows.filter(x=>x.key!==key);
-   if(next.length>=100)throw Error('후속 업무가 100건입니다. 기존 항목을 먼저 정리해 주세요.');
-   ffFollowWrite([...next,value]);localStorage.setItem(ffDraftKey,JSON.stringify(value));ffFollowSignals();
-   dest.hash='fieldflow-draft';location.assign(dest.href);
-  }catch(e){status.textContent=e.message||'일정표로 넘기지 못했습니다.';}
- },'btn btn-primary'));
- if(old)tools.append(uxButton('목록에서 빼기',()=>{
-  if(!window.confirm('이 기기의 후속 목록에서만 뺄까요? 상담과 기존 일정은 유지됩니다.'))return;
-  try{ffFollowWrite(ffFollowList().filter(x=>x.key!==key));if(ffReadLocal(ffDraftKey,null)?.key===key)localStorage.removeItem(ffDraftKey);ffSignal('follow:'+key);modal.close();}catch(e){status.textContent='후속 목록을 변경하지 못했습니다.';}
- }));
+   const saved=await ffCommit(account,key,baseRev,value);
+   try{ffLocalSet(key);}catch{}
+   return saved;
+  }catch(e){
+   if(e.conflict)throw e;
+   ffGuard(account);ffLocalSet(key,{...value,base:baseRev,localPending:true});
+   return null;
+  }
+ }
+ let busy=false;
+ function run(action){return async()=>{if(busy)return;busy=true;try{await action();}catch(e){status.textContent=e.message||'저장하지 못했습니다.';}finally{busy=false;}};}
+ tools.append(uxButton('저장',run(async()=>{
+  const value=pending();if(!value)return;
+  const saved=await save(value);ffPaintToday();
+  if(saved)modal.close();else status.textContent='이 기기에만 보관했어요. 연결된 뒤 저장을 다시 눌러 주세요.';
+ })));
+ tools.append(uxButton('일정표에서 확인',run(async()=>{
+  const value=pending();if(!value)return;
+  const dest=new URL(GALLERY_CALENDAR_URL,location.href);
+  if(dest.origin!==location.origin)throw Error('같은 사이트에 배치된 일정표에서만 넘길 수 있습니다.');
+  const active=ffReadLocal(ffDraftKey,null);
+  if(active?.key&&active.key!==key&&!window.confirm('일정표에 열어둔 다른 초안을 바꿀까요?'))return;
+  const saved=await save(value);
+  const {person:_,unit:__,...handoff}=value;
+  localStorage.setItem(ffDraftKey,JSON.stringify(handoff));
+  localStorage.setItem(ffHandoffRev,JSON.stringify({key,rev:saved?.rev||''}));
+  dest.hash='fieldflow-draft';location.assign(dest.href);
+ }), 'btn btn-primary'));
+ if(old)tools.append(uxButton('완료',run(async()=>{
+  if(!window.confirm('할 일을 완료할까요? 상담과 기존 일정은 그대로 남습니다.'))return;
+  if(baseRev)await ffCommit(account,key,baseRev,null);
+  ffLocalSet(key);
+  if(ffReadLocal(ffDraftKey,null)?.key===key)localStorage.removeItem(ffDraftKey);
+  ffPaintToday();modal.close();
+ })));
 }
 function ffFollowCard(card,site,log){
  if(guestMode||!log?.id||!/(?:예정|제안|조율|다음|재연락|확인 후|방문|초대|투어)/.test(String(log.text||'')))return;
@@ -17350,6 +17522,8 @@ function ffFollowCard(card,site,log){
  host.append(b);
 }
 setTimeout(ffFollowSignals,500);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void ffFollowSignals();});
+document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summary'))void ffFollowSignals();});
 
   function managementAcceptExcelSnapshot(current,incoming){
     if(!incoming||typeof incoming!=='object')return false;
@@ -34785,27 +34959,78 @@ function ffIdentityReviewGroup(group,stats,former=null){
  const proposal=noteMatch||(fromUnique&&same.length===1?same[0]:null);
  return {...group,suggested:proposal?{...target(proposal),reason:noteMatch?'날짜와 상담 내용이 같은 새 명부 행이 있어요.':'이름이 같은 명부는 한 행이지만, 소유 호수가 달라 확인이 필요해요.'}:null};
 }
+// Follow explicitly approved identity edges only. Shared names, row order and No
+// are never enough to cross between different occupants.
+const ffIdentityRoutesCache=new WeakMap();
+function ffIdentityOldFingerprint(group){
+ try{const key=JSON.parse(group.key),finger=key?.[0],parts=JSON.parse(finger);
+  if(Array.isArray(parts)&&parts.length===3&&parts[0]&&parts[1])return finger;
+ }catch{}
+ const old=group.old;
+ return old?.name&&ffIdentityProperty(old)?ffIdentityFingerprint(old):'';
+}
+function ffIdentityRoutes(stats,groups){
+ const cached=stats&&ffIdentityRoutesCache.get(stats);
+ if(cached?.groups===groups)return cached.routes;
+ const index=ffIdentityIndex(stats),byOrigin=new Map(),byFingerprint=new Map();
+ const add=(map,key,g)=>{if(!key)return;const list=map.get(key)||[];list.push(g);map.set(key,list);};
+ for(const g of groups||[]){
+  if(g.state!=='approved'||!g.linkIdentity||!g.target)continue;
+  add(byOrigin,String(g.old?.id||''),g);add(byFingerprint,ffIdentityOldFingerprint(g),g);
+ }
+ const memo=new Map();
+ const routes=(target,linkIdentity=true)=>{
+  if(!target?.fingerprint)return null;
+  const key=JSON.stringify([String(target.id||''),target.fingerprint,!!linkIdentity]);
+  if(memo.has(key))return memo.get(key);
+  const walk=(t,visited,hops)=>{
+   if(!t?.fingerprint||hops>100)return null;
+   const live=index.finger.get(t.fingerprint)||[];
+   if(live.length>1)return null;
+   const direct=ffIdentityTarget(index,t);if(direct)return {dest:direct,hops};
+   if(!linkIdentity)return null;
+   const id=String(t.id||'');
+   let options=(byOrigin.get(id)||[]).filter(g=>ffIdentityOldFingerprint(g)===t.fingerprint);
+   // No edits can change the generated ID, but only an unambiguous full
+   // fingerprint may bridge that change; never use a partial name/unit.
+   if(!options.length)options=byFingerprint.get(t.fingerprint)||[];
+   if(options.length!==1||visited.has(options[0].key))return null;
+   return walk(options[0].target,new Set([...visited,options[0].key]),hops+1);
+  };
+  const result=walk(target,new Set(),0);memo.set(key,result);return result;
+ };
+ if(stats&&typeof stats==='object')ffIdentityRoutesCache.set(stats,{groups,routes});
+ return routes;
+}
+
 function ffIdentityGraph(site,data){
- const groups=ffIdentityQueue(site).filter(g=>g.state==='approved'&&g.linkIdentity&&g.target);
+ const queue=ffIdentityQueue(site),groups=queue.filter(g=>g.state==='approved'&&g.linkIdentity&&g.target);
  if(!groups.length||!Array.isArray(data?.nodes))return data;
- const index=ffIdentityIndex(site.excelStats);
- const routes=groups.map(g=>({g,dest:ffIdentityTarget(index,g.target)})).filter(x=>x.dest);
+ const resolve=ffIdentityRoutes(site.excelStats,queue);
+ const routes=groups.map(g=>({g,dest:resolve(g.target)?.dest})).filter(x=>x.dest);
  if(!routes.length)return data;
  return {...data,nodes:data.nodes.map(n=>{
   if(n.kind!=='person')return n;
   const key=String(n.personId||rcIdentityId(n)||''),unit=uiSummaryPropertyKey(n.unit),name=ffIdentityReviewName(n.name);
   const hits=routes.filter(({g})=>key?key===String(g.old.id):!!unit&&unit===uiSummaryPropertyKey(g.old.unit)&&name===ffIdentityReviewName(g.old.name));
-  if(hits.length!==1)return n;
-  const {dest}=hits[0];
+  const choices=new Map(hits.map(x=>[x.dest.personId,x.dest]));
+  if(choices.size!==1)return n;
+  const dest=[...choices.values()][0];
   return {...n,name:dest.name,unit:dest.unit||dest.parcel||'',personId:dest.personId,sourceAliases:[...new Set([...(n.sourceAliases||[]),n.sourceKey].filter(Boolean))]};
  })};
 }
 
 function ffIdentityCollect(site,prior,incoming){
  const before=ffIdentityIndex(prior),after=ffIdentityIndex(incoming);
- const held=new Map(ffIdentityQueue(site).map(g=>[g.key,ffIdentityReviewGroup(g,incoming)]));
+ const queue=ffIdentityQueue(site);
+ const held=new Map(queue.map(g=>[g.key,ffIdentityReviewGroup(g,incoming)]));
  if(!before.id.size)return [...held.values()];
+ const reach=ffIdentityRoutes(prior,queue),inherited=new Set(queue.filter(g=>g.state==='approved'&&g.linkIdentity).map(g=>reach(g.target)?.dest?.personId).filter(Boolean));
  const logs=new Map(),saved=new Map();
+ // Reuse the preview pairing as a manual suggestion only, never as identity proof.
+ // Older fixtures without the preview module may omit these advisories.
+ const preview=typeof ffRosterPreviewChanges==='function'?ffRosterPreviewChanges(prior,incoming):null;
+ const copiedMemoCandidates=new Map((preview?.rows||[]).filter(row=>row.type==='확인 필요'&&row.labels.includes('같은 비고')).map(row=>[String(row.p?.personId||''),row.q]));
  for(const e of window.MemberExcelReports.events(prior)){
   const id=String(e.personId||'');if(!before.id.has(id))continue;
   if(!logs.has(id))logs.set(id,[]);
@@ -34828,12 +35053,19 @@ function ffIdentityCollect(site,prior,incoming){
     (!!ffIdentityProperty(old)&&ffIdentityProperty(n)===ffIdentityProperty(old)&&ffIdentityReviewName(n.name)===ffIdentityReviewName(old.name)))))){
    records.push({kind:'identity',text:'기존 계보도 카드 위치와 연결을 유지합니다.'});
   }
+  if(!records.length&&inherited.has(id))records.push({kind:'identity',text:'이전에 연결한 상담·한줄요약·계보도 이력을 이어갑니다.'});
   if(!records.length&&!(previousMatches.length===1&&nextMatches.length===1))continue;
   const key=JSON.stringify([fingerprint,id]),existing=held.get(key);
   if(existing)continue; // decisions and history are never overwritten on a later upload
   const uniqueName=(ffIdentityReviewIndex(prior).byName.get(ffIdentityReviewName(old.name)+'|'+ffIdentityMember(old))||[]).length===1;
   const group={key,state:'pending',at:new Date().toISOString(),old:{id,name:old.name,unit:old.unit||old.parcel||'',no:old.rosterNo||'',memberFlag:old.memberFlag,uniqueName},records};
-  held.set(key,ffIdentityReviewGroup(group,incoming,prior));
+  let review=ffIdentityReviewGroup(group,incoming,prior);
+  const hint=copiedMemoCandidates.get(id);
+  if(review.state==='pending'&&!review.suggested&&hint){
+   const suggested={id:hint.personId,fingerprint:ffIdentityFingerprint(hint),name:hint.name,unit:hint.unit||hint.parcel||'',reason:'기존 비고가 같은 새 명부 행이 있어요. 대상을 확인해 주세요.'};
+   if(ffIdentityTarget(after,suggested))review={...review,suggested};
+  }
+  held.set(key,review);
  }
  return [...held.values()];
 }
@@ -34869,11 +35101,11 @@ function ffIdentityProject(site,stats){
  const prior=ffIdentityProjected.get(site);
  const queue=ffIdentityQueue(site);
  if(prior&&prior.raw===stats&&prior.queue===queue)return prior.projected;
- const index=ffIdentityIndex(stats),own=[],non=[],memos=new Map();
+ const resolve=ffIdentityRoutes(stats,queue),own=[],non=[],memos=new Map();
  const present=new Set(window.MemberExcelReports.events(stats).map(e=>JSON.stringify([e.personId,e.date])));
  const seen=new Set();
  for(const group of approved){
-  const target=ffIdentityTarget(index,group.target);
+  const target=resolve(group.target,!!group.linkIdentity)?.dest;
   if(!target)continue;
   for(const i of group.selected||[]){
    const r=group.records[i];if(!r)continue;
@@ -34898,14 +35130,18 @@ function ffIdentityProject(site,stats){
  return projected;
 }
 function ffIdentityApprovedSummary(target){
- const site=target?.site,groups=ffIdentityQueue(site).filter(g=>g.state==='approved');
+ const site=target?.site,queue=ffIdentityQueue(site),groups=queue.filter(g=>g.state==='approved');
  if(!groups.length)return undefined;
- const index=ffIdentityIndex(site.excelStats),id=String(target.identity?.person||'');
- const texts=new Set();
+ const resolve=ffIdentityRoutes(site.excelStats,queue),id=String(target.identity?.person||'');
+ const texts=new Set();let distance=Infinity;
  for(const g of groups){
-  const dest=ffIdentityTarget(index,g.target);
-  if(!dest||String(dest.personId)!==id)continue;
-  for(const i of g.selected||[]){const r=g.records[i];if(r?.kind==='summary'&&r.text)texts.add(r.text);}
+  const path=resolve(g.target,!!g.linkIdentity);
+  if(!path?.dest||String(path.dest.personId)!==id||path.hops>distance)continue;
+  for(const i of g.selected||[]){
+   const r=g.records[i];if(r?.kind!=='summary'||!r.text)continue;
+   if(path.hops<distance){distance=path.hops;texts.clear();}
+   texts.add(r.text);
+  }
  }
  return texts.size===1?{key:target.key,version:'identity-correction',value:{text:[...texts][0]}}:undefined;
 }
@@ -35063,7 +35299,7 @@ async function miOpen(){
  const diff=ffExcelDiff(old,x);
  const reasons=ffExcelImportHoldReasons(diff,!!(c.fileHash&&ffHistory(old).includes(c.fileHash)&&c.fileHash!==(old?.importInfo?.verifiedFileHash||old?.importInfo?.fileHash)));
  const differences=ffExcelImportDifferences(diff);
- return `<div class="ff-import-status">${esc(diff.same?'변경 없음 · 다시 저장하지 않음':ffUploadMessage(diff))}</div>${reasons.length&&!diff.same?`<p class="ff-import-warning">보류 · ${esc(reasons.join(' / '))}. 기존 자료를 유지합니다.</p>`:''}${differences.length&&!diff.same?`<p class="mi-help"><b>기존과 달라요</b> · ${esc(differences.join(' / '))}. 반영하면 선택한 엑셀 내용이 기준이 됩니다.</p>`:''}<div class="mi-metrics"><span>집계 대상 <b>${x.totalOwners.toLocaleString()}</b>행</span><span>누계 접촉 <b>${x.contactedOwners.toLocaleString()}</b>명</span><span>미접촉 <b>${x.uncontactedOwners.toLocaleString()}</b>명</span><span>접촉률 <b>${x.contactRate.toFixed(1)}%</b></span></div>
+ return `<div class="ff-import-status">${esc(diff.same?'변경 없음 · 다시 저장하지 않음':ffUploadMessage(diff))}</div>${old&&!diff.same?'<details class="ff-roster-compare" data-ff-roster-preview></details>':''}${reasons.length&&!diff.same?`<p class="ff-import-warning">보류 · ${esc(reasons.join(' / '))}. 기존 자료를 유지합니다.</p>`:''}${differences.length&&!diff.same?`<p class="mi-help"><b>기존과 달라요</b> · ${esc(differences.join(' / '))}. 반영하면 선택한 엑셀 내용이 기준이 됩니다.</p>`:''}<div class="mi-metrics"><span>집계 대상 <b>${x.totalOwners.toLocaleString()}</b>행</span><span>누계 접촉 <b>${x.contactedOwners.toLocaleString()}</b>명</span><span>미접촉 <b>${x.uncontactedOwners.toLocaleString()}</b>명</span><span>접촉률 <b>${x.contactRate.toFixed(1)}%</b></span></div>
  <p class="mi-help mi-gallery-check"><b>갤러리 · 참석 ${x.people.filter(p=>p.galleryTourStatus==='attended').length}명 · 예정 ${x.people.filter(p=>p.galleryTourStatus==='scheduled').length}명</b><br>예정 열: ${esc(c.schema.galleryScheduled===-1?'없음':Number.isInteger(c.schema.galleryScheduled)?c.schema.labels[c.schema.galleryScheduled]:(c.schema.galleryColumns||[]).filter(v=>v.status==='scheduled').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')} · 참석 열: ${esc(c.schema.galleryAttended===-1?'없음':Number.isInteger(c.schema.galleryAttended)?c.schema.labels[c.schema.galleryAttended]:(c.schema.galleryColumns||[]).filter(v=>v.status==='attended').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')}</p>
  <p class="mi-help mi-lounge-check"><b>라운지 · 참석 ${x.people.filter(p=>p.loungeVisitStatus==='attended').length}명 · 예정 ${x.people.filter(p=>p.loungeVisitStatus==='scheduled').length}명</b><br>예정 열: ${esc(c.schema.loungeScheduled===-1?'없음':Number.isInteger(c.schema.loungeScheduled)?c.schema.labels[c.schema.loungeScheduled]:(c.schema.loungeColumns||[]).filter(v=>v.status==='scheduled').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')} · 참석 열: ${esc(c.schema.loungeAttended===-1?'없음':Number.isInteger(c.schema.loungeAttended)?c.schema.labels[c.schema.loungeAttended]:(c.schema.loungeColumns||[]).filter(v=>v.status==='attended').map(v=>c.schema.labels[v.column]).join(' / ')||'연결 없음')}</p>
  <details class="mi-gallery-values"><summary>갤러리 원본 값과 판독 결과 확인</summary><div class="mi-table-wrap"><table><thead><tr><th>성명</th><th>열</th><th>원본 값</th><th>판독</th></tr></thead><tbody>${x.people.flatMap(p=>(p.gallerySourceValues||[]).map(v=>`<tr><td>${esc(p.name)}</td><td>${esc(v.column)}</td><td>${esc(v.raw)}</td><td>${v.result==='attended'?'참석':v.result==='scheduled'?'예정':'집계 제외'}</td></tr>`)).join('')||'<tr><td colspan="4">선택한 열에 기록된 값이 없습니다.</td></tr>'}</tbody></table></div></details>
@@ -35085,12 +35321,13 @@ async function miOpen(){
     <details class="mi-column-settings"><summary>열 연결 수정</summary><p class="mi-help">이름·담당·현재 접촉상태 등의 위치가 바뀌었을 때 수정하세요. 월별 이력은 ‘9월 날짜’처럼 월이 있는 제목으로 인식합니다.</p><div class="mi-controls">${[['serial','No (명부번호)'],['name','성명'],['manager','담당'],['member','조합원 표시'],['unit','동·호수'],['dong','동'],['parcel','지번'],['birth','생년월일 / 주민번호'],['status','현재 접촉상태'],['noteCol','상담내용 셀']].map(([key,label])=>`<label>${label}<select data-column="${key}"><option value="-1">없음</option>${c.schema.labels.map((v,j)=>`<option value="${j}" ${c.schema[key]===j?'selected':''}>${esc(v)}</option>`).join('')}</select></label>`).join('')}<label>갤러리(예정) <select data-column="galleryScheduled"><option value="-2">자동 인식 (${c.schema.galleryColumns?.filter(item=>item.status==="scheduled").length||0}열)</option><option value="-1" ${c.schema.galleryScheduled===-1?"selected":""}>없음</option>${c.schema.labels.map((v,j)=>`<option value="${j}" ${c.schema.galleryScheduled===j?"selected":""}>${esc(v)}</option>`).join("")}</select></label><label>갤러리(참석) <select data-column="galleryAttended"><option value="-2">자동 인식 (${c.schema.galleryColumns?.filter(item=>item.status==="attended").length||0}열)</option><option value="-1" ${c.schema.galleryAttended===-1?"selected":""}>없음</option>${c.schema.labels.map((v,j)=>`<option value="${j}" ${c.schema.galleryAttended===j?"selected":""}>${esc(v)}</option>`).join("")}</select></label><label>라운지(예정) <select data-column="loungeScheduled"><option value="-2">자동 인식 (${c.schema.loungeColumns?.filter(item=>item.status==="scheduled").length||0}열)</option><option value="-1" ${c.schema.loungeScheduled===-1?"selected":""}>없음</option>${c.schema.labels.map((v,j)=>`<option value="${j}" ${c.schema.loungeScheduled===j?"selected":""}>${esc(v)}</option>`).join("")}</select></label><label>라운지(참석) <select data-column="loungeAttended"><option value="-2">자동 인식 (${c.schema.loungeColumns?.filter(item=>item.status==="attended").length||0}열)</option><option value="-1" ${c.schema.loungeAttended===-1?"selected":""}>없음</option>${c.schema.labels.map((v,j)=>`<option value="${j}" ${c.schema.loungeAttended===j?"selected":""}>${esc(v)}</option>`).join("")}</select></label><label>첫 데이터 행 <input class="mi-start" type="number" min="1" value="${c.schema.startRow+1}"></label></div></details>`;
    card.querySelector('.mi-target').value=String(c.target);card.querySelector('.mi-scope').value=c.scope;
    card.querySelector('.mi-check').onchange=e=>{c.checked=e.target.checked;validate()};
-   const repaint=()=>{calculate(c);card.querySelector('.mi-result').innerHTML=detail(c);validate()};
+   const mountPreview=()=>ffRosterPreviewMount(card,pairs[c.target]?.site.excelStats,c.stats);
+   const repaint=()=>{calculate(c);card.querySelector('.mi-result').innerHTML=detail(c);mountPreview();validate()};
    card.querySelector('.mi-target').onchange=e=>{c.target=Number(e.target.value);c.baseline=c.target<0?null:JSON.stringify(pairs[c.target].site.excelStats||null);repaint()};
    card.querySelector('.mi-scope').onchange=e=>{c.scope=e.target.value;repaint()};
    card.querySelectorAll('[data-column]').forEach(e=>{e.onchange=()=>{if(["galleryScheduled","galleryAttended","loungeScheduled","loungeAttended"].includes(e.dataset.column)&&e.value==="-2")delete c.schema[e.dataset.column];else c.schema[e.dataset.column]=Number(e.value);repaint()}});
    card.querySelector('.mi-start').onchange=e=>{const n=Number(e.target.value);if(Number.isInteger(n)&&n>=1&&n<=c.rows.length){c.schema.startRow=n-1;repaint()}else{e.target.value=c.schema.startRow+1}};
-   el('miCards').append(card);
+   el('miCards').append(card);mountPreview();
   });validate();
  }
  el('miYear').onchange=el('miDate').onchange=()=>{candidates.forEach(calculate);render()};
@@ -35111,7 +35348,7 @@ async function miOpen(){
    for(let i=0;i<files.length;i++){
     const f=files[i];say(`${i+1}/${files.length} · ${f.name} 읽는 중…`);await new Promise(r=>setTimeout(r,20));
     try{const data=await f.arrayBuffer(),hash=crypto.subtle?Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),b=>b.toString(16).padStart(2,'0')).join(''):'';
-     const wb=XLSX.read(data,{type:'array',cellFormula:true});
+     const wb=XLSX.read(data,{type:'array',cellFormula:true,cellNF:true});
      for(const name of wb.SheetNames){const ref=wb.Sheets[name]['!ref'];if(ref){const r=XLSX.utils.decode_range(ref);if((r.e.r+1)*(r.e.c+1)>2000000)throw Error('시트의 사용 범위가 너무 큽니다. 빈 행·열의 서식을 정리한 파일을 사용하세요.')}}
      const result=miParser.inspect(wb,f.name,XLSX);skipped+=result.ignored.length;
      result.candidates.filter(c=>c.named).forEach(c=>{c.fileHash=hash;c.target=miSuggested(c,pairs,prefs);c.checked=c.selected;
@@ -35221,6 +35458,78 @@ async function miOpen(){
   }catch(error){busy=false;body.querySelectorAll('input,select').forEach(e=>e.disabled=false);validate();say(error.message+' 확인 후 다시 시도해 주세요.');status.classList.add('mi-error')}
  };
 }
+const ffRosterPreviewCache=new WeakMap();
+function ffRosterPreviewChanges(before,after){
+ const past=ffIdentityPeople(before),next=ffIdentityPeople(after);
+ if(!before||!after||!past.length)return null;
+ const cached=ffRosterPreviewCache.get(after);if(cached?.before===before)return cached.model;
+ const pairData=[],usedOld=new Set(),usedNew=new Set();
+ const key=(p)=>ffIdentityFingerprint(p);
+ const ix=(list,fn,used)=>{const out=new Map();list.forEach((p,i)=>{if(used.has(i))return;const k=fn(p);if(!k)return;const rows=out.get(k)||[];rows.push(i);out.set(k,rows);});return out;};
+ const pair=(fn,hint='')=>{
+  const prev=ix(past,fn,usedOld),incoming=ix(next,fn,usedNew);
+  for(const [k,left] of prev){
+   const right=incoming.get(k)||[];if(left.length!==1||right.length!==1)continue;
+   const a=left[0],b=right[0];pairData.push({a,b,hint});usedOld.add(a);usedNew.add(b);
+  }
+ };
+ const fullIndex=(p)=>p.personId&&ffIdentityProperty(p)?String(p.personId)+'|'+key(p):'';
+ pair(fullIndex);pair(p=>p.name&&ffIdentityProperty(p)?key(p):'');
+ const unchangedIdentity=pairData.slice().sort((a,b)=>a.b-b.b);
+ // Longest increasing sequence: ordinary inserts/removals do not make every
+ // later row look reordered.
+ const tails=[],parents=[],pos=[];
+ unchangedIdentity.forEach((p,i)=>{
+  let l=0,r=tails.length;while(l<r){const m=(l+r)>>1;if(tails[m]<p.a)l=m+1;else r=m;}
+  tails[l]=p.a;parents[i]=l?pos[l-1]:-1;pos[l]=i;
+ });
+ const steady=new Set();for(let at=pos[tails.length-1];at>=0;at=parents[at])steady.add(unchangedIdentity[at]);
+ const baseFields=[['rosterNo','No'],['name','이름'],['unit','동·호수'],['parcel','지번'],['memberFlag','소유 구분'],['manager','담당'],['contactMethod','접촉'],['role','직책'],['note','비고·상담내용'],['residence','거주지'],['galleryTourStatus','갤러리'],['loungeVisitStatus','라운지']];
+ const normValue=v=>v&&typeof v==='object'?JSON.stringify(v):ffN(v);
+ const entry=(p,q,type,labels)=>{
+  const a=p?.sourceRow,b=q?.sourceRow;
+  return {p,q,type,labels,row:a===b?'':type==='변경'&&labels.includes('순서')?[a,b].filter(Boolean).join(' → '):''};
+ };
+ const rows=unchangedIdentity.flatMap(it=>{
+  const p=past[it.a],q=next[it.b],changes=baseFields.filter(([k])=>normValue(p[k])!==normValue(q[k])).map(x=>x[1]);
+  if(!steady.has(it))changes.push('순서');
+  return changes.length?[entry(p,q,'변경',changes)]:[];
+ });
+ const hintName=p=>{const n=ffIdentityReviewName(p.name);return n&&ffIdentityProperty(p)?n+'|'+ffIdentityMember(p):'';};
+ pair(hintName,'같은 이름');
+ const noteKey=p=>{
+  const n=ffKey(p.note).replace(/[^가-힣0-9a-z]/g,'');
+  return n.length>=36&&new Set(n).size>=14?n+'|'+ffIdentityMember(p):'';
+ };
+ pair(noteKey,'같은 비고');
+ for(const it of pairData)if(it.hint)rows.push(entry(past[it.a],next[it.b],'확인 필요',[it.hint]));
+ past.forEach((p,i)=>{if(!usedOld.has(i))rows.push(entry(p,null,'빠진 행',[]));});
+ next.forEach((p,i)=>{if(!usedNew.has(i))rows.push(entry(null,p,'추가 행',[]));});
+ const rank=['확인 필요','변경','추가 행','빠진 행'];
+ rows.sort((a,b)=>rank.indexOf(a.type)-rank.indexOf(b.type)||(a.q?.sourceRow||a.p?.sourceRow||0)-(b.q?.sourceRow||b.p?.sourceRow||0));
+ const model={rows,rank};ffRosterPreviewCache.set(after,{before,model});return model;
+}
+function ffRosterPreviewMount(card,old,incoming){
+ const root=card.querySelector('[data-ff-roster-preview]');
+ if(!root)return;
+ const model=ffRosterPreviewChanges(old,incoming);
+ if(!model?.rows.length){root.remove();return;}
+ const esc=escapeHtml,all=model.rows,types=model.rank.filter(type=>all.some(x=>x.type===type));
+ const summary=types.map(t=>t+' '+all.filter(r=>r.type===t).length).join(' · ');
+ root.innerHTML='<summary>바뀐 사람만 보기 <span>'+esc(summary)+'</span></summary><div class="ff-roster-compare-controls"><label><span class="ff-roster-vis-label">변경 항목</span><select aria-label="변경 항목"><option value="">전체</option>'+types.map(t=>'<option>'+esc(t)+'</option>').join('')+'</select></label><label><span class="ff-roster-vis-label">이름·동호수·No</span><input type="search" aria-label="변경 대상 검색" placeholder="이름·동호수·No"></label></div><div class="ff-roster-compare-list"></div><div class="ff-roster-compare-footer"></div>';
+ const select=root.querySelector('select'),input=root.querySelector('input'),list=root.querySelector('.ff-roster-compare-list'),footer=root.querySelector('.ff-roster-compare-footer');
+ const label=p=>p?[p.rosterNo?'No '+p.rosterNo:'',p.name,p.unit||p.parcel].filter(Boolean).join(' · '):'–';
+ let limit=20;
+ function draw(){
+  const search=ffKey(input.value),type=select.value;
+  const filtered=all.filter(r=>(!type||r.type===type)&&(!search||ffKey(label(r.p)+' '+label(r.q)).includes(search)));
+  list.innerHTML=filtered.slice(0,limit).map(x=>'<div class="ff-roster-compare-row"><span class="ff-roster-compare-type">'+esc(x.type)+'</span><span class="ff-roster-compare-before">'+esc(label(x.p))+'</span><span aria-hidden="true" class="ff-roster-compare-arrow">→</span><strong>'+esc(label(x.q))+'</strong><small>'+esc([x.labels.join(' · '),x.row&&'엑셀 행 '+x.row].filter(Boolean).join(' · '))+'</small></div>').join('')||'<p class="mi-help">검색 조건에 맞는 변경이 없어요.</p>';
+  footer.replaceChildren();
+  if(filtered.length>limit)footer.append(uxButton('20건 더 보기 · '+filtered.length+'건',()=>{limit+=20;draw();}));
+ }
+ select.onchange=input.oninput=()=>{limit=20;draw();};draw();
+}
+
 function miInit(){
  if(guestMode) return;
  const b=uxButton('조합원 엑셀 업로드',miOpen,'view-switch-btn');b.id='miOpenBtn';document.querySelector('.view-switch-bar')?.append(b);
@@ -57764,6 +58073,21 @@ html body.ux383 .person-search-modal .person-search-query-field>.person-search-s
   #masterPanel :is(.detail-head-actions,.detail-tabs,.bf-head-tools,.delivery-brief-tabs,.m-month-tabs) {display:none!important}
 }
 </style>
+<style id="ff-roster-diff-1218">
+.ff-roster-compare{margin:6px 0 8px;border:1px solid var(--line,#d8cfe4);border-radius:9px;padding:8px 10px}
+.ff-roster-compare>summary{cursor:pointer;font-weight:750}
+.ff-roster-compare>summary>span{font-weight:550;font-size:.9em;margin-left:5px;color:var(--text-dim,#655972)}
+.ff-roster-compare-controls{display:flex;gap:5px;align-items:end;margin:7px 0}
+.ff-roster-compare-controls label:last-child{flex:1;min-width:0}
+.ff-roster-compare-controls :is(select,input){width:100%;min-height:34px;box-sizing:border-box}
+.ff-roster-vis-label{display:block;font-size:.82em;color:var(--text-dim,#655972)}
+.ff-roster-compare-row{display:grid;grid-template-columns:65px minmax(0,1fr) 17px minmax(0,1fr);gap:3px 5px;align-items:baseline;padding:7px 0;border-top:1px solid var(--line,#d8cfe4);overflow-wrap:anywhere}
+.ff-roster-compare-row small{grid-column:2/-1;color:var(--text-dim,#655972)}
+.ff-roster-compare-type{color:var(--accent,#624b8b);font-weight:750}
+.ff-roster-compare-footer{margin-top:6px}
+@media(max-width:540px){.ff-roster-compare-row{grid-template-columns:53px minmax(0,1fr) 12px minmax(0,1fr);gap:3px}.ff-roster-compare-row>*{min-width:0}}
+</style>
+<style>.ff-followup-list h4{margin:10px 0 4px;font-size:.9em}.ff-followup-list p{margin:8px 0}.ff-followup-row{display:block;width:100%;text-align:left;margin:4px 0;padding:8px;min-height:40px;border:1px solid var(--border,#ded1ec);border-radius:8px;white-space:normal;overflow-wrap:anywhere;background:var(--card,#f7f0fb);color:inherit}</style>
 </body>
 </html>
 
