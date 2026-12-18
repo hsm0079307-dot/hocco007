@@ -29432,6 +29432,86 @@ window.dashboardSaveMarks=(site,value,key)=>{
  const retained=(latest.monthlyTextMarks?.entries||[]).filter(mark=>key==='global'?mark.siteId!=='':mark.siteId==='');
  return bfSaveField(latest,'monthlyTextMarks',{entries:[...retained,...value.entries]},latest.monthlyTextMarks);
 };
+// Save a single site's contact-summary field without sending the other sites.
+// The compare-and-set covers the whole site, so a moved slot or a parallel edit cannot be overwritten.
+async function bfSaveContactSummarySite(site,baseline,value,validateRemote){
+ const active=window.dashboardPasswordAccess?.identity();
+ if(guestMode||active?.role!=='admin'||!(await ensureUnlocked()))throw Error('관리자 모드에서 저장할 수 있습니다.');
+ const stillHere=()=>!guestMode&&window.dashboardPasswordAccess?.identity()===active;
+ if(editMode||logFormOpen)throw Error('작성 중인 보고서를 저장하거나 닫은 뒤 시도해 주세요.');
+ if(mfPendingValue())throw Error('미전송 변경을 먼저 저장한 뒤 다시 시도해 주세요.');
+ const pair=miPairs().find(p=>p.site.id===site.id&&p.site.name===site.name);
+ if(!pair)throw Error('선택한 현장을 찾을 수 없습니다.');
+ const get=async(url,etag=false)=>{const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(25000),headers:etag?{'X-Firebase-ETag':'true'}:{}});return r;};
+ const eq=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
+ // Compare meaningful fields without relying on Firebase's object key order.
+ const stable=v=>{
+  if(Array.isArray(v)){const rows=v.map(stable);while(rows.length&&rows[rows.length-1]===null)rows.pop();return rows.length?rows:null;}
+  if(v&&typeof v==='object'){const keys=Object.keys(v).sort().map(k=>[k,stable(v[k])]).filter(([,x])=>x!==null);return keys.length?Object.fromEntries(keys):null;}
+  return v??null;
+ };
+ const same=(a,b)=>eq(stable(a),stable(b));
+ const correct=r=>r?.id===site.id&&r?.name===site.name;
+ const show=(step,r)=>Error(step+' ('+r.status+'). '+(r.status===401||r.status===403?'관리자 입장을 확인해 주세요.':'요약은 창에 그대로 있습니다.'));
+ const root=await get(FIREBASE_DATA_WRITE_URL);
+ if(!root.ok)throw show('최신 자료를 불러오지 못했어요',root);
+ const fresh=await root.json(), records=fresh?.offices?.[pair.office];
+ if(!Array.isArray(records))throw Error('현장 순서를 확인할 수 없어 저장하지 않았어요.');
+ const slots=records.map((s,i)=>correct(s)?i:-1).filter(i=>i>=0);
+ if(slots.length!==1)throw Error('선택한 현장을 하나로 확인할 수 없어 저장하지 않았어요.');
+ const idx=slots[0], siteUrl=FIREBASE_DATA_WRITE_URL.replace(/\.json$/,'/offices/'+encodeURIComponent(pair.office)+'/'+idx+'.json');
+ const selected=await get(siteUrl,true);
+ if(!selected.ok)throw show('해당 현장만 불러오지 못해 저장하지 않았어요',selected);
+ const etag=selected.headers.get('etag'),remote=await selected.json();
+ if(!etag||!correct(remote))throw Error('현장 위치가 바뀌었거나 버전을 확인할 수 없어 저장하지 않았어요. 최신 자료를 불러와 주세요.');
+ if(!same(remote.contactSummaryViews,baseline))throw Error('다른 기기에서 이 현장 요약을 수정했어요. 최신 자료를 불러와 주세요.');
+ if(validateRemote)validateRemote(remote,fresh);
+ if(!stillHere())throw Error('관리자 로그인이 바뀌어서 저장하지 않았어요.');
+ const next={...remote,contactSummaryViews:value};
+ let wr=null, failure=null;
+ try{wr=await fetch(siteUrl,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(next),signal:AbortSignal.timeout(25000)});}
+ catch(e){failure=e;}
+ if(wr?.status===412)throw Error('저장 직전에 이 현장이 바뀌었어요. 최신 자료를 불러온 뒤 다시 저장해 주세요.');
+ if(wr&&!wr.ok&&wr.status<500)throw show('서버가 요약 저장을 받지 않았어요',wr);
+ // A dropped or error response can follow a committed write. Verify before allowing a retry.
+ let confirmed;
+ try{const check=await get(siteUrl);if(check.ok){const data=await check.json();if(correct(data))confirmed=data;}}
+ catch{}
+ if(!confirmed||!same(confirmed.contactSummaryViews,value)){
+  if(confirmed&&same(confirmed.contactSummaryViews,baseline)&&wr&&!wr.ok)throw show('서버에 요약이 저장되지 않았어요',wr);
+  if(confirmed&&same(confirmed.contactSummaryViews,baseline)&&failure)throw Error('서버에 요약이 저장되지 않았어요. 연결이 끊겼습니다.');
+  throw Error('저장 결과를 확인하지 못했어요. 다시 누르기 전에 최신 자료에서 저장 여부를 확인해 주세요.');
+ }
+ // Only advance the general version if another save has not already advanced it.
+ // This is separate from the confirmed field write and is never blindly retried.
+ const verUrl=FIREBASE_DATA_WRITE_URL.replace(/\.json$/,'/dataVersion.json');
+ let version=fresh.dataVersion,bumped=false;
+ try{
+  if(stillHere()){
+   const vr=await get(verUrl,true), verTag=vr.headers.get('etag');
+   if(vr.ok&&verTag){
+    const live=await vr.json();version=live;
+    if(eq(live,fresh.dataVersion)){
+     const proposed=Date.now()+'-contact-summary';
+     const vw=await fetch(verUrl,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':verTag},body:JSON.stringify(proposed),signal:AbortSignal.timeout(8000)});
+     if(vw.ok){version=proposed;bumped=true;}
+    }
+   }
+  }
+ }catch{}
+ if(!stillHere())return;
+ // Refresh only the confirmed site's summary locally: don't replace other open tab data.
+ const local=miPairs().find(p=>p.office===pair.office&&correct(p.site))?.site;
+ site.contactSummaryViews=confirmed.contactSummaryViews;
+ if(local)local.contactSummaryViews=confirmed.contactSummaryViews;
+ const base=lastSavedStateSnapshot?.[pair.office]?.find(correct);
+ if(base)base.contactSummaryViews=uxClone(confirmed.contactSummaryViews);
+ // Never bless other remote changes or a stale local snapshot with the server's latest version.
+ if(bumped&&eq(localDataVersion,fresh.dataVersion))localDataVersion=version;
+ try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));}catch{}
+ syncState='ok';renderSyncStatus();
+}
+
 async function bfSaveField(site,field,baseline,value,validateRemote){
  if(guestMode||!(await ensureUnlocked()))throw Error('관리자 모드에서 저장할 수 있습니다.');
  if(editMode||logFormOpen)throw Error('입력 중인 보고서나 현장 정보를 저장하거나 취소한 뒤 시도해 주세요.');
@@ -36794,7 +36874,7 @@ function uiReportComparisonMarkup(logs,minimum=2){
    }
    busy=true;switchButtons();status.textContent='선택한 요약을 저장 중이에요…';
    try{
-    await bfSaveField(site,'contactSummaryViews',baseline,[...next.values()],(remote,fresh)=>{
+    await bfSaveContactSummarySite(site,baseline,[...next.values()],(remote,fresh)=>{
      if(!allowed())throw Error('로그인 또는 선택 현장이 바뀌었어요. 다시 열어 주세요.');
      const own=remote.excelStats;
      const workbook=own?.source==='excel-master'?smContactHistoryLedger(ffIdentityProject(remote,own)):smExcel(site);
