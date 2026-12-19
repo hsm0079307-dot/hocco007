@@ -21370,7 +21370,7 @@ function rcQuestionEngine(input, context){
  const groupHit=q.match(/([가-힣A-Za-z0-9]{2,24})\s*(?:멤버|회원|모임)(?:들|은|이|는|의|\s|[?？]|$)/u);
  const group=groupHit?compact(groupHit[1]+(groupHit[0].includes('모임')?'모임':'')):'';
  const isFilter=Boolean(lounge||briefing||internal||stance||group);
- const membershipOnly=Boolean(group&&!lounge&&!briefing&&!internal&&!stance&&!/(?:관계|연결|친분|가족)/.test(q));
+ const membershipOnly=Boolean(group&&!/(?:관계|연결|친분|가족)/.test(q));
  const relTypes=['가족','친분','소개'];
  const type=relTypes.find(t=>q.includes(t))||(/친구|지인/.test(q)?'친분':'');
  if(relTypes.filter(t=>q.includes(t)).length>1)return fail('가족·친분·소개 중 한 가지씩 물어봐 주세요.');
@@ -21407,7 +21407,7 @@ function rcQuestionEngine(input, context){
   nodePeople.set(n.id,p);
   for(const tag of arr(n.friendGroups)){
    const key=compact(tag).replace(/(?:멤버|회원)$/,'');
-   if(key){p.groups.set(key,'관계도 · 모임 표시');p.groupProofs.set(key,{label:'관계도 · 모임 표시',quote:'등록된 모임: '+s(tag)});}
+   if(key){p.groups.set(key,'관계도 · 모임 표시');p.groupProofs.set(key,{label:'관계도 · 모임 표시',quote:'등록된 모임: '+s(tag),kind:'관계도',original:'등록된 모임: '+arr(n.friendGroups).map(s).filter(Boolean).join(' · ')});}
   }
  }
  const within=(day)=>Boolean(day&&day===targetDay);
@@ -21421,8 +21421,8 @@ function rcQuestionEngine(input, context){
     const explicit=line.trim().match(/^(?:[-*■□]\s*)?(?:(?:본인\s*)?소속(?:\s*모임)?|가입\s*모임)\s*[:：]\s*([가-힣A-Za-z0-9 ]{2,30})$/);
     const member=line.trim().match(/^(?:[-*■□]\s*)?본인\s*[:：]?\s*([가-힣A-Za-z0-9 ]{2,30}?)\s*(?:모임\s*)?(?:회원|멤버)(?:임)?[.。]?$/);
     const key=compact(explicit?.[1]||member?.[1]||'').replace(/(?:모임|멤버|회원)$/,'');
-    if(key&&!bad.test(line)){p.groups.set(key,'명부 비고 · 모임 소속 명시');p.groupProofs.set(key,{label:'명부 비고 · 모임 소속 명시',quote:line});}
-    else if(membershipOnly&&compact(line).includes(group.replace(/모임$/,''))&&!p.mentionProof)p.mentionProof={label:'명부 비고 · 모임 언급',quote:line};
+    if(key&&!bad.test(line)){p.groups.set(key,'명부 비고 · 모임 소속 명시');p.groupProofs.set(key,{label:'명부 비고 · 모임 소속 명시',quote:line,kind:'명부 비고',original:[s(p.row.note),s(p.row.specialNote)].filter(Boolean).join('\n')});}
+    else if(membershipOnly&&compact(line).includes(group.replace(/모임$/,''))&&!p.mentionProof)p.mentionProof={label:'명부 비고 · 모임 언급',quote:line,kind:'명부 비고',original:[s(p.row.note),s(p.row.specialNote)].filter(Boolean).join('\n')};
    }
   }
   for(const v of arr(p.row?.loungeSourceValues)){
@@ -21430,14 +21430,14 @@ function rcQuestionEngine(input, context){
    // Multiple dates in one cell are not assumed to describe the same confirmed visit.
    const lines=s(v.raw).split(/[\n;]+/).filter(Boolean);
    const line=lines.find(x=>!bad.test(x)&&proofDates(x)&&((x.match(/\d{1,2}\s*[./월]\s*\d{1,2}/g)||[]).length<=1));
-   if(line)p.lounge=(targetDay?targetDay+' ':'')+'명부 · 라운지 참석';
+   if(line){p.lounge=(targetDay?targetDay+' ':'')+'명부 · 라운지 참석';p.loungeProof={label:p.lounge,kind:'명부 참석 기록',original:s(v.raw)};}
   }
-  if(!targetDay&&p.row?.loungeVisitStatus==='attended'&&!arr(p.row.loungeSourceValues).length)p.lounge='명부 · 라운지 참석';
+  if(!targetDay&&p.row?.loungeVisitStatus==='attended'&&!arr(p.row.loungeSourceValues).length){p.lounge='명부 · 라운지 참석';p.loungeProof={label:p.lounge,kind:'명부 참석 기록',original:'라운지 참석으로 등록됨'};}
  }
  for(const r of arr(context.calendar)){
   if(!lounge||!r.unit||!r.name||r.date>today||(targetDay&&r.date!==targetDay))continue;
   const p=findRecord(r,true);
-  if(p)p.lounge=r.date+' 캘린더 · 라운지 참석 확인';
+  if(p){p.lounge=r.date+' 캘린더 · 라운지 참석 확인';p.loungeProof={label:p.lounge,kind:'캘린더 참석 기록',date:r.date,original:[r.date,r.name,r.unit,'라운지 참석 확인'].join(' · ')};}
  }
  const events=new Set();
  if(isFilter)for(const r of arr(context.rows)){
@@ -21456,10 +21456,9 @@ function rcQuestionEngine(input, context){
         [ '소속:'+g, '소속모임:'+g,'본인'+g+'회원','본인'+g+'멤버','본인:'+g+'회원','본인:'+g+'멤버',
           p.name+g+'회원',p.name+g+'멤버',p.name+'은'+g+'회원',p.name+'은'+g+'멤버',
           p.name+'는'+g+'회원',p.name+'는'+g+'멤버' ].map(compact).includes(raw.replace(/[.。]$/,'').replace(/(?:임|입니다)$/,''))){
-       if(!p.groups.has(g)){p.groups.set(g,date+' 일지 · 멤버 확인');p.groupProofs.set(g,{label:date+' 일지 · 멤버 확인',quote:line});}
-     }else if(!p.mentionProof)p.mentionProof={label:date+' 일지 · 모임 언급',quote:line};
+       if(!p.groups.has(g)){p.groups.set(g,date+' 일지 · 멤버 확인');p.groupProofs.set(g,{label:date+' 일지 · 멤버 확인',quote:line,kind:'상담 일지',date,author:s(r.author||r.manager),original:log});}
+     }else if(!p.mentionProof)p.mentionProof={label:date+' 일지 · 모임 언급',quote:line,kind:'상담 일지',date,author:s(r.author||r.manager),original:log};
     }
-    continue;
    }
    if(bad.test(line))continue;
    // Accept an explicit matching subject or a subjectless, unqualified attendance entry.
@@ -21469,7 +21468,7 @@ function rcQuestionEngine(input, context){
     const ending=String.raw`(?:\s*실제)?\s*(?:(?:참석|방문)\s*(?:완료|확인|함|했음|했습니다|했다|하심|하셨음|하였음|하였다고\s*함)?|다녀옴|다녀왔음)`;
     const base=String.raw`(?:주민\s*)?`+facility+'(?:에|를)?'+ending+'$';
     if(new RegExp(String.raw`^(?:[-*■□]\s*)?(?:금일\s*|당일\s*)?`+base).test(line)
-      ||(matchName(p.name)(line)&&new RegExp('^'+p.name+String.raw`(?:님|씨|\s*소유주)?(?:이|가|은|는)?\s*`+base).test(line)))p[k]=date+' 일지 · '+facility+' 참석';
+      ||(matchName(p.name)(line)&&new RegExp('^'+p.name+String.raw`(?:님|씨|\s*소유주)?(?:이|가|은|는)?\s*`+base).test(line))){p[k]=date+' 일지 · '+facility+' 참석';p[k+'Proof']={label:p[k],kind:'상담 일지',date,author:s(r.author||r.manager),original:log};}
    }
   }
  }
@@ -21490,14 +21489,14 @@ function rcQuestionEngine(input, context){
  const picked=[];
  for(const n of names){
   const options=byName.get(n);const exact=options.filter(p=>units.includes(unit(p.unit)));
-  if(options.length>1&&exact.length!==1)return {message:n+' 이름이 여러 명이에요. 동·호수를 같이 적어 주세요.',options:options.map(p=>p.name+' '+(p.unit||'동·호수 미등록'))};
+  if(options.length>1&&exact.length!==1)return {message:n+' 이름이 여러 명이에요. 동·호수를 같이 적어 주세요.',checkState:'ambiguous',options:options.map(p=>p.name+' '+(p.unit||'동·호수 미등록'))};
   const person=exact[0]||options[0];
   if(units.length&&names.length===1&&!exact.length)return fail(n+'과 일치하는 동·호수가 없어요.');
   picked.push(person);
  }
  if(!names.length&&units.length===1){
   const options=people.filter(p=>unit(p.unit)===units[0]);
-  if(options.length>1)return {message:'이 동·호수에 여러 명이 있어요. 이름을 같이 적어 주세요.',options:options.map(p=>p.name+' '+p.unit)};
+  if(options.length>1)return {message:'이 동·호수에 여러 명이 있어요. 이름을 같이 적어 주세요.',checkState:'ambiguous',options:options.map(p=>p.name+' '+p.unit)};
   if(options.length===1)picked.push(options[0]);
  }
  if(isFilter){
@@ -21510,14 +21509,16 @@ function rcQuestionEngine(input, context){
   const pool=picked.length?picked:people, candidates=pool.filter(p=>required.every(k=>p[k])), keys=new Set(candidates.map(p=>p.key));
   const edges=graph.filter(e=>keys.has(e.a.key)&&keys.has(e.b.key));
   const partial=pool.filter(p=>!keys.has(p.key)&&required.some(k=>p[k]));
+  const criteria=[targetDay,...required.map(k=>labels[k])].filter(Boolean).join(' · ');
+  const missing=required.filter(k=>!pool.some(p=>p[k])).map(k=>labels[k]);
+  const checkState=pool.length?'checked':'unavailable';
   if(membershipOnly){
    for(const person of candidates)person.memberProof=person.groupProofs.get(group)||person.groupProofs.get(group.replace(/모임$/,''))||{label:person.group};
-   return {mode:'membership',groupLabel:groupHit[1],people:candidates,possible:pool.filter(p=>!keys.has(p.key)&&p.mentionProof)};
+   return {mode:'membership',groupLabel:groupHit[1],people:candidates,possible:pool.filter(p=>!keys.has(p.key)&&!p.group&&p.mentionProof),checkState,missing,partial:partial.length,required,criteria,calendarYear:lounge?Number((targetDay||today).slice(0,4)):0};
   }
-  const missing=required.filter(k=>!pool.some(p=>p[k])).map(k=>labels[k]);
-  return {mode:'filter',calendarYear:lounge?Number((targetDay||today).slice(0,4)):0,people:candidates,edges,partial:partial.length,missing,required,criteria:[targetDay,...required.map(k=>labels[k])].filter(Boolean).join(' · ')};
+  return {mode:'filter',calendarYear:lounge?Number((targetDay||today).slice(0,4)):0,people:candidates,edges,partial:partial.length,missing,required,criteria,checkState};
  }
- if(!picked.length)return fail('명부나 관계도에서 이름을 찾지 못했어요. 이름과 동·호수를 넣어 보세요.');
+ if(!picked.length)return people.length?fail('명부나 관계도에서 이름을 찾지 못했어요. 이름과 동·호수를 넣어 보세요.'):{message:'이 현장에서 연결된 명부·관계도 자료가 없어 이름을 확인하지 못했어요.',checkState:'unavailable'};
  if(picked.length>2)return fail('한 사람의 관계 또는 두 사람 사이의 연결을 물어봐 주세요.');
  const depthRaw=q.match(/([1-9]|한|두|세|네)\s*단계/), ko={한:1,두:2,세:3,네:4};
  const depth=depthRaw?(ko[depthRaw[1]]||+depthRaw[1]):(picked.length===2?Infinity:/모두|전부|전체|(?:다\s*(?:보여|표기|알려))/.test(q)?Infinity:1);
@@ -21659,6 +21660,27 @@ function rcSyncQuestionNavigation(){
  const show=matchMedia('(max-width:820px)').matches&&rcAdmin()&&!dashboardGuestReadOnly()&&!guestMode&&!guestViewerMode;
  document.body.classList.toggle('rq-mobile-ready',show);
 }
+function rcQuestionFollowup(raw,last){
+ const mark=raw.match(/^(?:그\s*중(?:에|에서)?|그\s*사람(?:들)?\s*중(?:에|에서)?|그\s*명단(?:에|에서)?|거기서)\s*(.*)$/s);
+ if(!mark)return {effective:raw,follow:false};
+ if(!last)return {error:'먼저 명단을 검색한 뒤 “그중 …”으로 이어서 물어봐 주세요.'};
+ const query=mark[1].trim().replace(/[?？.!。]+$/,'').trim();
+ if(!query||/단지|현장|제외|빼고|아닌|또는|중\s*하나|안\s*(?:간|갔|온|왔)|미참석|불참/.test(query))return {error:'같은 현장에서 추가할 조건만 적어 주세요. 예: 그중 라운지 다녀온 사람만'};
+ const families=[/라운지/,/설명회/,/내부|단지\s*내/,/우호|긍정/];
+ const qDate=query.match(/(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}[./]\d{1,2}|\d{1,2}일/)?.[0]||'';
+ if(!families.some(re=>re.test(query))||/동호수|\d동|\d호|누구와|관계|연결|계보|시공사|(?:현대|삼성|대우|DL|GS|경쟁사)/i.test(query))
+  return {error:'이어 묻기는 라운지·설명회 참석, 내부 거주, 포스코 우호 조건을 추가할 수 있어요.'};
+ // Exact supported vocabulary only: a different request is never quietly appended.
+ const rest=query.replace(/(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}[./]\d{1,2}|\d{1,2}일/g,'')
+  .replace(/포스코|라운지|설명회|내부|거주|사는|살고|있는|간|갔던|갔고|다녀온|다녀왔던|참석|방문|했던|한|우호적|우호|긍정적|긍정|이면서|이랑|하고|사람|분들|분|전부|목록|보여줘|알려줘|만|도|은|는|에|가|를|과|와|그리고|[\s·,]/g,'');
+ if(rest)return {error:'이 표현은 이어 묻기로 확인하기 어려워요. 조건만 짧게 적어 주세요.'};
+ const previousDate=last.match(/(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}[./]\d{1,2}|\d{1,2}일/)?.[0]||'';
+ if(qDate&&previousDate&&qDate.replace(/\s/g,'')!==previousDate.replace(/\s/g,''))return {error:'다른 날짜를 보려면 “그중” 없이 처음부터 질문해 주세요.'};
+ const clean=qDate&&previousDate?query.replace(qDate,'').trim():query;
+ const effective=(last.replace(/[?？.!。]+$/,'')+' '+clean).trim();
+ if(effective.length>240)return {error:'적용 중인 조건이 길어요. “조건 초기화”로 새 질문을 시작해 주세요.'};
+ return {effective,follow:true};
+}
 function rcInstallQuestionView(body,site,chartProvider){
  const h=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt)el.textContent=txt;return el;};
  const button=(txt,cls)=>{const el=h('button',cls,txt);el.type='button';return el;};
@@ -21667,7 +21689,7 @@ function rcInstallQuestionView(body,site,chartProvider){
  const go=h('button','rq-go','보기');go.type='submit';form.append(input,go);
  const results=h('div','rq-results');results.setAttribute('aria-live','polite');
  section.append(form,results);body.replaceChildren(section);
- let turn=0;
+ let turn=0,lastFilter='';
  const allowed=()=>!dashboardGuestReadOnly()&&!guestViewerMode&&!guestMode&&rcAdmin();
  const unitLabel=u=>String(u||'').replace(/^(\d+)[-‐–](\d+)$/,'$1동 $2호');
  const who=p=>p.name+(p.unit?' ('+unitLabel(p.unit)+')':'');
@@ -21749,32 +21771,57 @@ function rcInstallQuestionView(body,site,chartProvider){
   };
  }
  const evidenceText=e=>[who(e.a)+' ↔ '+who(e.b)+' · '+e.type,e.evidence.date,e.evidence.source].filter(Boolean).join(' · ');
- const safeQuote=t=>String(t||'').replace(/\b01[016789][\s.-]*\d{3,4}[\s.-]*\d{4}\b/g,'[연락처 숨김]').replace(/\b\d{6}[- ]\d{7}\b/g,'[식별번호 숨김]').trim().slice(0,260);
+ const maskRecord=t=>String(t||'').replace(/\b01[016789][\s.-]*\d{3,4}[\s.-]*\d{4}\b/g,'[연락처 숨김]').replace(/\b\d{6}[- ]\d{7}\b/g,'[식별번호 숨김]').trim();
+ const safeQuote=t=>maskRecord(t).slice(0,260);
+ function sourceButton(person,proofs){
+  const visible=proofs.filter(p=>p?.original||p?.quote);
+  if(!visible.length)return null;
+  const open=button('근거 보기','rq-record-link');
+  open.onclick=()=>{
+   if(!allowed()||!section.isConnected||!results.contains(open))return;
+   const host=h('div','rq-record-source');
+   host.append(h('p','rq-record-meta',site.name+' · '+who(person)));
+   for(const p of visible){
+    host.append(h('strong','rq-record-title',[p.kind||p.label,p.date,p.author].filter(Boolean).join(' · ')));
+    host.append(h('div','rq-record-original',maskRecord(p.original||p.quote)));
+   }
+   uxModal(visible.length===1?(visible[0].kind||'확인 근거'):'확인 근거',host);
+  };
+  return open;
+ }
  function drawMembership(result){
   const caption=h('header','rq-member-heading');
   caption.append(title(site.name+' · '+result.groupLabel+' 멤버'),h('strong','rq-member-count','확인 '+result.people.length+'명'));results.append(caption);
   function row(p,proof){
    const item=h('li','rq-member-row');
    item.append(h('strong','rq-member-name',p.name),h('span','rq-member-unit',unitLabel(p.unit)||'동호수 미등록'),h('span','rq-member-source',proof.label));
-   if(proof.quote)item.append(fold('근거 보기',[paragraph(safeQuote(proof.quote))]));
+   const extra=result.people.includes(p)?[p.loungeProof,p.briefingProof]:[];
+   const open=sourceButton(p,[proof,...extra]);if(open)item.append(open);
    return item;
   }
   const list=h('ul','rq-member-list');
   result.people.forEach(person=>list.append(row(person,person.memberProof)));if(list.childElementCount)results.append(list);
-  else results.append(paragraph('기록에서 확인된 멤버가 없어요.'));
+  else results.append(paragraph(result.checkState==='unavailable'?'자료 미연결 · 이 현장에 검색할 명부·관계도 자료가 없어요.':result.calendarError?'확인 불가 · 캘린더를 읽지 못해 전체 참석 여부는 확인할 수 없어요.':'확인 0명 · 연결된 기록에서 이 조건에 맞는 멤버를 찾지 못했어요.'));
   const possible=h('ul','rq-member-list');result.possible.forEach(person=>possible.append(row(person,person.mentionProof)));
   if(possible.childElementCount)results.append(fold('확인 필요 '+result.possible.length+'명',[possible]));
+  if(result.partial)results.append(paragraph('조건 일부만 확인된 '+result.partial+'명은 인원수에 넣지 않았어요.'));
  }
- function draw(result){
+ function draw(result,applied){
   results.replaceChildren();
+  if(applied){
+   const bar=h('div','rq-applied'),clear=button('조건 초기화','rq-clear');
+   bar.append(h('small','','적용 조건 · '+site.name+' · '+(result.groupLabel?result.groupLabel+' · ':'')+result.criteria),clear);
+   clear.onclick=()=>{lastFilter='';++turn;input.value='';results.replaceChildren();input.focus();};
+   results.append(bar);
+  }
   if(result.message){
-   results.append(paragraph(result.message));
+   results.append(paragraph((result.checkState==='ambiguous'?'대상 확인 필요 · ':'')+result.message));
    for(const o of result.options||[])results.append(paragraph(o));
    return;
   }
   if(result.mode==='membership'){drawMembership(result);return;}
   const {people,edges,mode}=result, linked=[...new Map(edges.flatMap(e=>[[e.a.key,e.a],[e.b.key,e.b]])).values()];
-  if(mode==='filter'&&!people.length)results.append(paragraph('모든 조건이 확인된 사람이 없어요.'));
+  if(mode==='filter'&&!people.length)results.append(paragraph(result.checkState==='unavailable'?'자료 미연결 · 이 현장에 검색할 명부·관계도 자료가 없어요.':result.calendarError?'확인 불가 · 캘린더까지 확인하지 못했어요.':'확인 0명 · 연결된 기록에서 조건을 모두 충족한 사람이 없어요.'));
   if(edges.length)results.append(visual(mode==='path'?people:linked,edges,mode==='path'));
   else if(people.length)results.append(paragraph(mode==='person'?who(people[0])+'의 확인된 연결을 찾지 못했어요.':people.length+'명이 조건에 맞지만, 서로 연결된 기록은 없어요.'));
   results.append(title('왜 이렇게 나왔나요?'));
@@ -21784,7 +21831,9 @@ function rcInstallQuestionView(body,site,chartProvider){
    if(result.partial)results.append(paragraph('조건 일부만 확인된 '+result.partial+'명은 제외했어요.'));
    if(people.length){
     const rows=people.map(p=>{
-     const row=h('li');row.append(h('strong','',who(p)),h('small','',result.required.map(k=>p[k]).join(' · ')));return row;
+     const row=h('li');row.append(h('strong','',who(p)),h('small','',result.required.map(k=>p[k]).join(' · ')));
+     const record=sourceButton(p,[p.loungeProof,p.briefingProof]);if(record)row.append(record);
+     return row;
     });
     const list=h('ul','rq-people');list.append(...rows);
     results.append(fold('조건에 맞는 사람 '+people.length+'명',[list]));
@@ -21804,11 +21853,19 @@ function rcInstallQuestionView(body,site,chartProvider){
   event.preventDefault();
   if(!allowed()){results.replaceChildren();input.disabled=true;go.disabled=true;return;}
   if(!input.value.trim()){input.focus();return;}
-  const request=++turn,question=input.value.trim(),identity=window.dashboardPasswordAccess?.identity();
+  const request=++turn,raw=input.value.trim(),identity=window.dashboardPasswordAccess?.identity();
+  const step=rcQuestionFollowup(raw,lastFilter);
+  if(step.error){draw({message:step.error});return;}
+  const question=step.effective;
+  if(!step.follow)lastFilter='';
+  const complete=result=>{
+   if(!result.message&&result.criteria&&result.checkState!=='unavailable')lastFilter=question;
+   draw(result,Boolean(!result.message&&result.criteria&&result.checkState!=='unavailable'));
+  };
   try{
    const direct=rcQuestionGlossary(question)||rcQuestionSiteAnswer(question,site,projectProgressFor);
    if(direct){plain(direct);return;}
-   const internal=/라운지|설명회|관계(?:도|선)?|친분|가족|연결|명부|일지|오드리|멤버|모임|우호|단지\s*내|내부\s*(?:살|거주)/.test(question);
+   const internal=step.follow||/라운지|설명회|관계(?:도|선)?|친분|가족|연결|명부|일지|오드리|멤버|회원|모임|우호|동호수|소유주|담당자|\d{1,2}\s*단지|\d{2,4}\s*(?:동|-\s*\d{2,5})|우리\s*현장|단지\s*내|내부\s*(?:살|거주)/.test(question);
    if(!site){
     draw({message:internal?'현장 자료를 보려면 먼저 현장을 선택해 주세요.':'등록된 사업용어에서 답을 찾지 못했어요.'});
     if(!internal&&generalQuestionSafe(question))offerAI(question,identity,request);
@@ -21823,14 +21880,14 @@ function rcInstallQuestionView(body,site,chartProvider){
     if(first.message&&!internal&&generalQuestionSafe(question)){
      draw({message:'등록된 사업용어에서 답을 찾지 못했어요.'});
      offerAI(question,identity,request);
-    }else draw(first);
+    }else complete(first);
     return;
    }
    results.replaceChildren(paragraph('명부와 라운지 참석 기록을 확인 중이에요.'));
    let calendar=[],calendarError=false;
    try{calendar=await rcQuestionCalendar(site,first.calendarYear,today,identity);}catch(_){calendarError=true;}
    if(!allowed()||request!==turn||!section.isConnected||section.hidden||identity!==window.dashboardPasswordAccess?.identity())return;
-   draw(calendar.length?rcQuestionEngine(question,{...source,calendar}):first);
+   complete({...((calendar.length?rcQuestionEngine(question,{...source,calendar}):first)),calendarError});
    if(calendarError)results.append(paragraph('캘린더에 연결되지 않아 명부와 일지에서 확인된 결과만 보여줘요.'));
   }catch(error){if(request!==turn||!allowed())return;results.replaceChildren(paragraph('질문 결과를 불러오지 못했어요. 현장을 다시 열고 시도해 주세요.'));}
  };
@@ -59173,6 +59230,11 @@ html[data-review-1210] body.ux383.delivery-overview:not(.delivery-monthly-only) 
 #detailBody .rq-site-panel .rq-member-count{white-space:nowrap;color:var(--accent)}
 #detailBody .rq-site-panel .rq-member-list{padding:0;margin:0 0 12px;list-style:none}
 #detailBody .rq-site-panel .rq-member-row{display:grid;grid-template-columns:minmax(90px,1fr) minmax(110px,1fr) minmax(140px,2fr) minmax(74px,auto);gap:8px;align-items:baseline;padding:11px 0;border-top:1px solid var(--line);font-size:var(--ui-type-body,14px)}
+#detailBody .rq-site-panel .rq-member-row>.rq-record-link{justify-self:end;color:var(--accent);background:transparent;border:0;padding:3px;font:inherit;cursor:pointer}
+#detailBody .rq-site-panel .rq-applied{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px}
+#detailBody .rq-site-panel .rq-clear{white-space:nowrap;color:var(--text-main);background:transparent;border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
+.rq-record-meta{color:var(--text-dim);margin:0 0 10px}
+.rq-record-original{max-height:58vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;user-select:text}
 #detailBody .rq-site-panel .rq-member-row>.rq-fold{margin:0!important;border:0!important;padding:0!important;background:transparent!important;justify-self:end;text-align:right}
 #detailBody .rq-site-panel .rq-member-row>.rq-fold[open]{grid-column:1/-1;width:100%;text-align:left}
 #detailBody .rq-site-panel .rq-member-source,#detailBody .rq-site-panel .rq-member-unit,#detailBody .rq-site-panel .rq-source,#detailBody .rq-site-panel .rq-ai-note{color:var(--text-dim)}
@@ -59181,7 +59243,7 @@ html body.ux383 #masterPanel .detail-tabs>button.h1219-site-question.is-question
  #detailBody .rq-site-panel textarea{min-height:128px}
  #detailBody .rq-site-panel .rq-member-row{grid-template-columns:max-content 1fr auto;gap:4px 8px}
  #detailBody .rq-site-panel .rq-member-source{grid-column:1/3;grid-row:2}
- #detailBody .rq-site-panel .rq-member-row>.rq-fold{grid-column:3;grid-row:2}
+ #detailBody .rq-site-panel .rq-member-row>:is(.rq-fold,.rq-record-link){grid-column:3;grid-row:2}
  #detailBody .rq-site-panel .rq-member-row>.rq-fold[open]{grid-column:1/-1;grid-row:3}
 }
 </style>
