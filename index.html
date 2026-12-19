@@ -18351,8 +18351,9 @@ function projectProgressActiveStep(row){
   const term=text.includes('사업시행자 지정')?'사업시행자 지정':text.includes('조합설립인가')?(row.path==='moa'?'개별 조합·시행자 구성':row.path==='small'?'조합설립인가·시행자 구성':'조합설립인가'):text.includes('추진위 승인')||text.includes('추진위원회승인')?'추진위 승인':text.includes('예정지구')?'예정지구 지정':text.includes('복합지구')?'복합지구 지정':text.includes('특별정비구역 지정')?'특별정비구역 지정':text==='정비구역 지정'||text==='정비구역지정'?'정비구역 지정':text.includes('시공자 선정')?'시공자 선정':text.includes('특별정비계획')?'정비계획 준비·제안':text.includes('정비계획')?'정비계획 수립':text.includes('신통기획')?'기획·자문':text.includes('관리계획 승인')?'관리계획 승인':text.includes('관리계획 추진')?'관리계획 수립':text.includes('후보지 선정')||text.includes('후보지')?'후보지 선정':null;
   return flow.indexOf(term);
 }
+const projectProgressSubStages=[{key:'review',title:'통합심의 절차',steps:['준비','접수','심의 중','보완·재심의','조건부 의결','통과']},{key:'selection',title:'시공사 선정 절차',steps:['입찰 준비','입찰공고','현장설명회','입찰마감','합동설명회','선정총회']}];
 function projectProgressExtraDetails(row){
- const sections=[{key:'review',title:'통합심의 절차',steps:['준비','접수','심의 중','보완·재심의','조건부 의결','통과']},{key:'selection',title:'시공사 선정 절차',steps:['입찰 준비','입찰공고','현장설명회','입찰마감','합동설명회','선정총회']}];
+ const sections=projectProgressSubStages;
  return '<div class="project-progress-extra">'+sections.map(section=>{
  const current=String(row.current||'');let selected=row.subStages?.[section.key]||'';
  if(!selected&&section.key==='review'&&/통합심의/.test(current)){selected=/접수/.test(current)?'접수':/조건부/.test(current)?'조건부 의결':/통과|완료/.test(current)?'통과':/보완|재심/.test(current)?'보완·재심의':/심의 중/.test(current)?'심의 중':'준비';}
@@ -21462,8 +21463,9 @@ function rcQuestionEngine(input, context){
  }
  if(isFilter){
   if(group){for(const p of people){
-    const entry=p.groups.get(group)||p.groups.get(group.replace(/모임$/,''));
-    if(entry)p.group=entry;
+    const sameGroup=group.replace(/모임$/,'');
+    const entry=p.groups.get(group)||p.groups.get(sameGroup);
+    if(entry&&!rqFormerGroups(p.row).has(sameGroup))p.group=entry;
   }}
   const required=[...(internal?['internal']:[]),...(lounge?['lounge']:[]),...(briefing?['briefing']:[]),...(stance?['stance']:[]),...(group?['group']:[])];
   const labels={internal:'내부 거주',lounge:'라운지 참석',briefing:'설명회 참석',stance:'포스코 우호 표시',group:'모임 등록'};
@@ -21587,7 +21589,7 @@ function rcProjectMetric(value,site){
  const fields=[
   ['최고높이','height','(?:최고|최대|건축물|건축|설계|계획|심의안|통합심의안|허용|법정)?높이(?:상한|제한)?|(?:최고|설계|계획)?몇미터(?:야|예요|인가요)?|(?:높이)?상한(?:높이)?'],
   ['최고층수','scale','(?:최고|최대|지상)?층수|최고층|몇층(?:이야|인가요|이야기)?|규모'],
-  ['신축세대','households','(?:신축|사업후|새아파트|계획|공급|총)(?:예정)?(?:세대|가구)(?:수)?|(?:세대|가구)수|몇세대(?:야|예요|인가요)?'],
+  ['신축세대','households','(?:신축|사업후|새아파트|계획|공급|총)(?:예정)?(?:몇)?(?:세대|가구)(?:수)?(?:야|이야|예요|인가요)?|(?:세대|가구)수|몇세대(?:야|예요|인가요)?'],
   ['조합원','unionMembers','조합원(?:수|인원)?'],
   ['구역면적','area','(?:정비)?구역면적|사업면적'],
   ['연면적','totalFloorArea','(?:총)?연면적'],
@@ -22313,6 +22315,7 @@ function rqSearchIntent(raw, prior, today){
  const hours={한:1,두:2,세:3,네:4,다섯:5,여섯:6,일곱:7,여덟:8,아홉:9,열:10,열한:11,열두:12};
  const at=(hourWord?((hourWord[1]||'')+hours[hourWord[2]]+'시'+(hourWord[3]?'반':'')):numericAt).replace(/\s*반$/,'반');
  if(at&&(/(?<!\d)(?:2[4-9]|[3-9]\d)\s*(?:시|:)|[:시]\s*[6-9]\d/.test(at)))return {error:'시간을 다시 확인해 주세요.'};
+ const directLounge=text.match(/^([가-힣]{2,6}[A-Za-z]?)(?:\s*님)?\s+라운지(?:에)?\s+(?:왔(?:나|나요|어|어요)|갔(?:나|나요|어|어요)|다녀왔(?:나|나요|어|어요)|참석했(?:나|나요|어|어요))$/);
  let rest=text.replace(ref,'');
  if(period)rest=rest.replace(period.text,' ');
  if(numericAt||hourWord)rest=rest.replace(numericAt||hourWord[0],' ');
@@ -22323,12 +22326,13 @@ function rqSearchIntent(raw, prior, today){
   .replace(/(?:^|\s)(?:에|은|는|도|만|아직|사람|분|들|중|다|시|엔|에는|을|를|이야|예요|인가요|해줘|주라)(?=\s|$)/g,' ')
   .replace(/(?:^|\s)(?:는|은|가|이|와|에|의|좀|중|랑|이랑|하고)(?=\s|$)/g,' ').replace(/\s+/g,' ').trim();
  // A single exact identity may remain. Never infer unsupported question conditions.
+ if(directLounge&&status==='attended')rest=directLounge[1];
  const units=rest.match(/^(?:(.+?)\s+)?(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?)$/);
  const unit=units?rqJournalUnit(units[2]):'';
  if(units)rest=(units[1]||'').trim();
  rest=rest.replace(/\s*님(?:은|는|이|가)?$/,'').replace(/(부동산|공인중개사무소)(?:은|는|이|가)$/,'$1').trim();
  if(rest&&(!/^(?:[가-힣]{2,6}[A-Za-z]?|[가-힣A-Za-z0-9 ]{2,32}(?:부동산|공인중개사무소))$/.test(rest)||/이번|다음|제외|빼고|또는|및|이후|이전|다른|대기|동반|담당|안짜|왜|취소|서울|경기|인근|내부|해외|지방|지금|되나|가능|빈자리|가득|자리|남았|운영|하나|있나|열려|얼마나|실거주|별|기준|주소|통계|부터|까지/.test(rest)))return null;
- if(rest&&!period&&!/언제|예약|일정|있(?:나|어|나요)|왔|갔|참석|몇|확인/.test(text))return null;
+ if(rest&&!period&&!/언제|예약|일정|있(?:나|어|나요)|왔|갔|참석|불참|노쇼|몇|확인/.test(text))return null;
  const subject=rest||(priorScope?.subject||''), subjectUnit=unit||(priorScope?.subjectUnit||'');
  const named=Boolean(subject||subjectUnit);
  const inherited=priorScope&&!period?priorScope:null;
@@ -22336,7 +22340,7 @@ function rqSearchIntent(raw, prior, today){
  if(!rest&&!unit&&priorScope&&!period&&!status&&!count&&!at&&!types.length&&!askExists&&!group&&!/명단|목록/.test(text))return null;
  const scope=period||inherited||(named?{from:rcAssistShift(today,-90),to:rcAssistShift(today,180)}:{from:today,to:today});
  return {from:scope.from,to:scope.to,kinds:types.length?types:priorScope?.kinds||['lounge','gallery','tour'],subject,subjectUnit,days:scope.days||null,status:status||(priorScope?.status||''),
-  at:at||(priorScope?.at||''),count,group,askExists,operating,showSite,intersection:intersection||Boolean(!types.length&&priorScope?.intersection),wide:wide||Boolean(priorScope?.wide),named};
+  at:at||(priorScope?.at||''),count,group,askExists,operating,showSite,intersection:intersection||Boolean(!types.length&&priorScope?.intersection),wide:wide||Boolean(priorScope?.wide),named,periodSpecified:Boolean(period||inherited?.periodSpecified)};
 }
 function rqSearchRecords(req, snapshots, choices, today){
  const items=[];let incomplete=0;
@@ -22398,6 +22402,30 @@ function rqUrbanAnswer(raw,prior){
  if(compared||follows)return {...base,topic:'정비사업',title:'정비사업·재개발·재건축의 차이',answer:'정비사업이 큰 범주이고, 재개발과 재건축은 그 안에 들어가는 두 유형이에요. 재개발은 노후 건축물뿐 아니라 기반시설이나 도시 기능도 정비하는 사업이고, 재건축은 기반시설은 양호하지만 공동주택이 낡은 곳의 주거환경을 개선하는 사업이에요.'};
  if(topic&&Object.hasOwn(rqUrbanTerms,topic))return {...base,topic,title:topic,answer:rqUrbanTerms[topic]};
  return null;
+}
+function rqDashboardProcedure(raw,site){
+ const q=rcAssistCompact(raw).replace(/[?？!。]+$/g,'');
+ const sub=/^(시공[사자]선정|통합심의)(?:의)?(?:절차|순서)(?:는|알려줘|알려주세요|보여줘|어떻게돼)?$/.exec(q);
+ if(!sub&&!/^(?:(?:우리|이|선택한|현재|해당)(?:현장|단지|사업지)(?:의)?|(?:이|해당)현장의)?(?:(?:도시)?정비사업(?:의)?(?:진행)?(?:절차|순서)|사업진행(?:절차|순서))(?:(?:는|가)?(?:알려줘|알려주세요|보여줘|보여주세요|설명해줘|뭐야|어떻게돼|어떻게되나요)|은|는)?$/.test(q))return null;
+ if(!site)return {label:'정비사업 절차',message:'현장을 선택하면 개요에 등록된 사업 절차를 보여줄게요.'};
+ const row=projectProgressFor(site)||{};
+ if(sub){
+  const review=sub[1]==='통합심의',group=review?'review':'selection';
+  const steps=(projectProgressSubStages.find(x=>x.key===group)?.steps||[]).slice();
+  return {label:site.name+' · '+(review?'통합심의':'시공사 선정')+' 절차',row,steps,subset:true};
+ }
+ const steps=projectProgressDetailedFlow(row).map(projectProgressStepLabel).filter(Boolean);
+ return {label:site.name+' · 정비사업 절차',row,steps};
+}
+function rqRosterLoungeProof(req, choices){
+ if(!req.subject||!req.named||req.kinds.length!==1||req.kinds[0]!=='lounge'||req.status!=='attended'||req.periodSpecified||req.days||req.at||req.intersection||req.count||req.group)return null;
+ const people=rqFindRosterPerson({name:req.subject,unit:req.subjectUnit},choices);
+ if(people.length>1)return {ambiguous:true};
+ const person=people[0];
+ if(!person)return null;
+ const values=Array.isArray(person.row.loungeSourceValues)?person.row.loungeSourceValues:[];
+ const proof=values.some(v=>v?.result==='attended'&&!/예정|예약/.test(v.column||'')&&!/미참석|불참|취소|미정|미방문|미완료|예정|예약/.test(v.raw||''));
+ return {person,attendance:proof||(!values.length&&person.row.loungeVisitStatus==='attended'),scheduled:person.row.loungeVisitStatus==='scheduled'};
 }
 function rqBasicNumbers(raw){
  const q=rcAssistCompact(raw).replace(/[?!？。]+$/g,'');
@@ -22538,12 +22566,30 @@ function rqDirectorySources(site,activeChart){
  }
  return people;
 }
+function rqDirectoryRoleParts(value){
+ if(Array.isArray(value))return value.flatMap(rqDirectoryRoleParts);
+ return rcAssistText(value).replace(/(^|[\n,;|·/])\s*(?:전\s*[([]\s*前\s*[)\]]|전|前|전직|전임|이전|과거)\s*[/·]\s*/g,'$1전 ').split(/[/,;·|\n]+/).map(x=>x.trim()).filter(Boolean);
+}
 function rqDirectoryRoleMatch(value,label){
  const role=rcAssistCompact(value).replace(/[()[\]·.]/g,'');
- if(!role||/전직|전임|전위원|전정사|전정비|전동대표|전통장|전대의원|전감사|후보|예정|임대의원|임대위원|가족|남편|부인|배우자|지인|아들|딸/.test(role))return false;
+ if(!role||/^(?:전|前|이전|과거)|후보|예정|임대의원|임대위원|가족|남편|부인|배우자|지인|아들|딸/.test(role))return false;
  if(label==='정사위원')return /^(?:정사|정사위원회|정비사업|정비사업위원회)(?:위원|위원장|부위원장)$/.test(role);
  if(label==='정사위원장')return /^(?:정사|정사위원회|정비사업|정비사업위원회)위원장$/.test(role);
+ if(label==='통장')return /^(?:제?\d{1,4}통?)?통장(?:님)?$/.test(role);
  return role===label;
+}
+function rqFormerGroups(row){
+ const result=new Set();
+ for(const raw of [row?.note,row?.specialNote]){
+  for(const line of rcAssistText(raw).split(/[\n;]/)){
+   const m=line.trim().match(/^(?:[-■□*]\s*)?(?:(?:본인|소속 모임)\s*[:：]?\s*)?([가-힣A-Za-z0-9 ·]{2,30}?)(?:\s+(?:전\s*(?:회원|멤버)|탈퇴(?:\s*(?:함|했음|했습니다|완료))?|제명(?:\s*(?:됨|완료))?)|\s*(?:에서|을|를)\s*탈퇴(?:\s*(?:함|했음|했습니다|완료))?)(?:[.。])?$/);
+   if(m&&!/예정|가능|지인|배우자|남편|부인/.test(line)){
+    const key=rcAssistCompact(m[1]).replace(/(?:모임|회원|멤버)$/,'');
+    if(key)result.add(key);
+   }
+  }
+ }
+ return result;
 }
 function rqDirectoryGroups(person){
  const out=new Map();
@@ -22556,14 +22602,16 @@ function rqDirectoryGroups(person){
  person.card.forEach(c=>(Array.isArray(c.friendGroups)?c.friendGroups:[]).forEach(x=>add(x,'관계도에 등록')));
  for(const val of [person.row?.note,person.row?.specialNote]){
   for(const line of rcAssistText(val).split(/[\n;]/)){
+   if(/(?:^|\s)(?:전|이전|옛)\s*(?:회원|멤버)|(?:탈퇴|제명)/.test(line))continue;
    const m=line.match(/^\s*[-■□*]?\s*(?:(?:본인\s*)?소속(?:\s*모임)?|가입\s*모임)\s*[:：]\s*([가-힣A-Za-z0-9 ·]{2,30})[.。]?$/)||
     line.match(/^\s*[-■□*]?\s*본인\s*[:：]?\s*([가-힣A-Za-z0-9 ·]{2,30}?)\s*(?:회원|멤버)(?:임|입니다)?[.。]?$/);
    if(m)add(m[1],'명부 비고에 소속 명시');
   }
  }
+ const removed=rqFormerGroups(person.row);
+ for(const key of removed)out.delete(key);
  return [...out.values()];
 }
-
 
 // Local journal search. Conditions and source excerpts live only in the open dialog.
 function rqSpoken(value) {
@@ -22634,10 +22682,11 @@ const rqFoldWord=v=>rcAssistCompact(v).toLowerCase();
 function rqTopicTests(term){
  const group=rqTopicGroups.find(g=>g.includes(term))||[term];
  const list=group[0]==='경쟁사'?[...group,...rqTopicGroups.slice(6,13).flat()]:group;
- return list.map(w=>w==='현대'?/현대(?!산업|산개|산업개발|차|아파트|화)/:w==='자이'?/(?<![가-힣])자이(?!다|며|고|거나)/:w);
+ return list.map(w=>w==='현대'?/현대(?!산업|산개|산업개발|차|아파트|화)/:w==='자이'?/(?<![가-힣])자이(?!다|며|고|거나)/:w==='dl'?/(?<![a-z0-9])dl(?![a-z0-9])/:w==='gs'?/(?<![a-z0-9])gs(?![a-z0-9])/:w==='hdc'?/(?<![a-z0-9])hdc(?![a-z0-9])/:w);
 }
 function rqReportTerms(s) {
  let value=s.toLowerCase()
+  .replace(/(^|\s)(?:문의(?:를\s*)?(?:한|했던|했는|하신|하셨던|했어|했나요|했나)|질문(?:을\s*)?(?:한|했던|했는|하신)|물어(?:본|봤던|보신|보셨던))(?=\s|$)/g,'$1문의')
   .replace(/이주\s+비|분담\s+금|공사\s+비|현대\s+건설|포스코\s+이앤씨|삼성\s+물산|대우\s+건설|경쟁\s+사|단톡\s+방/g,r=>rqFoldWord(r))
   .replace(/(?:어떻게\s*(?:돼|되나|되나요|됐어|되었어)|(?:물어봤|물어본|문의했)(?:어|나요|지|는지)?|에\s*대해서|뭐라고|뭐라(?:고)?(?:했어|했지)|(?:이번|저번|지난)\s*번|들어(?:왔던|왔어|가는|간|있는)|있(?:는지|나요|니|나|어|을까|어요)|나왔(?:어|나|지|나요)|적어(?:둔|놓은)|나오는|(?:가장|제일)\s*많(?:이|았어|아)|발언(?:한|했던)?|(?:있|나오)는\s*(?:것|거)만)/g,w=>/^물어|문의/.test(w)?'문의':' ')
   .replace(/(?:최근에|요즘|이번에|저번에|최근|최신순?|관련도순|마지막|지금까지|그동안|지금|요새|(?:우리|선택한|현재|이)\s*(?:단지|현장)(?:의|에서|은|는)?|타사\s*(?:동향|활동))/g,w=>w.startsWith('타사')?'경쟁사':' ')
@@ -23323,6 +23372,22 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(rqActionWords.test(raw)){draw({message:'누렁이는 조회만 할 수 있어요. 추가·수정·삭제는 해당 화면에서 해 주세요.'});return;}
   if(/주소|어디\s*(?:살아|살지|사시|사나)/.test(raw)&&!rqReportWord.test(raw)){draw({message:'개인 주소는 검색하지 않아요. 현장 명부의 동·호수는 이름과 함께 “동호수”라고 물어보세요.'});return;}
   if(rqSensitiveWords.test(raw)){draw({message:'전화번호나 개인 식별 정보는 검색하지 않아요. 이름이나 동·호수로 찾아 주세요.'});return;}
+  const procedure=rqDashboardProcedure(raw,site);
+  if(procedure){
+   lastFilter='';lastSchedule=null;lastWeather=null;
+   const {label,row,steps,message}=procedure;
+   results.replaceChildren(title(label));
+   if(message){results.append(paragraph(message));return;}
+   if(row.current&&!/^(?:확인 필요|미확인|미정)$/.test(row.current))results.append(paragraph('대시보드 등록 단계 · '+projectProgressStepLabel(row.current)));
+   if(steps.length){
+    if(!procedure.subset)results.append(paragraph('시공사 선정까지'));
+    const list=h('ol','rq-people');
+    for(const step of steps){const li=h('li');li.append(h('strong','',step));list.append(li);}
+    results.append(list);
+   }else results.append(paragraph('이 현장 개요에 등록된 절차가 없어요.'));
+   results.append(h('small','rq-source','대시보드 개요 · 사업 진행현황'));
+   return;
+  }
   const followReport=history&&rqReportFollow(raw,history.plan);
   const chooseScope=wide=>route?.site?[route.site]:wide||!site?(router?.available||pickerSite()):[site];
   const personFollow=previousJournal&&/^(?:(?:그분|그럼|그러면|이분|아까)\s*)?(?:담당자?|비고|최근\s*(?:상담|일지)|전체\s*일지|몇\s*건|어제|오늘|\d{1,2}월\s*\d{1,2}일)(?:은|는|도|이야)?(?:\s*(?:상담|일지|보여줘|알려줘))?$/.test(raw);
@@ -23465,7 +23530,12 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const choices=route?.site?[route.site]:search.wide?(router?.available||[]):site?[site]:[];
    if(!choices.length){draw({message:'조회 권한이 있는 현장이 없어 일정을 보여줄 수 없어요.'});return;}
    lastSearch=search;
+   const roster=rqRosterLoungeProof(search,choices);
+   if(roster?.ambiguous){
+    draw({message:'명부에 같은 이름이 여러 명 있어요. 현장과 동·호수를 함께 적어 주세요.'});return;
+   }
    results.replaceChildren(paragraph('일정표에서 조건에 맞는 기록을 확인하고 있어요.'));
+   if(roster?.attendance)results.append(paragraph('대시보드 명부에서 라운지 참석을 확인했어요.'));
    const years=[];for(let y=+search.from.slice(0,4);y<=+search.to.slice(0,4);y++)years.push(String(y));
    const snaps=await Promise.all(years.map(async year=>[year,await assistantSnapshot(year,identity).catch(()=>null)]));
    if(request!==turn||!live(identity))return;
@@ -23479,7 +23549,8 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const label=search.showSite?'전체 일정':search.kinds.map(k=>types[k]).join('·')+' · '+statusLabel;
    results.replaceChildren(title((search.subject?search.subject+' · ':'')+label),
     h('small','rq-assist-range',[choices.length===1?choices[0].name:'조회 가능한 전체 현장',search.days?search.days.join(' · '):spanLabel(search),search.at].filter(Boolean).join(' · ')));
-   if(found.incomplete)results.append(h('small','rq-assist-warning','일정표 일부를 불러오지 못해 결과가 빠졌을 수 있어요.'));
+   if(roster?.attendance)results.append(paragraph(roster.person.name+' · 라운지 참석 확인 (대시보드 명부 기준)'));
+   if(found.incomplete&&!roster?.attendance)results.append(h('small','rq-assist-warning','일정표 일부를 불러오지 못해 결과가 빠졌을 수 있어요.'));
    const operating=rqOperatingLounge(search,snaps,choices);
    if(operating.length){
     results.append(fold('라운지 운영 설정 · 예약 가능 여부와 별개',operating.map(x=>paragraph(x.group+' · '+(x.times.length?x.times.join(' / '):'이 조건의 운영 타임 없음')+' ('+x.basis+')'))));
@@ -23497,6 +23568,10 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     return;
    }
    if(!items.length){
+    if(roster?.attendance){
+     results.append(h('small','rq-source','날짜·시간은 일정표에서 확인하지 못했어요.'));return;
+    }
+    if(roster?.scheduled)results.append(paragraph('대시보드 명부에는 예약·예정으로만 기록돼 있어요. 실제 참석과는 달라요.'));
     results.append(paragraph(found.incomplete?'일정표를 다 읽지 못해 아직 확인할 수 없어요.':search.askExists?'해당 날짜에 등록된 예약은 없어요. 운영 여부를 뜻하는 건 아니에요.':'이 조건과 일치하는 일정표 기록이 없어요.'));
     return;
    }
@@ -23551,13 +23626,12 @@ function rcInstallQuestionView(body,site,chartProvider,router){
        out.push(fold([scope.length>1?place.name:'',group.name,group.people.length+'명 확인'].filter(Boolean).join(' · '),
         [h('small','rq-source',[...group.sources].join(' · ')),...group.people.map(p=>paragraph(maskRecord([p.name,p.unit?unitLabel(p.unit):''].filter(Boolean).join(' · '))))]));
      }else{
-      const split=v=>Array.isArray(v)?v.flatMap(split):rcAssistText(v).split(/[\/,·|\n]+/);
       for(const p of people){
-       const rosterRoles=[p.row?.role,p.row?.primaryRole,p.row?.position,p.row?.roles].flatMap(split);
+       const rosterRoles=[p.row?.role,p.row?.primaryRole,p.row?.position,p.row?.roles].flatMap(rqDirectoryRoleParts);
        const matching=rosterRoles.find(x=>rqDirectoryRoleMatch(x,directory.label));
-       const manual=p.card.find(c=>c.roleManual&&[c.displayRole,c.role].flatMap(split).some(x=>rqDirectoryRoleMatch(x,directory.label)));
-       if(matching||(!rosterRoles.some(Boolean)&&manual)){
-        const role=matching||manual.displayRole||manual.role;
+       const manual=p.card.filter(c=>c.roleManual).flatMap(c=>[c.displayRole,c.role].flatMap(rqDirectoryRoleParts)).find(x=>rqDirectoryRoleMatch(x,directory.label));
+       if(matching||(!rosterRoles.length&&manual)){
+        const role=matching||manual;
         out.push(paragraph(maskRecord([scope.length>1?place.name:'',p.name,p.unit?unitLabel(p.unit):'',role,matching?'명부 직책':'관계도에 직접 지정'].filter(Boolean).join(' · '))));
        }
       }
