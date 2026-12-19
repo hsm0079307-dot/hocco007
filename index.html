@@ -21575,6 +21575,46 @@ function rcQuestionGlossary(value){
  if(!term)return null;
  const [title,answer]=definitions[term];return {title,answer,source:RQ_LAW_LABEL,url:RQ_LAW_URL};
 }
+const rqMok14Height={
+ cap:{source:'서울시보 제4049호 · 높이 계획',url:'https://event.seoul.go.kr/snews/data/CN_MST/seoulsibo_20250305170956_12865.pdf#page=138'},
+ design:{source:'서울시 2026.11.20 통합심의 결과 · 첨부 PDF 4쪽',url:'https://www.seoul.go.kr/news/news_report.do?bbsNo=158&nttNo=470744'}
+};
+function rcProjectMetric(value,site){
+ const q=String(value||'').normalize('NFKC').replace(/\s+/g,'').replace(/[?？!.。]+$/g,'')
+  .replace(/^(?:우리|이|선택한|해당)(?:현장|단지|사업지)(?:의|은|는)?/,'').replace(/^(?:재건축|재개발)(?=(?:후|안|계획|사업|최고|높이|신축))/,'').replace(/^(?:사업|후)+(?=(?:최고|높이|신축|구역|설계))/,'');
+ const suffix='(?:은|는|이|가|을|를)?(?:(?:몇(?:미터|층|세대|가구|명|㎡|평)?|얼마|얼마나|어디|누구)(?:야|예요|인가요|인지|지|인가|정도야|정도)?|알려줘|알려주세요|보여줘|보여주세요|뭐야|뭐예요|어떻게돼|어떻게되나요|나와)?';
+ const match=pattern=>new RegExp('^(?:'+pattern+')'+suffix+'$').test(q);
+ const fields=[
+  ['최고높이','height','(?:최고|최대|건축물|건축|설계|계획|심의안|통합심의안|허용|법정)?높이(?:상한|제한)?|(?:최고|설계|계획)?몇미터(?:야|예요|인가요)?|(?:높이)?상한(?:높이)?'],
+  ['최고층수','scale','(?:최고|최대|지상)?층수|최고층|몇층(?:이야|인가요|이야기)?|규모'],
+  ['신축세대','households','(?:신축|사업후|새아파트|계획|공급|총)(?:예정)?(?:세대|가구)(?:수)?|(?:세대|가구)수|몇세대(?:야|예요|인가요)?'],
+  ['조합원','unionMembers','조합원(?:수|인원)?'],
+  ['구역면적','area','(?:정비)?구역면적|사업면적'],
+  ['연면적','totalFloorArea','(?:총)?연면적'],
+  ['정비업체','managementCompany','정비업체|정비회사|정비사업전문관리업자'],
+  ['설계업체','designCompany','설계업체|설계사|설계사무소|설계회사'],
+  ['신탁사','trustCompany','신탁사|신탁업체|신탁회사'],
+  ['용적률','floorAreaRatio','용적률'],
+  ['건폐율','buildingCoverage','건폐율']
+ ];
+ const item=fields.find(x=>match(x[2]));if(!item)return null;
+ const [label,key]=item;
+ if(!site)return {title:label,answer:'먼저 현장을 선택하거나 질문에 현장 이름을 넣어 주세요.'};
+ const rawName=String(site.name||''),normName=rawName.normalize('NFKC').replace(/\s+/g,'');
+ const title=rawName+' '+label;
+ if(key==='height'){
+  if(!/^목동(?:신시가지)?14단지(?:아파트)?(?:재건축(?:사업)?)?$/.test(normName))
+   return {title,answer:'이 현장의 높이(m)는 확인된 자료가 없어요. 층수와 높이(m)는 같은 값이 아니어서 바꿔 답하지 않아요.'};
+  const limit=/상한|제한|허용|법정/.test(q),planned=/설계|계획|심의/.test(q);
+  return {title,answer:limit?'2025년 정비계획 고시의 높이 상한은 180m(49층) 이하예요.':planned?'2026년 11월 공개된 통합심의안의 설계 높이는 169m예요.':'2026년 11월 통합심의안의 설계 높이는 169m예요. 2025년 정비계획 고시의 높이 상한은 180m(49층) 이하로, 설계 높이와 다른 값이에요.',
+   links:limit?[rqMok14Height.cap]:planned?[rqMok14Height.design]:[rqMok14Height.design,rqMok14Height.cap]};
+ }
+ const raw=site[key];
+ const v=typeof raw==='string'||typeof raw==='number'?String(raw).trim():'';
+ if(!v||/^(?:-|—|없음|미정|미확인|확인 필요)$/.test(v))return {title,answer:'이 현장의 사업현황에 확인된 '+label+' 값이 없어요.'};
+ const unit=/^(?:area|totalFloorArea)$/.test(key)&&/^[\d,.]+$/.test(v)?'㎡':key==='households'&&/^[\d,]+$/.test(v)?'세대':key==='unionMembers'&&/^[\d,]+$/.test(v)?'명':'';
+ return {title,answer:v+unit,source:'대시보드 사업현황 등록값'};
+}
 function rcQuestionSiteAnswer(value,site,provider){
  const q=String(value||'').normalize('NFKC').replace(/\s/g,'').replace(/[?？.!。!~]+$/g,'');
  if(!/^(?:(?:우리|이|선택한|현재|여기)(?:현장|단지|사업지)(?:의|은|는)?(?:지금|현재)?|(?:지금|현재))?(?:사업단계|진행단계)(?:가뭐야|는|좀알려줘|알려줘|어디야|가어디야|가어디까지야)?$|^(?:우리|이|선택한)(?:현장|단지|사업지)(?:은|는)?(?:지금|현재)?(?:어느단계야|어디까지왔어|어디까지진행됐어|몇단계야)$/.test(q))return null;
@@ -21585,44 +21625,152 @@ function rcQuestionSiteAnswer(value,site,provider){
  if(!label)return {title:site.name,answer:'대시보드에 확인된 사업 단계가 없어요.'};
  return {title:site.name+' 사업 단계',answer:label,source:'대시보드 등록 기준 · 공식 최신 고시를 새로 확인한 결과는 아니에요.'};
 }
-// Insert at build time, with an exact verified HTTPS origin. No keys go into the HTML.
-const rqIsolatedServer='https://sooni-question-ai.netlify.app';
-let rqEphemeralKey='';
-function rqAskPrivateKey(){
- return new Promise(resolve=>{
-  const d=document.createElement('dialog'),form=document.createElement('form'),label=document.createElement('label'),entry=document.createElement('input'),ok=document.createElement('button'),cancel=document.createElement('button');
-  d.setAttribute('aria-label','일반 AI 전용 키'); d.style.cssText='padding:20px;max-width:calc(100vw - 44px);border:0;border-radius:14px;box-shadow:0 12px 50px #0004;color:#24183e;background:#fff';
-  form.style.cssText='display:grid;gap:12px'; label.textContent='일반 AI 전용 키';
-  entry.type='password';entry.required=true;entry.autocomplete='off';entry.spellcheck=false;entry.maxLength=120;
-  entry.style.cssText='display:block;width:100%;margin-top:8px';
-  ok.textContent='계속';ok.type='submit';cancel.type='button';cancel.textContent='취소';label.append(entry);form.append(label,ok,cancel);d.append(form);document.body.append(d);
-  let value='';
-  d.addEventListener('close',()=>{entry.value='';d.remove();resolve(value);},{once:true});
-  cancel.addEventListener('click',()=>d.close());
-  form.addEventListener('submit',e=>{e.preventDefault();value=entry.value.trim();if(!/^[A-Za-z0-9_-]{40,120}$/.test(value)){entry.setCustomValidity('일반 AI 전용 키를 확인해 주세요.');entry.reportValidity();return;}d.close();});
-  entry.addEventListener('input',()=>entry.setCustomValidity(''));
-  d.showModal();entry.focus();
- });
+
+const rqWeatherPlaces=Object.freeze([
+ ['서울 양천구','37.5169','126.8664',['목동','양천구','신정동','목동역']],
+ ['서울 영등포구','37.5264','126.8962',['영등포','여의도','당산']],
+ ['서울 강서구','37.5509','126.8496',['강서구','화곡','방화동','마곡']],
+ ['서울 동작구','37.5124','126.9393',['동작구','노량진','사당']],
+ ['서울 관악구','37.4783','126.9516',['관악구','신림','봉천']],
+ ['서울 강남구','37.5172','127.0473',['강남구','강남','대치동']],
+ ['서울 광진구','37.5385','127.0824',['광진구','광장동']],
+ ['서울','37.5665','126.9780',['서울']],
+ ['경기 고양시','37.6584','126.8320',['고양','일산']],
+ ['경기 수원시','37.2636','127.0286',['수원']],
+ ['경기 성남시','37.4200','127.1265',['성남','분당','판교']],
+ ['경기 안양시','37.3943','126.9568',['안양','평촌']],
+ ['경기 과천시','37.4292','126.9877',['과천']],
+ ['경기 광명시','37.4786','126.8647',['광명']],
+ ['경기 김포시','37.6153','126.7156',['김포']],
+ ['인천','37.4563','126.7052',['인천','송도']],['부산','35.1796','129.0756',['부산']],
+ ['대전','36.3504','127.3845',['대전']],['대구','35.8714','128.6014',['대구']],
+ ['광주광역시','35.1595','126.8526',['광주광역시']],['울산','35.5384','129.3114',['울산']],
+ ['제주시','33.4996','126.5312',['제주','제주시']]
+]);
+const rqWeatherCache=new Map(),rqWikiCache=new Map();
+const rqKoreaParts=d=>Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(d).map(x=>[x.type,x.value]));
+const rqWeatherDay=d=>{const p=rqKoreaParts(d);return p.year+'-'+p.month+'-'+p.day;};
+function rqForecastIntent(raw,site,prior,now=new Date()){
+ const q=String(raw||'').normalize('NFKC').replace(/\s+/g,'').replace(/[?？!。,.]+$/g,'');
+ const direct=/(?:날씨|기온|강수|비예보|눈예보|우산|비(?:가)?(?:와|오나|오나요|올까|오는지|올지)|눈(?:이)?(?:와|올까|오는지))/.test(q);
+ const reply=prior?.kind==='weather'&&/^(?:그럼|그러면)?(?:오늘|금일|내일|익일|모레|지금|우산(?:은|도|필요해|챙겨야돼)?)(?:은|는|도)?$/.test(q);
+ if((!direct&&!reply)||/날씨(?:의)?(?:뜻|정의|차이)|기온역전|날씨가바뀌는이유/.test(q))return null;
+ if(/(?:태풍|경보|특보|안전|여행가도|등산해도|운항)/.test(q))return {kind:'weather',error:'특보나 안전 여부는 자동으로 판단하지 않아요. 기상청 특보를 확인해 주세요.'};
+ if(/어제|지난|작년|한달|다음달|이번달|이번주|다음주|주말|\d+월\d+일/.test(q))return {kind:'weather',error:'자동 예보는 오늘·내일·모레까지 볼 수 있어요.'};
+ const choose=(text,exact=false)=>rqWeatherPlaces.find(p=>p[3].some(a=>exact?a===text:text.includes(a)));
+ const explicit=choose(q), siteText=[site?.name,site?.region,site?.district].filter(Boolean).join(' ').replace(/\s/g,'');
+ const regionless=q.replace(/오늘|금일|내일|익일|모레|지금|오전|오후|저녁|아침|나갈때|출근길|퇴근길|그럼|그러면|날씨|기온|우산|비예보|눈예보|비가|눈이|비오나|눈와|비와|비오는지|눈오는지|비올까|비올지|비오나요|강수예보|강수|어떻게돼|어때요|어때|알려줘|알려주세요|필요해|필요한가|챙겨야돼|챙길까|오나요|오는지|올까|와|몇도|상태|예보|의|은|는|에|를|을|가|이|도/g,'');
+ if(!explicit&&regionless&&!/^(?:우리동네|현장|여기|우리현장|우리|필요한지|챙겨|하나요)$/.test(regionless))
+  return {kind:'weather',error:'지역이나 시간대를 특정하지 못했어요. 예: “목동 내일 날씨”, “수원 오늘 비 와?”'};
+ const place=explicit||(reply||!siteText?prior?.place:null)||choose(siteText)||(!siteText?rqWeatherPlaces[0]:null);
+ if(!place)return {kind:'weather',error:'이 현장 지역을 자동으로 찾지 못했어요. 도시나 구 이름을 넣어 주세요.'};
+ const initial=rqWeatherDay(now);
+ const add=/모레/.test(q)?2:/내일|익일/.test(q)?1:0;
+ const date=(!/오늘|내일|모레|금일|익일|지금/.test(q)&&reply&&prior?.date>=initial)?prior.date:rcAssistShift(initial,add);
+ const window=/오전|아침|출근길/.test(q)?'am':/저녁|퇴근길/.test(q)?'evening':/오후/.test(q)?'pm':'';
+ return {kind:'weather',place,date,window};
 }
-async function rcGeneralQuestionRequest(question,identity){
- const api=window.dashboardPasswordAccess;
- if(!identity?.token||identity.role!=='admin'||api.identity()!==identity)throw Error('관리자로 다시 로그인해 주세요.');
- if(location.origin!=='https://hsm0079307-dot.github.io')throw Error('대시보드 사이트를 열고 일반 AI를 사용해 주세요.');
- if(!/^https:\/\/[a-z0-9-]+\.netlify\.app$/.test(rqIsolatedServer))throw Error('별도 일반 AI 서버가 아직 연결되지 않았어요. 사업용어 설명과 현장 조회는 계속 사용할 수 있어요.');
- const key=rqEphemeralKey||await rqAskPrivateKey();
- if(!key)throw Error('일반 AI 요청을 취소했어요. 질문은 전송하지 않았어요.');
- if(api.identity()!==identity)throw Error('관리자로 다시 로그인해 주세요.');
- const res=await fetch(rqIsolatedServer+'/.netlify/functions/general-question',{
-  method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
-  body:JSON.stringify({question}),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000)
- });
- if(res.status===401||res.status===403){rqEphemeralKey='';throw Error('일반 AI 전용 키를 확인해 주세요.');}
- let data;try{data=await res.json();}catch{throw Error('일반 AI 서버에 연결되지 않았어요. 자동으로 재시도하지 않았어요.');}
- if(!res.ok||typeof data?.answer!=='string'||!data.answer.trim())throw Error(typeof data?.message==='string'?data.message:'일반 AI에 연결하지 못했어요.');
- rqEphemeralKey=key;
- return data.answer;
+async function rqReadPublic(url,cache,key,ttl,extra={}){
+ const now=Date.now(),prior=cache.get(key);
+ if(prior&&prior.expires>now)return prior.promise;
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
+ const settings={credentials:'omit',redirect:'error',signal:controller.signal,...extra};
+ const promise=(async()=>{
+  const r=await fetch(url,settings);
+  if(!r.ok)throw Error('자료를 불러오지 못했어요.');
+  const data=await r.json();
+  const expires=Date.parse(r.headers?.get('Expires')||'');
+  if(cache.get(key)?.promise===promise&&Number.isFinite(expires))cache.get(key).expires=Math.max(now+ttl,expires);
+  return data;
+ })();
+ cache.set(key,{expires:now+ttl,promise});
+ try{return await promise;}catch(e){if(cache.get(key)?.promise===promise)cache.delete(key);throw e;}finally{clearTimeout(timer);}
 }
-const rcAssistPositionKey='hocco_assistant_position_v1';
+const rqKmaUrl='https://www.weather.go.kr/w/weather/forecast/short-term.do';
+function rqWeatherAnswer(data,req,now=new Date()){
+ const rows=data?.properties?.timeseries;
+ if(!Array.isArray(rows)||!rows.length)return null;
+ const loadedAt=Date.parse(data.properties?.meta?.updated_at||'');
+ if(Number.isFinite(loadedAt)&&now.getTime()-loadedAt>18*3600000)return null;
+ const periods=[];
+ for(const row of rows){
+  const time=new Date(row.time);if(!Number.isFinite(+time)||rqWeatherDay(time)!==req.date||+time<+now-30*60000)continue;
+  const p=rqKoreaParts(time),hour=Number(p.hour);
+  if(req.window==='am'&&hour>=12||req.window==='pm'&&hour<12||req.window==='evening'&&hour<17)continue;
+  periods.push({hour,text:p.hour+':'+p.minute,data:row.data||{}});
+ }
+ if(!periods.length)return null;
+ const temp=periods.map(r=>r.data.instant?.details?.air_temperature).filter(Number.isFinite);
+ const min=temp.length?Math.round(Math.min(...temp)):null,max=temp.length?Math.round(Math.max(...temp)):null;
+ let firstWet=null,checked=0;
+ const horizon=req.window==='am'?12:24;
+ for(const r of periods){
+  const short=r.data.next_1_hours?.details?.precipitation_amount,medium=r.data.next_6_hours?.details?.precipitation_amount;
+  const hours=Number.isFinite(short)?1:Number.isFinite(medium)?6:0;if(!hours||r.hour+hours>horizon)continue;
+  checked++;
+  if((hours===1?short:medium)>=.1&&!firstWet)firstWet={r,hours};
+ }
+ const label=req.date.slice(5).replace('-','월 ')+'일 '+(req.window==='am'?'오전':req.window==='pm'?'오후':req.window==='evening'?'저녁':'예보');
+ const tempLine=min==null?'기온 자료는 확인되지 않았어요.':min===max?'예보 기온은 약 '+min+'℃예요.':'조회 가능한 시간대의 기온은 '+min+'~'+max+'℃예요.';
+ const wet=firstWet?(firstWet.hours===1?firstWet.r.text+'~'+String((firstWet.r.hour+1)%24).padStart(2,'0')+':00':firstWet.r.text+'부터 '+firstWet.hours+'시간 구간')+'에 강수 예보가 있어요.':' '+(checked?'조회된 예보 구간에는 뚜렷한 강수 예보가 없어요.':'강수 자료는 확인되지 않았어요.');
+ return {title:req.place[0]+' · '+label,answer:tempLine+' '+wet,links:[
+  {source:'예보: 노르웨이 기상청(MET Norway) · Locationforecast',url:'https://api.met.no/weatherapi/locationforecast/2.0/documentation'},
+  {source:'국내 예보·특보: 기상청 날씨누리',url:rqKmaUrl}
+ ]};
+}
+async function rqAskWeather(req){
+ const fallback={title:req.place?.[0]||'날씨',answer:req.error||'해당 시간대 예보를 지금 확인하지 못했어요. 기온이나 강수량은 추측하지 않았어요.',source:'기상청 날씨누리 · 단기예보',url:rqKmaUrl};
+ if(req.error||location.origin!=='https://hsm0079307-dot.github.io')return fallback;
+ const [,lat,lon]=req.place;
+ const url='https://api.met.no/weatherapi/locationforecast/2.0/compact?lat='+lat+'&lon='+lon;
+ try{return rqWeatherAnswer(await rqReadPublic(url,rqWeatherCache,lat+','+lon,3*3600000,{referrerPolicy:'origin'}),req)||fallback;}catch{return fallback;}
+}
+const rqPublicTopics=Object.freeze(Object.assign(Object.create(null),{
+ '지구온난화':'지구 온난화','기후변화':'기후 변화','미세먼지':'미세먼지','온실효과':'온실 효과',
+ '블랙홀':'블랙홀','태양계':'태양계','광합성':'광합성','태풍':'태풍','지진':'지진','일식':'일식','월식':'월식',
+ '한글':'한글','훈민정음':'훈민정음','대한민국':'대한민국','서울':'서울특별시','서울특별시':'서울특별시',
+ '유엔':'유엔','국제연합':'유엔','세계보건기구':'세계보건기구','한국토지주택공사':'한국토지주택공사',
+ '철근콘크리트':'철근 콘크리트','건폐율':'건폐율','용적률':'용적률','전용면적':'전용면적',
+ '공급면적':'공급면적','임대차':'임대차','도시계획':'도시 계획','재개발':'재개발','택지개발':'택지개발사업'
+}));
+function rqPublicTopic(raw){
+ const q=String(raw||'').normalize('NFKC').replace(/\s+/g,'').replace(/[?!？.,。]+$/g,'');
+ if(!/^[가-힣]{2,40}$/.test(q))return null;
+ const m=q.match(/^(.*?)(?:의)?(?:(?:정의|뜻|의미|개념)(?:는|이뭐야|가뭐야|알려줘|설명해줘)?|(?:이|가|은|는)?(?:뭐야|뭐예요|뭔가요|뭐지)|이란|란|에대해알려줘|설명해줘)$/);
+ return rqPublicTopics[m?.[1]||q]||null;
+}
+async function rqReadTopic(topic){
+ const params=new URLSearchParams({action:'query',format:'json',formatversion:'2',origin:'*',redirects:'1',
+  prop:'extracts|pageprops',ppprop:'disambiguation',exintro:'1',exsentences:'1',explaintext:'1',titles:topic});
+ const article='https://ko.wikipedia.org/wiki/'+encodeURIComponent(topic.replace(/ /g,'_'));
+ const fail={title:topic,answer:'연결된 공개 자료에서 답을 확인하지 못했어요.',source:'한국어 위키백과에서 문서 확인',url:article};
+ try{
+  const data=await rqReadPublic('https://ko.wikipedia.org/w/api.php?'+params,rqWikiCache,topic,24*3600000,
+   {referrerPolicy:'no-referrer',headers:{'Api-User-Agent':'SOONI Field Dashboard (https://github.com/hsm0079307-dot/hocco007)'}});
+  const entry=data?.query?.pages?.[0];
+  const extract=typeof entry?.extract==='string'?entry.extract.replace(/\s+/g,' ').trim():'';
+  if(entry?.missing||!extract||Object.hasOwn(entry.pageprops||{},'disambiguation')||!Number.isInteger(entry.pageid))return fail;
+  const shortened=extract.split(' ').slice(0,23).join(' ');
+  return {title:topic,answer:shortened.length<extract.length?shortened+'…':shortened,
+   links:[{source:'한국어 위키백과 · 문서 첫 문장',url:'https://ko.wikipedia.org/?curid='+entry.pageid},
+    {source:'위키백과 CC BY-SA 4.0',url:'https://creativecommons.org/licenses/by-sa/4.0/'}]};
+ }catch{return fail;}
+}
+function rqLocalEveryday(raw,now=new Date()){
+ const q=String(raw||'').normalize('NFKC').replace(/\s+/g,'').replace(/[?？!。]+$/g,'');
+ if(/^(?:오늘(?:이|은)?)?(?:날짜|무슨요일|몇월며칠|며칠)(?:는|이야|이냐|이예요|인가요|알려줘)?$/.test(q))
+  return {title:'오늘 날짜',answer:new Intl.DateTimeFormat('ko-KR',{dateStyle:'full',timeZone:'Asia/Seoul'}).format(now),source:'한국 시간 기준'};
+ const m=q.match(/^(\d[\d,]*(?:\.\d{1,4})?)(평|m2|제곱미터)(?:은|는|이)?(?:몇|얼마나)(평|m2|제곱미터)(?:야|예요|이야|인가요)?$/i);
+ if(m){
+  const num=Number(m[1].replace(/,/g,'')),from=m[2]==='평',to=m[3]==='평';
+  if(Number.isFinite(num)&&num<1e9&&from!==to){
+   const factor=400/121,out=new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2}).format(from?num*factor:num/factor);
+   return {title:'면적 환산',answer:'약 '+out+(to?'평':'㎡')+'예요.',source:'1평 ≈ 3.3058㎡로 계산 · 공급면적과 전용면적은 별개'};
+  }
+ }
+ return null;
+}
+const rcAssistPositionKey='hocco_assistant_position_v2';
 function rcAssistPermitted(){return rcAdmin()&&!dashboardGuestReadOnly()&&!guestMode&&!guestViewerMode;}
 const rcNureongiIcon=`<svg viewBox="0 0 64 64" aria-hidden="true" focusable="false"><circle cx="32" cy="32" r="31.5" fill="#5DB1BD"/><path d="M2 38c16 5 24 7 38 2 9-3 16-4 22-1a31 31 0 0 1-60-1Z" fill="#5279AB"/><g stroke="#684117" stroke-width="1.5" stroke-linejoin="round"><path d="M15 29c0-9 8-15 17-15 10 0 17 6 17 16v9c-2 7-10 10-17 10s-15-3-17-10Z" fill="#F1AC51"/><path d="M15 22c-4 1-8 9-8 15 0 4 3 6 6 4l5-12m31-7c4 1 8 9 8 15 0 4-3 6-6 4l-5-12" fill="#DE9142" stroke-linecap="round"/><path d="M18 41c0-6 6-9 11-8l4 2 4-2c6 0 10 4 9 8-1 5-6 6-14 6-7 0-13-1-14-6Z" fill="#FFF0D3" stroke="none"/></g><path d="M19 27q4-3 8 0m10 0q4-2 8 1" fill="none" stroke="#765022" stroke-width="1.5" stroke-linecap="round"/><ellipse cx="24" cy="32" rx="4.6" ry="2.8" fill="#FFF8E7"/><ellipse cx="40" cy="32" rx="4.6" ry="2.8" fill="#FFF8E7"/><ellipse cx="25" cy="32" rx="2" ry="2.35" fill="#473022"/><ellipse cx="41" cy="32" rx="2" ry="2.35" fill="#473022"/><path d="M30 37q3-2 6 0l-3 3Zm3 3q0 2-3 2m3-2q1 2 4 1" fill="#573B25" stroke="#573B25" stroke-width="1.15" stroke-linecap="round"/></svg>`;
 function rcNureongiRoute(raw,available){
@@ -21691,30 +21839,55 @@ function rcAssistFloat(){
   return {left:(vv?.offsetLeft||0)+8,top:(vv?.offsetTop||0)+8,x:Math.max(1,w-btn.offsetWidth-16),y:Math.max(1,h-btn.offsetHeight-16)};
  };
  const clamp=n=>Math.max(0,Math.min(1,n));
- const paint=()=>{const b=bounds();btn.style.transform='translate3d('+(b.left+spot.x*b.x)+'px,'+(b.top+spot.y*b.y)+'px,0)';};
+ const paint=()=>{
+  const b=bounds();
+  btn.style.setProperty('left',Math.round(b.left+spot.x*b.x)+'px','important');
+  btn.style.setProperty('top',Math.round(b.top+spot.y*b.y)+'px','important');
+ };
  const set=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;paint();});};
  const save=()=>{try{localStorage.setItem(rcAssistPositionKey,JSON.stringify(spot));}catch{}};
  paint();window.addEventListener('resize',set,{passive:true});vv?.addEventListener('resize',set,{passive:true});vv?.addEventListener('scroll',set,{passive:true});
- btn.addEventListener('pointerdown',e=>{
-  if(!e.isPrimary||e.button!==0)return;
+ const begin=(id,x,y)=>{
   const r=btn.getBoundingClientRect();suppressClick=false;
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY,grabX:e.clientX-r.left,grabY:e.clientY-r.top,moved:false};
+  drag={id,x,y,grabX:x-r.left,grabY:y-r.top,moved:false};
+ };
+ const move=(id,x,y)=>{
+  if(!drag||id!==drag.id)return false;
+  if(!drag.moved&&Math.hypot(x-drag.x,y-drag.y)<4)return false;
+  drag.moved=true;const b=bounds();
+  spot={x:clamp((x-drag.grabX-b.left)/b.x),y:clamp((y-drag.grabY-b.top)/b.y)};set();return true;
+ };
+ const finish=id=>{
+  if(!drag||id!==drag.id)return false;
+  const moved=drag.moved;drag=null;
+  if(moved){suppressClick=true;save();}
+  return moved;
+ };
+ btn.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='touch'||!e.isPrimary||e.button!==0)return;
+  begin(e.pointerId,e.clientX,e.clientY);
   try{btn.setPointerCapture(e.pointerId);}catch{}
  });
- const move=e=>{
-  if(!drag||e.pointerId!==drag.id)return;
-  if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;
-  drag.moved=true;const b=bounds();
-  spot={x:clamp((e.clientX-drag.grabX-b.left)/b.x),y:clamp((e.clientY-drag.grabY-b.top)/b.y)};set();
- };
- btn.addEventListener('pointermove',move);
- const finish=e=>{
-  if(!drag||e.pointerId!==drag.id)return;
-  if(e.type==='pointerup')move(e);
-  if(drag.moved){suppressClick=true;save();}drag=null;
- };
- btn.addEventListener('pointerup',finish);btn.addEventListener('pointercancel',finish);btn.addEventListener('lostpointercapture',finish);
- btn.addEventListener('click',e=>{if(suppressClick&&e.detail!==0){suppressClick=false;return;}suppressClick=false;rcAssistOpenFloating();});
+ btn.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')move(e.pointerId,e.clientX,e.clientY);});
+ btn.addEventListener('pointerup',e=>{if(e.pointerType!=='touch'){move(e.pointerId,e.clientX,e.clientY);finish(e.pointerId);}});
+ for(const type of ['pointercancel','lostpointercapture'])btn.addEventListener(type,e=>{if(e.pointerType!=='touch')finish(e.pointerId);});
+ const touchId=t=>'touch:'+t.identifier;
+ const activeTouch=e=>Array.from(e.changedTouches).find(t=>touchId(t)===drag?.id);
+ btn.addEventListener('touchstart',e=>{
+  if(drag||e.touches.length!==1)return;
+  const t=e.changedTouches[0];begin(touchId(t),t.clientX,t.clientY);
+ },{passive:true});
+ btn.addEventListener('touchmove',e=>{
+  const t=activeTouch(e);if(t&&move(touchId(t),t.clientX,t.clientY)&&e.cancelable)e.preventDefault();
+ },{passive:false});
+ btn.addEventListener('touchend',e=>{
+  const t=activeTouch(e);if(!t)return;
+  move(touchId(t),t.clientX,t.clientY);
+  if(finish(touchId(t))&&e.cancelable)e.preventDefault();
+ },{passive:false});
+ btn.addEventListener('touchcancel',e=>{const t=activeTouch(e);if(t)finish(touchId(t));},{passive:true});
+ btn.addEventListener('contextmenu',e=>e.preventDefault());
+ btn.addEventListener('click',e=>{if(suppressClick&&e.detail!==0){e.preventDefault?.();suppressClick=false;return;}suppressClick=false;rcAssistOpenFloating();});
  btn.addEventListener('keydown',e=>{
   const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
   if(!dir)return;e.preventDefault();const b=bounds();spot={x:clamp(spot.x+dir[0]*18/b.x),y:clamp(spot.y+dir[1]*18/b.y)};set();save();
@@ -21734,8 +21907,49 @@ function rcAssistDate(s){
 }
 const rcAssistToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function rcAssistShift(s,days){const t=new Date(s+'T00:00:00Z');t.setUTCDate(t.getUTCDate()+days);return t.toISOString().slice(0,10);}
+const rqCalendarStatusNames={pending:'참석 미확인',attended:'참석 확인',noshow:'불참 기록'};
+function rcCalendarFollowup(raw,prior,today,site){
+ const q=rcAssistCompact(raw).replace(/[?!？。,.]+$/g,'');
+ const reference=/^(?:그중|그중에|그중에서|거기서|같은날|그날|아까일정에서)/;
+ const isFollow=reference.test(q)||!!prior&&/^(?:그러면|그럼)?(?:오늘|내일|모레|이번주|다음주|라운지|갤러리|투어)(?:은|는|도)?$/.test(q);
+ const isRelationship=/관계|연결|친분|가족|소개|지인|오드리|멤버|우호|같이간|동반한사람/.test(q);
+ if(isRelationship)return null; // Keep existing relationship follow-ups distinct.
+ if(/(?:참석|불참|예약)(?:으로|로)?(?:바꿔|변경|저장|처리|취소)|등록해|삭제해|체크해(?:줘|주세요|$)/.test(q)&&(isFollow||prior||/라운지|일정|예약/.test(q)))
+  return {error:'지금은 일정 조회만 할 수 있어요. 참석 상태를 바꾸려면 일정표에서 선택해 주세요.'};
+ const neg=/참석(?:체크|확인|기록)?(?:가|이|을|를)?(?:안된|안한|없는|미확인)|아직(?:안온|못온|안오신|못오신)|체크(?:가|이)?(?:안된|안한)|미확인|미체크/;
+ const yes=/참석(?:체크|확인|기록)(?:가|이)?(?:된|한|있|완료)|참석(?:자|한사람|하신분)|온사람|오신분/;
+ const status=neg.test(q)?'pending':/불참|노쇼/.test(q)?'noshow':yes.test(q)?'attended':'';
+ const explicitScope=/일정|캘린더|예약|오늘|금일|내일|익일|모레|이번주|다음주|\d+월\d+일/.test(q);
+ const hasDate=/오늘|금일|내일|익일|모레|이번주|다음주|\d+월\d+일|20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\/\d{1,2}/.test(q);
+ const kinds=[['라운지','lounge'],['갤러리','gallery'],['투어','tour']].filter(([label])=>q.includes(label)).map(([,k])=>k);
+ const count=/몇(?:명|팀|건|분)|총인원|인원수|몇이야|몇이예요/.test(q);
+ const onlyCount=count&&!/명단|이름|누구|목록/.test(q);
+ if(!isFollow&&!status&&!(prior&&onlyCount&&!explicitScope))return null;
+ if(!isFollow&&!explicitScope&&!prior)return null; // Bare attendance can be a relationship search.
+ if(!prior&&!hasDate&&!explicitScope)return isFollow?{error:'먼저 어느 현장, 어느 날짜 일정인지 물어봐 주세요.'}:null;
+ if(isFollow&&!prior)return {error:'먼저 어느 현장, 어느 날짜 일정인지 물어봐 주세요.'};
+ const time=q.match(/(오전|오후)?(\d{1,2})(?::(\d{2})|시(?:(\d{1,2})분?|반)?)/);
+ const hm=time&&((+time[2]>23||+(time[3]||time[4]||0)>59)?null:time[0]);
+ if(time&&!hm)return {error:'시간을 다시 확인해 주세요.'};
+ const hasUnsupported=/담당자|동반자|가족|성별|연락처|이름중|누락|최근|지난달|이번달|다음달|어제|지난주|저번주|사이|부터|까지/.test(q);
+ const residue=q.replace(reference,'').replace(/^(?:그러면|그럼)/,'').replace(/(?:오전|오후)?\d{1,2}(?::\d{2}|시(?:\d{1,2}분?|반)?)/g,'').replace(/20\d{2}-\d{1,2}-\d{1,2}|(?:20\d{2}년)?\d{1,2}월\d{1,2}일|\d{1,2}\/\d{1,2}/g,'')
+  .replace(/(?:참석|예약)기록|참석체크|참석확인|미확인|미체크|아직|안된|안한|못한|아닌|완료|확인된|확인|없는|있(?:는|어|나요)|(?:안|못)오신|(?:안|못)온|오신|온사람|노쇼|불참|참석|체크|사람|분들|예정자|예약자|명단|목록|총인원|인원수|몇(?:명|팀|건|분)?|몇이야|이예요|인가요|알려줘|보여줘|알려주세요|보여주세요|누구야|누구|오늘|금일|내일|익일|모레|이번주|다음주|조회|현황|인원|라운지|갤러리|투어|캘린더|스케줄|일정|예약|예정|만|좀|다시|됐|된|한|자|안|중|에|서|의|은|는|을|를|가|이|야|요|도|분|만/g,'');
+ if(hasUnsupported||residue)return isFollow?{error:'앞 일정에서 날짜·종류·시간·참석 상태까지만 다시 확인할 수 있어요.'}:null;
+ if(!isFollow&&!status&&hasDate)return null;
+ let scope=prior||{from:today,to:today,label:'오늘',kinds:[]};
+ if(hasDate){
+  const dates=q.match(/20\d{2}-\d{1,2}-\d{1,2}|(?:20\d{2}년)?\d{1,2}월\d{1,2}일|\d{1,2}\/\d{1,2}|오늘|금일|내일|익일|모레|이번주|다음주/g);
+  if(!dates||dates.length!==1)return {error:'날짜는 한 번에 하나만 적어 주세요.'};
+  const date=dates[0];
+  const next=rcAssistIntent(date+' 일정',today,site);
+  if(!next||next.error)return next||{error:'날짜를 확인해 주세요.'};
+  scope={...scope,from:next.from,to:next.to,label:next.label};
+ }
+ return {...scope,kinds:kinds.length?kinds:scope.kinds,showSchedule:true,showTasks:false,
+  attendance:status||(isFollow?scope.attendance:'')||'',onlyCount,at:hm||(isFollow?scope.at:'')||''};
+}
 function rcAssistIntent(question,today,siteName){
- const q=rcAssistText(question), compact=rcAssistCompact(q).replace(/금일|당일/g,'오늘').replace(/익일/g,'내일').replace(/(?:예약|예정)(?:자|인원)(?:명단|목록)?/g,'예약');
+ const q=rcAssistText(question), compact=rcAssistCompact(q).replace(/금일|당일/g,'오늘').replace(/익일/g,'내일').replace(/(?:예약|예정)(?:자|인원)(?:명단|목록)?/g,'예약').replace(/(라운지|갤러리|투어)(?:에)?(?:누가와|누가오나요|오는사람|오는분|방문자)(?=[?!？]*$)/g,'$1예약누구');
  const tasks=/(?:챙길일|할일|후속업무|후속조치|연락할일|보내기로한|다시연락하기로한|해야할일|남은약속)/.test(compact);
  const request=/일정|캘린더|스케줄|(?:라운지|갤러리|투어)(?:예약|예정)/.test(compact)||/^(?:(?:목동)?\d{1,2}단지)?(?:오늘|내일|모레|이번주|다음주)?(?:라운지|갤러리|투어)(?:예약|예정)(?:현황|있어|누구|알려줘|보여줘|는|이야|야)?[?!？]*$/.test(compact);
  if(!tasks&&(!request||/(?:갔|다녀|참석자|출석|참석했|실제참석|취소해|잡아줘|예약해|추가해|삭제해|변경해|누구랑|연결된|그중)/.test(compact)))return null;
@@ -21789,9 +22003,14 @@ function rcAssistCalendarItems(snapshots,siteName,range,keyOf){
      const name=rcAssistText(row[gallery?2:3]),unit=rcAssistText(row[gallery?6:2]),time=rcAssistText(row[0]);
      if(!wanted||s!==wanted||(!name&&!unit))return;
      const title=names[kind],manager=rcAssistText(row[gallery?4:5]),detail=rcAssistText(row[gallery?1:6]);
-     const state=mark==='attended'?'참석 기록 있음':'예약 기록';
-     const id=JSON.stringify([kind,date,time,name,unit,manager,detail]);
-     if(seen.has(id))return;seen.add(id);items.push({kind,date,title,time,name,unit,state,manager,detail});
+     const attendance=mark==='attended'||mark===true?'attended':mark==='noshow'||(mark===false&&date<rcAssistToday())?'noshow':'pending';
+     const state=rqCalendarStatusNames[attendance];
+     if(range.attendance&&attendance!==range.attendance)return;
+     if(range.at&&rcAssistTime(range.at.replace(/시반/,'시30'))!==rcAssistTime(time))return;
+     const companion=rcAssistText(row[gallery?3:4]),match=companion.match(/^(?:동반\s*)?(\d{1,2})(?:\s*명|\s*$)/);
+     const people=1+(match?+match[1]:0);
+     const id=JSON.stringify([kind,date,time,name,unit,manager,detail,attendance,companion]);
+     if(seen.has(id))return;seen.add(id);items.push({kind,date,title,time,name,unit,state,manager,detail,people});
     });
    }
   }
@@ -21857,6 +22076,79 @@ function rcQuestionFollowup(raw,last){
  if(effective.length>240)return {error:'적용 중인 조건이 길어요. “조건 초기화”로 새 질문을 시작해 주세요.'};
  return {effective,follow:true};
 }
+function rqJournalIntent(raw, prior, today){
+ const q=rcAssistText(raw).replace(/[?!？。]+$/g,'').trim();
+ const follow=q.match(/^(?:(?:그|이)\s*분(?:은|의)?\s*|(?:그럼|그러면|아까(?:\s*그\s*분)?)\s*)?(담당자(?:는|가\s*누구(?:야|예요)?)?|비고(?:는|도)?|(?:전체|모든)\s*(?:일지|상담\s*기록)(?:\s*보여줘)?|최근\s*(?:상담|일지)(?:은|는|\s*내용)?|(?:총\s*)?몇\s*건(?:이야|이에요|인가요)?|(?:어제|오늘|\d{1,2}월\s*\d{1,2}일)(?:\s*(?:상담|일지|기록))?(?:은|는|도)?)$/);
+ const explicit=/(?:상담\s*(?:내용|기록|일지|내역)|접촉\s*(?:기록|일지|내역)|(?:최근|마지막|전체)\s*상담|(?:담당자|비고)(?:는|가|도|\s|$)|일지|무슨\s*(?:얘기|이야기|상담)|(?:상담|접촉)\s*(?:총\s*)?몇\s*건)/;
+ if(!explicit.test(q)&&!(follow&&prior))return null;
+ if(!follow&&!/(?:상담|접촉|일지|담당자|비고)/.test(q))return null;
+ if(/(?:관계|연결|친분|가족|소개|라운지|설명회|예약|갤러리|투어)/.test(q))return null;
+ const datePattern=/(20\d{2})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일|(20\d{2})-(\d{1,2})-(\d{1,2})|(\d{1,2})\s*월\s*(\d{1,2})\s*일|어제|오늘|그제/g;
+ const dates=[...q.matchAll(datePattern)];
+ if(dates.length>1||/지난\s*(?:주|달)|이번\s*(?:주|달)|다음\s*(?:주|달)|부터|까지|이후|이전|제외|빼고|포함|요약|정리해서|추측|비교|성향|분담금|사람들|누구누구/.test(q))
+  return {error:'일지는 이름별로 전체, 최근 또는 날짜 하루를 확인할 수 있어요.'};
+ let day='';
+ if(dates.length){
+  const d=dates[0], date=(y,m,v)=>rcAssistDate(y+'-'+String(m).padStart(2,'0')+'-'+String(v).padStart(2,'0'));
+  day=d[1]?date(d[1],d[2],d[3]):d[4]?date(d[4],d[5],d[6]):d[7]?date(today.slice(0,4),d[7],d[8]):rcAssistShift(today,d[0]==='어제'?-1:d[0]==='그제'?-2:0);
+  if(!day||day>today)return {error:'이미 지난 날짜나 오늘 날짜로 다시 적어 주세요.'};
+ }
+ if(/담당자/.test(q)&&/비고/.test(q))return {error:'담당자와 비고는 한 가지씩 물어봐 주세요.'};
+ const mode=/담당자/.test(q)?'manager':/비고/.test(q)?'note':/몇\s*건/.test(q)?'count':/전체|모든/.test(q)?'all':'latest';
+ const previous=follow?prior:null;
+ if(!day&&previous&&mode==='count')day=previous.day;
+ let subject=q.replace(datePattern,' ').replace(/(?:상담|접촉)\s*(?:내용|기록|일지|내역)|무슨\s*(?:얘기|이야기|상담)|최근|마지막|전체|모든|총\s*몇\s*건|몇\s*건|상담|접촉|일지|기록|담당자|비고/g,' ')
+  .replace(/(?:보여\s*줘|알려\s*줘|보여\s*주세요|알려\s*주세요|뭐였어|뭐야|누구야|누구예요|이야|이에요|인가요|했어|했는지|했나요)\s*$/,'')
+  .trim().replace(/\s*(?:은|는|의|도|이랑|하고)\s*$/,'').trim();
+ if(previous)subject='';
+ return {subject,prior:previous,mode,day};
+}
+function rqJournalUnit(raw){
+ const s=rcAssistCompact(raw).replace(/[‐‑–−]/g,'-');
+ const m=s.match(/^(\d{1,4})(?:동-?|-)(\d{1,5})호?$/);
+ return m?Number(m[1])+'-'+Number(m[2]):'';
+}
+function rqJournalRead(req, source){
+ const norm=rcAssistText, rows=source.rows||[], pool=source.people||[], id=x=>norm(x?.personId||x?.excelPersonId),
+ personName=x=>source.name(x?.name||x?.contactName||x?.owner), recordName=x=>source.name(x?.contactName||x?.name||x?.owner),
+ unit=x=>rqJournalUnit(x?.unit||x?.parcel), error=message=>({message});
+ const subject=norm(req.subject);
+ const who=subject.match(/^(?:(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?)(?:\s+([가-힣]{2,5}[A-Za-z]?(?:님|씨)?))?|([가-힣]{2,5}[A-Za-z]?(?:님|씨)?)(?:\s+(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?))?)$/u);
+ const name=who?source.name((who[2]||who[3]||'').replace(/(?:님|씨)$/,'')):'';
+ const lookupUnit=who?rqJournalUnit(who[1]||who[4]):'';
+ if(!req.prior&&!name&&!lookupUnit)return error('명부의 이름이나 동·호수를 함께 적어 주세요. 예: 김민서 101동 301호 최근 상담');
+ const pKey=p=>JSON.stringify([id(p),personName(p),unit(p)]);
+ const candidates=[...new Map(pool.map(p=>[pKey(p),p])).values()];
+ const hits=req.prior?candidates.filter(p=>pKey(p)===req.prior.key):candidates.filter(p=>(!name||name===personName(p))&&(!lookupUnit||lookupUnit===unit(p)));
+ if(!hits.length)return error(req.prior?'앞에서 본 사람을 현재 명부에서 다시 확인하지 못했어요.':'선택한 현장의 최신 명부에 일치하는 사람이 없어요.');
+ if(hits.length>1)return error('일치하는 사람이 여러 명이에요. 이름과 동·호수를 함께 확인해 주세요.\n'+hits.slice(0,8).map(p=>personName(p)+' · '+(unit(p)||'동·호수 미등록')).join('\n'));
+ const p=hits[0], nm=personName(p), u=unit(p), pid=id(p);
+ if(!nm)return error('해당 명부 행의 이름이 확인되지 않아 일지를 연결하지 않았어요.');
+ const chosen={key:pKey(p),day:req.day}, label=nm+(u?' · '+u.replace('-','동 ')+'호':'');
+ if(req.mode==='note'||req.mode==='manager'){
+  const answer=req.mode==='manager'?norm(p.manager||p.assignee||p.author):
+    [...new Set([norm(p.note),norm(p.specialNote),norm(p.memo)].filter(Boolean))].join('\n');
+  return {chosen,label,title:req.mode==='manager'?'담당자':'명부 비고',answer:answer||'최신 명부에 등록된 내용이 없어요.',source:'최신 명부'};
+ }
+ const samePair=candidates.filter(x=>personName(x)===nm&&unit(x)===u).length===1;
+ const good=new Map();
+ for(const r of rows){
+  const date=rcAssistDate(norm(r.date).slice(0,10));
+  if(!date||date>source.today||(req.day&&date!==req.day)||recordName(r)!==nm)continue;
+  const rid=id(r),ru=unit(r);
+  if(rid&&pid&&rid!==pid)continue;
+  if(ru&&u&&ru!==u)continue;
+  if(!(pid&&rid===pid)&&!(u&&ru===u&&samePair))continue;
+  const body=norm(r.text||r.note||r.content||r.summary||r.memo);
+  if(!body)continue;
+  const key=date+'|'+body.replace(/\s+/g,' ');
+  if(!good.has(key))good.set(key,{date,original:body,name:nm,unit:u,author:norm(r.author||r.manager),category:'기록'});
+ }
+ const found=[...good.values()].sort((a,b)=>b.date.localeCompare(a.date));
+ return {chosen,label,title:req.day||'상담 일지',found,mode:req.mode,
+  answer:found.length?'확인된 일지 '+found.length+'건'+(!req.day?' · 최근 '+found[0].date:''):'연결된 일지에서 확인한 기록이 없어요. 실제 접촉이 없었다는 뜻은 아니에요.',source:'선택한 현장 · 명부와 일치하는 상담 일지'};
+}
+
 function rcInstallQuestionView(body,site,chartProvider,router){
  const h=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt)el.textContent=txt;return el;};
  const button=(txt,cls)=>{const el=h('button',cls,txt);el.type='button';return el;};
@@ -21867,7 +22159,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  const answerBox=h('section','rq-nureongi-answer'),results=h('div','rq-results');results.setAttribute('aria-live','polite');results.setAttribute('aria-label','답변');
  answerBox.append(h('h3','rq-nureongi-label','답변'),results);
  section.append(digest,h('h3','rq-nureongi-label','질문'),form,answerBox);body.replaceChildren(section);
- let turn=0,lastFilter='';
+ let turn=0,lastFilter='',lastSchedule=null,lastWeather=null,lastJournal=null;
  const allowed=()=>!dashboardGuestReadOnly()&&!guestViewerMode&&!guestMode&&rcAdmin();
  const unitLabel=u=>String(u||'').replace(/^(\d+)[-‐–](\d+)$/,'$1동 $2호');
  const who=p=>p.name+(p.unit?' ('+unitLabel(p.unit)+')':'');
@@ -21929,24 +22221,11 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  const paragraph=t=>h('p','rq-line',t);
  function plain(answer){
   results.replaceChildren(title(answer.title),paragraph(answer.answer));
-  if(answer.url){
-   const link=h('a','rq-source',answer.source);
-   link.href=answer.url;link.target='_blank';link.rel='noopener noreferrer';results.append(link);
-  }else if(answer.source)results.append(h('small','rq-source',answer.source));
- }
- function offerAI(question,identity,request){
-  const ask=button('일반 AI로 답변','rq-go rq-ai-go');
-  const note=h('small','rq-ai-note','누르면 이 질문만 AI로 보내요. API 사용료가 들 수 있어요.');
-  results.append(ask,note);
-  const still=()=>allowed()&&request===turn&&!section.hidden&&section.isConnected&&identity===window.dashboardPasswordAccess?.identity()&&input.value.trim()===question;
-  ask.onclick=async()=>{
-   if(!still())return;
-   ask.disabled=true;results.replaceChildren(paragraph('일반 AI 답변을 기다리고 있어요.'));
-   try{
-    const answer=await rcGeneralQuestionRequest(question,identity);
-    if(still())plain({title:'일반 AI 답변',answer,source:'현장 자료는 사용하지 않았어요.'});
-   }catch(error){if(still())results.replaceChildren(paragraph(error.message||'일반 AI에 연결하지 못했어요.'));}
-  };
+  for(const item of answer.links||(answer.url?[answer]:[])){
+   const link=h('a','rq-source',item.source);
+   link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';results.append(link);
+  }
+  if(answer.source&&!answer.url)results.append(h('small','rq-source',answer.source));
  }
  const evidenceText=e=>[who(e.a)+' ↔ '+who(e.b)+' · '+e.type,e.evidence.date,e.evidence.source].filter(Boolean).join(' · ');
  const maskRecord=t=>String(t||'').replace(/\b01[016789][\s.-]*\d{3,4}[\s.-]*\d{4}\b/g,'[연락처 숨김]').replace(/\b\d{6}[- ]\d{7}\b/g,'[식별번호 숨김]').trim();
@@ -21989,19 +22268,22 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   return list;
  }
  function scheduleCard(range,response,today){
-  const local=activeScheduleEvents(site).filter(e=>e.date>=range.from&&e.date<=range.to&&scheduleStatus(e,today)!=='cancelled'&&!range.kinds.length).map(e=>({
+  const local=activeScheduleEvents(site).filter(e=>e.date>=range.from&&e.date<=range.to&&scheduleStatus(e,today)!=='cancelled'&&!range.kinds.length&&!range.attendance&&!range.at&&!range.onlyCount).map(e=>({
    kind:'site',date:e.date,time:rcAssistText(e.time||''),title:rcAssistText(e.label),state:scheduleStatusLabel(e)||'현장 일정',detail:rcAssistText(e.note||e.memo||'')
   }));
   const items=[...local,...response.items].sort((a,b)=>a.date.localeCompare(b.date)||rcAssistTime(a.time)-rcAssistTime(b.time));
   const box=h('section','rq-assist-section'),head=h('div','rq-assist-section-head');
-  head.append(h('strong','',range.label+' 일정'+(site?.name?' · '+site.name:'')),h('span','',items.length?items.length+'건':response.unavailable?'부분 확인':'0건'));
-  box.append(head,h('small','rq-assist-range',spanLabel(range)));
-  if(items.length)box.append(assistRows(items,'일정',item=>{
+  const filter=[range.at,rqCalendarStatusNames[range.attendance]].filter(Boolean).join(' · ');
+  const count=range.onlyCount?items.length+'팀 · '+items.reduce((n,x)=>n+(x.people||1),0)+'명':items.length+'건';
+  head.append(h('strong','',range.label+' 일정'+(site?.name?' · '+site.name:'')+(filter?' · '+filter:'')),h('span','',items.length?count:response.unavailable?'부분 확인':count));
+  box.append(head,h('small','rq-assist-range',spanLabel(range)+' · '+(range.onlyCount?'캘린더 예약 인원 기준':'현장 일정·캘린더')));
+  if(range.attendance==='pending')box.append(h('small','rq-assist-warning','아직 참석 여부가 기록되지 않았다는 뜻이에요. 실제 불참으로 보지 않아요.'));
+  if(items.length&&!range.onlyCount)box.append(assistRows(items,'일정',item=>{
    const btn=button('','rq-assist-row');btn.append(h('span','rq-assist-dot'),h('strong','',item.title),h('small','',[
     range.from===range.to?'':item.date.slice(5),item.time,item.name,item.state].filter(Boolean).join(' · ')));
    btn.onclick=()=>showScheduleRecord(item);return btn;
   }));
-  else box.append(paragraph(response.unavailable?'확인된 현장 일정은 없지만 캘린더 예약은 조회하지 못했어요.':'이 기간에 등록된 일정이 없어요.'));
+  else if(!items.length)box.append(paragraph(response.unavailable?'캘린더 기록을 모두 읽지 못해 결과를 확정할 수 없어요.':'이 조건에 맞는 일정이 없어요.'));
   if(items.length&&response.unavailable)box.append(h('small','rq-assist-warning','캘린더 일부를 읽지 못해 확인된 일정만 표시했어요.'));
   return box;
  }
@@ -22136,15 +22418,58 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const route=router?rcNureongiRoute(typed,router.available):null;
   if(route?.error){draw({message:route.error});return;}
   if(route?.site&&route.site!==site){router.switchTo(route.site,typed);return;}
-  const raw=route?.question||typed;
-  const quick=rcQuestionGlossary(raw);if(quick){lastFilter='';plain(quick);return;}
-  const own=rcAssistIntent(raw,rcAssistToday(),site?.name||'');
+  const raw=route?.question||typed,previousJournal=lastJournal;
+  lastJournal=null;
+  const everyday=rqLocalEveryday(raw);
+  if(everyday){lastFilter='';lastSchedule=null;lastWeather=null;plain(everyday);return;}
+  const weather=rqForecastIntent(raw,site,lastWeather);
+  if(weather){
+   lastFilter='';lastSchedule=null;
+   if(!weather.error)lastWeather=weather;
+   results.replaceChildren(paragraph('공개 예보를 확인 중이에요.'));
+   const answer=await rqAskWeather(weather);
+   if(request===turn&&live(identity))plain(answer);
+   return;
+  }
+  lastWeather=null;
+  const metric=rcProjectMetric(raw,site);
+  const glossary=rcQuestionGlossary(raw);
+  const quick=route?(metric||glossary):(glossary||metric);
+  if(quick){lastFilter='';lastSchedule=null;plain(quick);return;}
+  const todayForQuestion=rcAssistToday();
+  const lookup=rqJournalIntent(raw,route?null:previousJournal,todayForQuestion);
+  lastJournal=null;
+  if(lookup){
+   lastFilter='';lastSchedule=null;
+   if(lookup.error||!site){draw({message:lookup.error||'먼저 엑셀 명부가 연결된 현장을 선택해 주세요.'});return;}
+   try{
+    const stats=smExcel(site), people=Array.isArray(stats?.people)?[...stats.people,...(stats.nonMembers?.people||[])]:[...(site.ownerRoster||[]),...(stats?.nonMembers?.people||[])];
+    const hit=rqJournalRead(lookup,{people:people.map(p=>typeof p==='string'?{name:p}:p),rows:/^(?:note|manager)$/.test(lookup.mode)?[]:rcReportRows(site),name:rcJournalName,today:todayForQuestion});
+    if(hit.message){draw(hit);return;}
+    lastJournal=hit.chosen;
+    results.replaceChildren(title(hit.label+' · '+hit.title),paragraph(maskRecord(hit.answer)));
+    if(hit.mode!=='count'&&hit.found?.length){
+     const recent=hit.found.filter(x=>x.date===hit.found[0].date),shown=lookup.mode==='latest'&&!lookup.day?recent:hit.found;
+     const render=(r,excerpt)=>{const label=[r.date,r.author].filter(Boolean).join(' · ');return fold(label,[paragraph((excerpt?maskRecord(r.original).slice(0,500)+(r.original.length>500?'…':''):maskRecord(r.original))),...(excerpt&&r.original.length>500?[fold('원문 전체',[paragraph(maskRecord(r.original))])]:[])]);};
+     for(const r of shown.slice(0,3)){const visible=render(r,true);visible.open=true;results.append(visible);}
+     const more=shown.slice(3);
+     for(let i=0;i<more.length;i+=25)results.append(fold('일지 '+(i+4)+'~'+(Math.min(i+25,more.length)+3)+'번째',more.slice(i,i+25).map(r=>render(r,false))));
+    }
+    results.append(h('small','rq-source',hit.source));
+   }catch{draw({message:'명부 또는 일지를 읽지 못했어요. 결과를 추측하지 않았어요.'});}
+   return;
+  }
+  const follow=rcCalendarFollowup(raw,lastSchedule,todayForQuestion,site?.name||'');
+  const own=follow||rcAssistIntent(raw,todayForQuestion,site?.name||'');
   if(own){
    lastFilter='';
    if(own.error){draw({message:own.error});return;}
+   if(own.showSchedule&&site)lastSchedule=own;
+   else lastSchedule=null;
    await assistantAnswer(results,own,identity,()=>request===turn&&live(identity));
    return;
   }
+  lastSchedule=null;
   const step=rcQuestionFollowup(raw,lastFilter);
   if(step.error){draw({message:step.error});return;}
   const question=step.effective;
@@ -22156,11 +22481,19 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   try{
    const direct=rcQuestionSiteAnswer(question,site,projectProgressFor);
    if(direct){plain(direct);return;}
+   if(!step.follow&&/최고\s*(?:층|높이)|건축물\s*높이|높이\s*(?:상한|제한)|몇\s*(?:미터|층|세대)|용적률|건폐율|신축\s*세대|구역\s*면적|연면적/.test(question)
+     &&!/참석|관계|지인|누구랑|연결|담당자/.test(question)){
+    draw({message:'사업현황 질문이에요. 이 문장으로는 확인된 자료에서 답을 찾지 못했어요. 예: 현장 이름 + 최고 높이 또는 신축세대'});return;
+   }
+   const topic=!route&&!step.follow?rqPublicTopic(question):null;
+   if(topic){
+    results.replaceChildren(paragraph('공개 문서를 확인 중이에요.'));
+    const answer=await rqReadTopic(topic);
+    if(request===turn&&live(identity))plain(answer);return;
+   }
    const internal=step.follow||/라운지|설명회|관계(?:도|선)?|친분|가족|연결|명부|일지|오드리|멤버|회원|모임|우호|동호수|소유주|담당자|일정|스케줄|캘린더|예약|투어|갤러리|챙길\s*일|후속\s*업무|\d{1,2}\s*단지|\d{2,4}\s*(?:동|-\s*\d{2,5})|우리\s*현장|단지\s*내|내부\s*(?:살|거주)/.test(question);
    if(!site){
-    if(!route&&!internal&&generalQuestionSafe(question)){
-     draw({message:'이 질문은 일반 AI로 답변할 수 있어요.'});offerAI(question,identity,request);
-    }else draw({message:internal?'현장 자료를 보려면 먼저 현장을 선택해 주세요.':'이 질문은 일반 AI로 보내지 않았어요.'});
+    draw({message:internal?'현장 자료를 보려면 먼저 현장을 선택해 주세요.':'연결된 자료에서 답을 확인하지 못했어요. 외부 AI로 질문을 보내지 않았어요.'});
     return;
    }
    const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -22169,9 +22502,8 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const source={siteName:site.name,today,chart:chartProvider(),stats,roster:site.ownerRoster,rows,name:rcJournalName,match:rcJournalMatcher,nodeId:rcIdentityId};
    const first=rcQuestionEngine(question,source);
    if(!first.calendarYear){
-    if(first.message&&!route&&!internal&&generalQuestionSafe(question)){
-     draw({message:'이 질문은 일반 AI로 답변할 수 있어요.'});
-     offerAI(question,identity,request);
+    if(first.message&&!route&&!internal){
+     draw({message:'연결된 자료에서 답을 확인하지 못했어요. 외부 AI로 질문을 보내지 않았어요.'});
     }else complete(first);
     return;
    }
@@ -70898,7 +71230,7 @@ html body .rc-assist-dialog.ux-modal{width:min(760px,calc(100vw - 22px))!importa
 html body #rcAssistantFloat#rcAssistantFloat{
  inset:0 auto auto 0!important;box-sizing:border-box!important;min-width:0!important;min-height:0!important;margin:0!important;
  padding:0!important;border:0!important;border-radius:50%!important;background:transparent!important;box-shadow:none!important;
- transition:none!important;animation:none!important;will-change:transform;
+ transition:none!important;animation:none!important;transform:none!important;touch-action:none!important;-webkit-touch-callout:none;
 }
 html body #rcAssistantFloat svg{display:block;inline-size:100%;block-size:100%;filter:drop-shadow(0 2px 4px #17112350)}
 @media(max-width:820px){
