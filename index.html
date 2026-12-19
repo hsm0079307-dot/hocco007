@@ -21546,8 +21546,20 @@ function generalQuestionSafe(value){
 }
 const RQ_LAW_URL='https://www.law.go.kr/lsLinkCommonInfo.do?chrClsCd=010202&lsJoLnkSeq=1029441215';
 const RQ_LAW_LABEL='도시 및 주거환경정비법 제2조';
+function rcQuestionQuickAnswer(q){
+ const polite='(?:는|은|가뭐야|가뭔가요|가뭐예요|가어떻게돼|가어떻게되나요|가어떻게돼요|알려줘|알려주세요|설명해줘|설명해주세요|어떻게돼)?';
+ if(new RegExp('^(?:일반적인|일반)?(?:주택)?(재개발|재건축)(?:사업)?(?:의)?(?:추진|시행|진행)?(?:절차|순서|과정|단계)'+polite+'$').test(q)){
+  const rebuild=q.includes('재건축'), name=rebuild?'재건축':'재개발';
+  return {title:name+' 절차',answer:'일반적인 조합 방식은 정비계획 수립·정비구역 지정 → 추진위원회·조합 설립 → 사업시행계획인가 → 분양신청 → 관리처분계획인가 → 이주·철거·착공 → 준공·입주 → 이전고시·청산 순으로 진행돼요. 공공·신탁 방식은 사업시행자 지정 등 앞 단계가 달라질 수 있어요.',source:'서울시 정비사업 정보몽땅 · '+name+' 절차',url:'https://cleanup.seoul.go.kr/cleanup/view/'+(rebuild?'rebuild':'redevelop')+'.do'};
+ }
+ if(/^(?:정비사업(?:에서|의))?(?:신탁사(?:업)?|신탁업자|신탁방식|신탁시행(?:방식)?|신탁방식정비사업)(?:의)?(?:(?:정의|뜻|개념|역할|의미)(?:는|이뭐야|가뭐야|알려줘|알려주세요|설명해줘)?|(?:이|가|은|는)?(?:뭐야|뭐예요|뭐지|뭔가요|무슨뜻이야)|이란|란)?$/.test(q)){
+  return {title:'정비사업에서 신탁사란?',answer:'신탁사는 재개발·재건축에서 요건을 갖춰 사업시행자로 지정되거나, 법이 정한 경우 사업대행자로 참여할 수 있는 회사예요. 쉽게 말하면 공사하는 시공사와 달리 정비사업을 추진하는 쪽이에요. 구체적인 역할과 신탁보수는 지정 내용과 약정에 따라 확인해야 해요.',source:'국가법령정보센터 · 도시 및 주거환경정비법 제27·28조',url:'https://www.law.go.kr/LSW/lsLinkProc.do?ancYd=20180711&joNo=002700000%5E002800000&lsClsCd=L&lsId=2061539&mode=4'};
+ }
+ return null;
+}
 function rcQuestionGlossary(value){
  const q=String(value||'').normalize('NFKC').replace(/\s/g,'').replace(/[?？.!。!~]+$/g,'');
+ const quick=rcQuestionQuickAnswer(q);if(quick)return quick;
  const definitions={
   '재개발': ['재개발','낡은 건물이 모여 있고 도로 같은 기반시설도 부족한 지역을 정비해 주거환경을 개선하는 사업이에요. 상업·공업지역 등의 도시 기능이나 상권을 살리는 사업도 포함돼요.'],
   '재건축': ['재건축','도로 등 정비기반시설은 비교적 양호하지만 낡은 공동주택이 밀집한 지역에서 주거환경을 개선하는 사업이에요.'],
@@ -21639,6 +21651,17 @@ function rcAssistOpenFloating(){
  const selected=currentDetailId==null?null:ownSites.find(s=>String(s.id)===String(currentDetailId))||null;
  const host=document.createElement('div');host.className='rq-scope';
  const modal=uxModal('누렁이',host);modal.dialog.classList.add('rc-assist-dialog');
+ const overlay=modal.dialog.parentElement;overlay.classList.add('rc-nureongi-overlay');
+ const vv=window.visualViewport;
+ const sync=()=>{
+  if(!matchMedia('(max-width:820px)').matches)return;
+  const w=Math.min(document.documentElement.clientWidth,vv?.width||innerWidth), h=vv?.height||innerHeight;
+  overlay.style.setProperty('--rq-visible-w',w+'px');overlay.style.setProperty('--rq-visible-h',h+'px');
+  overlay.style.setProperty('--rq-visible-x',(vv?.offsetLeft||0)+'px');overlay.style.setProperty('--rq-visible-y',(vv?.offsetTop||0)+'px');
+ };
+ let frame=0;const resize=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;sync();})};
+ sync();window.addEventListener('resize',resize,{passive:true});vv?.addEventListener('resize',resize,{passive:true});vv?.addEventListener('scroll',resize,{passive:true});
+ modal.setOnClose(()=>{cancelAnimationFrame(frame);window.removeEventListener('resize',resize);vv?.removeEventListener('resize',resize);vv?.removeEventListener('scroll',resize);});
  const heading=modal.dialog.querySelector('.ux-modal-head h2'),avatar=document.createElement('span');
  avatar.className='rq-assist-avatar';avatar.setAttribute('aria-hidden','true');avatar.innerHTML=rcNureongiIcon;heading?.prepend(avatar);
  const view=document.createElement('div'),chooser=document.createElement('select'),blank=document.createElement('option'),picker=document.createElement('details'),legend=document.createElement('summary');
@@ -21660,27 +21683,38 @@ function rcAssistFloat(){
  btn.setAttribute('aria-label','누렁이 열기 · 끌어서 이동');btn.title='누렁이 · 끌어서 이동';
  btn.innerHTML=rcNureongiIcon;
  document.body.append(btn);
- let spot={x:1,y:.84},drag=null,suppressClick=false;
+ let spot={x:1,y:.84},drag=null,suppressClick=false,frame=0;
  try{const raw=JSON.parse(localStorage.getItem(rcAssistPositionKey)||'null');if(raw&&[raw.x,raw.y].every(n=>typeof n==='number'&&n>=0&&n<=1))spot=raw;}catch{}
- const bounds=()=>({x:Math.max(1,innerWidth-72),y:Math.max(1,innerHeight-88)});
+ const vv=window.visualViewport;
+ const bounds=()=>{
+  const w=vv?.width||document.documentElement.clientWidth,h=vv?.height||innerHeight;
+  return {left:(vv?.offsetLeft||0)+8,top:(vv?.offsetTop||0)+8,x:Math.max(1,w-btn.offsetWidth-16),y:Math.max(1,h-btn.offsetHeight-16)};
+ };
  const clamp=n=>Math.max(0,Math.min(1,n));
- const set=()=>{const b=bounds();btn.style.left=(8+spot.x*b.x)+'px';btn.style.top=(8+spot.y*b.y)+'px';};
+ const paint=()=>{const b=bounds();btn.style.transform='translate3d('+(b.left+spot.x*b.x)+'px,'+(b.top+spot.y*b.y)+'px,0)';};
+ const set=()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;paint();});};
  const save=()=>{try{localStorage.setItem(rcAssistPositionKey,JSON.stringify(spot));}catch{}};
- set();window.addEventListener('resize',set);
+ paint();window.addEventListener('resize',set,{passive:true});vv?.addEventListener('resize',set,{passive:true});vv?.addEventListener('scroll',set,{passive:true});
  btn.addEventListener('pointerdown',e=>{
   if(!e.isPrimary||e.button!==0)return;
-  suppressClick=false;drag={id:e.pointerId,x:e.clientX,y:e.clientY,from:{...spot},moved:false};
+  const r=btn.getBoundingClientRect();suppressClick=false;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,grabX:e.clientX-r.left,grabY:e.clientY-r.top,moved:false};
   try{btn.setPointerCapture(e.pointerId);}catch{}
  });
- btn.addEventListener('pointermove',e=>{
+ const move=e=>{
   if(!drag||e.pointerId!==drag.id)return;
-  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
-  if(!drag.moved&&Math.hypot(dx,dy)<7)return;
-  drag.moved=true;const b=bounds();spot={x:clamp(drag.from.x+dx/b.x),y:clamp(drag.from.y+dy/b.y)};set();
- });
- const finish=e=>{if(!drag||e.pointerId!==drag.id)return;if(drag.moved){suppressClick=true;save();}drag=null;};
+  if(!drag.moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<4)return;
+  drag.moved=true;const b=bounds();
+  spot={x:clamp((e.clientX-drag.grabX-b.left)/b.x),y:clamp((e.clientY-drag.grabY-b.top)/b.y)};set();
+ };
+ btn.addEventListener('pointermove',move);
+ const finish=e=>{
+  if(!drag||e.pointerId!==drag.id)return;
+  if(e.type==='pointerup')move(e);
+  if(drag.moved){suppressClick=true;save();}drag=null;
+ };
  btn.addEventListener('pointerup',finish);btn.addEventListener('pointercancel',finish);btn.addEventListener('lostpointercapture',finish);
- btn.addEventListener('click',e=>{if(e.detail!==0&&suppressClick){suppressClick=false;return;}suppressClick=false;rcAssistOpenFloating();});
+ btn.addEventListener('click',e=>{if(suppressClick&&e.detail!==0){suppressClick=false;return;}suppressClick=false;rcAssistOpenFloating();});
  btn.addEventListener('keydown',e=>{
   const dir={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
   if(!dir)return;e.preventDefault();const b=bounds();spot={x:clamp(spot.x+dir[0]*18/b.x),y:clamp(spot.y+dir[1]*18/b.y)};set();save();
@@ -21701,9 +21735,9 @@ function rcAssistDate(s){
 const rcAssistToday=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 function rcAssistShift(s,days){const t=new Date(s+'T00:00:00Z');t.setUTCDate(t.getUTCDate()+days);return t.toISOString().slice(0,10);}
 function rcAssistIntent(question,today,siteName){
- const q=rcAssistText(question), compact=rcAssistCompact(q);
+ const q=rcAssistText(question), compact=rcAssistCompact(q).replace(/금일|당일/g,'오늘').replace(/익일/g,'내일').replace(/(?:예약|예정)(?:자|인원)(?:명단|목록)?/g,'예약');
  const tasks=/(?:챙길일|할일|후속업무|후속조치|연락할일|보내기로한|다시연락하기로한|해야할일|남은약속)/.test(compact);
- const request=/일정|캘린더|스케줄/.test(compact)||/^(?:(?:목동)?\d{1,2}단지)?(?:오늘|내일|모레|이번주|다음주)?(?:라운지|갤러리|투어)(?:예약|예정)(?:현황|있어|누구|알려줘|보여줘|는|이야|야)?[?!？]*$/.test(compact);
+ const request=/일정|캘린더|스케줄|(?:라운지|갤러리|투어)(?:예약|예정)/.test(compact)||/^(?:(?:목동)?\d{1,2}단지)?(?:오늘|내일|모레|이번주|다음주)?(?:라운지|갤러리|투어)(?:예약|예정)(?:현황|있어|누구|알려줘|보여줘|는|이야|야)?[?!？]*$/.test(compact);
  if(!tasks&&(!request||/(?:갔|다녀|참석자|출석|참석했|실제참석|취소해|잡아줘|예약해|추가해|삭제해|변경해|누구랑|연결된|그중)/.test(compact)))return null;
  const site=compact.match(/(?:목동)?(\d{1,2})단지/), actual=rcAssistCompact(siteName).match(/(?:^|\D)(\d{1,2})단지/);
  if(site&&(!actual||+site[1]!==+actual[1]))return {error:'먼저 '+site[1]+'단지 현장을 연 뒤 질문해 주세요.'};
@@ -21726,7 +21760,7 @@ function rcAssistIntent(question,today,siteName){
   from=rcAssistShift(today,-((weekday+6)%7)+(label==='다음 주'?7:0));to=rcAssistShift(from,6);
  }else if(/\d+일|\d+월|\d+년/.test(compact))return {error:'월과 일을 함께 적어 주세요. 예: 12월 18일'};
  const desc=compact.replace(/(?:목동)?\d{1,2}단지|20\d{2}-\d{1,2}-\d{1,2}|(?:20\d{2}년)?\d{1,2}월\d{1,2}일|\d{1,2}\/\d{1,2}/g,'')
-  .replace(/선택한|우리|이현장|오늘|내일|모레|이번주|다음주|챙겨야할일|챙길일|해야할일|할일|후속업무|후속조치|연락할일|보내기로한|다시연락하기로한|남은약속|일정표|일정|캘린더|스케줄|라운지|갤러리|투어|예약|예정|현황|등록된|있는|있어|있나요|뭐가|뭐야|어떤게|보여줘|알려주세요|알려줘|확인해줘|확인|다보여줘|다알려줘|누구야|누구|그리고|하고|및|만|이야|이요|야|은|는|을|를|이|를|에|가|도|다|[?!？.·,]/g,'');
+  .replace(/선택한|우리|이현장|오늘|내일|모레|이번주|다음주|챙겨야할일|챙길일|해야할일|할일|후속업무|후속조치|연락할일|보내기로한|다시연락하기로한|남은약속|일정표|일정|캘린더|스케줄|라운지|갤러리|투어|예약|예정|현황|명단|목록|등록된|있는|있어|있나요|뭐가|뭐야|어떤게|보여줘|알려주세요|알려줘|확인해줘|확인|다보여줘|다알려줘|누구야|누구|그리고|하고|및|만|이야|이요|야|은|는|을|를|이|를|에|가|도|다|[?!？.·,]/g,'');
  if(desc)return {error:'선택 현장의 날짜와 일정 종류까지만 확인할 수 있어요. 담당자별·개인별 조건은 아직 연결되지 않았어요.'};
  const kinds=[['라운지','lounge'],['갤러리','gallery'],['투어','tour']].filter(([k])=>compact.includes(k)).map(([,k])=>k);
  return {from,to,label,showSchedule:request||/챙길일|할일/.test(compact),showTasks:tasks,kinds};
@@ -22103,6 +22137,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(route?.error){draw({message:route.error});return;}
   if(route?.site&&route.site!==site){router.switchTo(route.site,typed);return;}
   const raw=route?.question||typed;
+  const quick=rcQuestionGlossary(raw);if(quick){lastFilter='';plain(quick);return;}
   const own=rcAssistIntent(raw,rcAssistToday(),site?.name||'');
   if(own){
    lastFilter='';
@@ -22119,12 +22154,13 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    draw(result,Boolean(!result.message&&result.criteria&&result.checkState!=='unavailable'));
   };
   try{
-   const direct=rcQuestionGlossary(question)||rcQuestionSiteAnswer(question,site,projectProgressFor);
+   const direct=rcQuestionSiteAnswer(question,site,projectProgressFor);
    if(direct){plain(direct);return;}
    const internal=step.follow||/라운지|설명회|관계(?:도|선)?|친분|가족|연결|명부|일지|오드리|멤버|회원|모임|우호|동호수|소유주|담당자|일정|스케줄|캘린더|예약|투어|갤러리|챙길\s*일|후속\s*업무|\d{1,2}\s*단지|\d{2,4}\s*(?:동|-\s*\d{2,5})|우리\s*현장|단지\s*내|내부\s*(?:살|거주)/.test(question);
    if(!site){
-    draw({message:internal?'현장 자료를 보려면 먼저 현장을 선택해 주세요.':'등록된 사업용어에서 답을 찾지 못했어요.'});
-    if(!route&&!internal&&generalQuestionSafe(question))offerAI(question,identity,request);
+    if(!route&&!internal&&generalQuestionSafe(question)){
+     draw({message:'이 질문은 일반 AI로 답변할 수 있어요.'});offerAI(question,identity,request);
+    }else draw({message:internal?'현장 자료를 보려면 먼저 현장을 선택해 주세요.':'이 질문은 일반 AI로 보내지 않았어요.'});
     return;
    }
    const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -22134,7 +22170,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const first=rcQuestionEngine(question,source);
    if(!first.calendarYear){
     if(first.message&&!route&&!internal&&generalQuestionSafe(question)){
-     draw({message:'등록된 사업용어에서 답을 찾지 못했어요.'});
+     draw({message:'이 질문은 일반 AI로 답변할 수 있어요.'});
      offerAI(question,identity,request);
     }else complete(first);
     return;
@@ -70857,5 +70893,35 @@ html body .rc-assist-dialog.ux-modal{width:min(760px,calc(100vw - 22px))!importa
  html body .rc-assist-dialog.ux-modal{width:calc(100vw - 16px)!important;max-height:calc(100dvh - 20px)!important;padding:12px!important}
  .rc-assist-dialog .rq-site-panel textarea{min-height:116px!important}
  .rc-assist-dialog .rq-nureongi-answer .rq-results,.rc-assist-dialog .rq-nureongi-answer .rq-results:empty{min-height:clamp(158px,26dvh,235px)}
+}
+
+html body #rcAssistantFloat#rcAssistantFloat{
+ inset:0 auto auto 0!important;box-sizing:border-box!important;min-width:0!important;min-height:0!important;margin:0!important;
+ padding:0!important;border:0!important;border-radius:50%!important;background:transparent!important;box-shadow:none!important;
+ transition:none!important;animation:none!important;will-change:transform;
+}
+html body #rcAssistantFloat svg{display:block;inline-size:100%;block-size:100%;filter:drop-shadow(0 2px 4px #17112350)}
+@media(max-width:820px){
+ html body #rcAssistantFloat#rcAssistantFloat{width:44px!important;height:44px!important}
+ html body .ux-overlay.rc-nureongi-overlay{
+  box-sizing:border-box!important;inset:auto!important;left:var(--rq-visible-x,0px)!important;top:var(--rq-visible-y,0px)!important;
+  width:var(--rq-visible-w,100%)!important;height:var(--rq-visible-h,100dvh)!important;padding:9px 10px!important;overflow:hidden!important;
+ }
+ html body .rc-nureongi-overlay>.rc-assist-dialog.ux-modal{
+  box-sizing:border-box!important;min-width:0!important;width:min(100%,480px)!important;max-width:100%!important;
+  max-height:100%!important;flex:0 1 auto!important;padding:10px!important;overflow-x:hidden!important;margin:0!important;
+ }
+ .rc-nureongi-overlay .ux-modal-head{margin:0 0 7px!important;padding-block:0 5px!important}
+ .rc-nureongi-overlay .ux-modal-head h2{font-size:17px!important;gap:7px!important}
+ .rc-nureongi-overlay .ux-modal-head .rq-assist-avatar{width:32px;height:32px;flex-basis:32px}
+ .rc-nureongi-overlay .rq-assist-digest:not([hidden]){margin:0 0 6px}
+ .rc-nureongi-overlay .rq-assist-today>summary{padding:5px 7px;font-size:.84rem}
+ .rc-nureongi-overlay .rq-nureongi-label{margin:5px 0 4px!important;font-size:.85rem!important}
+ .rc-nureongi-overlay .rc-assist-dialog .rq-site-panel .rq-search{gap:4px!important;margin:0 0 5px!important}
+ .rc-nureongi-overlay .rc-assist-dialog .rq-site-panel textarea{height:68px!important;min-height:68px!important;font-size:16px!important;padding:8px!important}
+ .rc-nureongi-overlay :is(.rq-scope,.rq-panel,.rq-search,.rq-nureongi-answer,.rq-results,.rq-visual){min-width:0!important;max-width:100%!important;box-sizing:border-box!important}
+ .rc-nureongi-overlay .rq-nureongi-answer .rq-results,.rc-nureongi-overlay .rq-nureongi-answer .rq-results:empty{min-height:86px;padding:9px!important;margin:0!important}
+ .rc-nureongi-overlay .rq-scope .rq-scroller svg{width:100%!important;min-width:0!important;height:auto!important}
+ .rc-nureongi-overlay .rq-scope .rq-fold summary{color:var(--text-main)!important}
 }
 </style>
