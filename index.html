@@ -22191,12 +22191,44 @@ function rqSearchMonth(today, offset){
  const first=new Date(Date.UTC(y,m-1+offset,1)), last=new Date(Date.UTC(y,m+offset,0));
  return {from:first.toISOString().slice(0,10),to:last.toISOString().slice(0,10)};
 }
+const rqWeekdays={일:0,월:1,화:2,수:3,목:4,금:5,토:6};
+function rqWeekDate(scope,name,today){
+ const week=new Date(today+'T00:00:00Z').getUTCDay(),day=rqWeekdays[name];
+ const forward=(day-week+7)%7,back=(week-day+7)%7;
+ if(scope==='이번주'||scope==='다음주'||scope==='담주'||scope==='지난주'||scope==='저번주'){
+  const mon=(week+6)%7, target=(day+6)%7,offset=/다음주|담주/.test(scope)?7:scope==='이번주'?0:-7;
+  return rcAssistShift(today,offset+target-mon);
+ }
+ if(scope==='지난'||scope==='저번')return rcAssistShift(today,-(back||7));
+ if(scope==='다음'||scope==='오는'||scope==='담')return rcAssistShift(today,forward||7);
+ return rcAssistShift(today,forward);
+}
+const rqWeekPattern=String.raw`(?:(이번\s*주|다음\s*주|지난\s*주|저번\s*주|이번|다음|지난|저번|오는|담\s*주|담)\s*)?([월화수목금토일])(?:요(?:일)?|욜)(?:날)?(?=$|[\s?!？.,。~～∼–)]|(?:부터|까지|이랑|랑|하고|와|과|에는|에|은|는|도|라운지|갤러리|투어|일정))`;
+function rqDayOfMonth(d,today,lookBack){
+ const [year,month]=today.split('-').map(Number);
+ for(let i=0;i<2;i++){
+  const base=new Date(Date.UTC(year,month-1+i*(lookBack?-1:1),d));
+  const iso=base.toISOString().slice(0,10);
+  if(base.getUTCDate()===d&&(lookBack?iso<=today:iso>=today))return iso;
+ }
+ return '';
+}
 function rqSearchPeriod(raw,today){
  let history=raw.match(/최근\s*(\d{1,2})\s*일(?:간)?/);
  if(history){const n=+history[1];return n>=1&&n<=90?{text:history[0],from:rcAssistShift(today,1-n),to:today}:{error:'최근 1~90일 사이에서 골라 주세요.'};}
- const hits=[...raw.matchAll(/(?:이번|지난|저번|다음)\s*(?:주(?:말)?|달)|이번\s*달|이달|다음달|지난달|오늘|금일|어제|내일|익일|모레|(?:(20\d{2})\s*년\s*)?(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?|\d{4}-\d{2}-\d{2}|\d{1,2}\s*\/\s*\d{1,2}/g)];
+ const dateHits=[...raw.matchAll(/(?:이번|지난|저번|다음)\s*(?:주(?:말)?|달)|이번\s*달|이달|다음달|지난달|오늘|금일|어제|내일|익일|모레|(?:(20\d{2})\s*년\s*)?(\d{1,2})\s*월(?:\s*(\d{1,2})\s*일)?|\d{4}-\d{2}-\d{2}|\d{1,2}\s*\/\s*\d{1,2}/g)];
+ const weekHits=[...raw.matchAll(new RegExp(rqWeekPattern,'g'))].map(h=>Object.assign([h[0]],{index:h.index,weekday:h[2],scope:rcAssistCompact(h[1]||'')}));
+ const dayHits=[...raw.matchAll(/(?<![\d./-])(\d{1,2})\s*일(?!정|지|차|째|간|보다|반)/g)].filter(h=>!dateHits.some(x=>h.index>=x.index&&h.index<x.index+x[0].length)).map(h=>Object.assign([h[0]],{index:h.index,monthDay:+h[1]}));
+ const hits=[...dateHits.filter(x=>!weekHits.some(w=>x.index>=w.index&&x.index<w.index+w[0].length)),...weekHits,...dayHits].sort((a,b)=>a.index-b.index);
  if(!hits.length)return null;
  const take=h=>{
+  if(h.weekday){
+   const past=!h.scope&&/갔(?:어|던|었|나)|왔(?:어|던|었|나)|다녀\s*왔|참석\s*했|방문\s*했/.test(raw);
+   const dow=new Date(today+'T00:00:00Z').getUTCDay();
+   const d=past?rcAssistShift(today,-((dow-rqWeekdays[h.weekday]+7)%7)):rqWeekDate(h.scope,h.weekday,today);
+   return {from:d,to:d};
+  }
+  if(h.monthDay!==undefined){const d=rqDayOfMonth(h.monthDay,today,/갔|왔|다녀|참석했|지난|저번|있었/.test(raw));return d?{from:d,to:d}:null;}
   const t=rcAssistCompact(h[0]),[y,m,d]=today.split('-').map(Number);
   const day=(y,m,d)=>rcAssistDate(y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0'));
   if(h[2]){
@@ -22216,56 +22248,87 @@ function rqSearchPeriod(raw,today){
   return {from:iso,to:iso};
  };
  if(hits.length>2)return {error:'조회 기간을 두 날짜 이내로 적어 주세요.'};
- const first=take(hits[0]);if(!first)return {error:'날짜를 다시 확인해 주세요.'};
+ const firstHit=hits[0];
+ const pureRange=hits.length===2&&firstHit.monthDay!==undefined&&hits[1].monthDay!==undefined&&/^\s*(?:부터|[~～∼–])\s*$/.test(raw.slice(firstHit.index+firstHit[0].length,hits[1].index));
+ const thisMonth=d=>rcAssistDate(today.slice(0,7)+'-'+String(d).padStart(2,'0'));
+ const first=pureRange?{from:thisMonth(firstHit.monthDay),to:thisMonth(firstHit.monthDay)}:take(firstHit);
+ if(!first?.from)return {error:'날짜를 다시 확인해 주세요.'};
  if(hits.length===1)return {...first,text:hits[0][0]};
  const h=hits[1],mid=raw.slice(hits[0].index+hits[0][0].length,h.index);
- if(!/^\s*(?:부터|[~～∼–])\s*$/.test(mid))return {error:'기간은 “12월 16일부터 12월 19일까지”처럼 적어 주세요.'};
- const last=take(h);
- if(!last||first.from>last.to||rcAssistShift(first.from,180)<last.to)return {error:'날짜 순서와 범위를 확인해 주세요. 한 번에 최대 181일을 볼 수 있어요.'};
+ const last=pureRange?{from:thisMonth(h.monthDay),to:thisMonth(h.monthDay)}:take(h);
+ const discrete=/^\s*(?:이랑|랑|와|과|및|하고|[,·])\s*$/.test(mid);
+ if(discrete&&last?.from&&first.from===first.to&&last.from===last.to&&rcAssistShift([first.from,last.from].sort()[0],180)>=[first.from,last.from].sort()[1]){
+  const days=[...new Set([first.from,last.from])].sort();
+  return {from:days[0],to:days.at(-1),days,text:raw.slice(hits[0].index,h.index+h[0].length)};
+ }
+ if(!/^\s*(?:부터|[~～∼–])\s*$/.test(mid)){
+  if((firstHit.weekday||h.weekday)&&!discrete&&/^\s*[(,]?\s*$/.test(mid)){
+   if(last?.from===first.from&&first.from===first.to&&last.from===last.to){
+    const edge=h.index+h[0].length, ending=raw.slice(edge).match(/^\s*\)/)?.[0]||'';
+    return {...first,text:raw.slice(firstHit.index,edge)+ending};
+   }
+   return {error:'적어준 날짜와 요일이 서로 달라요. 어느 쪽을 조회할까요?'};
+  }
+  return {error:'기간은 “12월 16일부터 12월 19일까지”처럼 적어 주세요.'};
+ }
+ if(!last?.to||first.from>last.to||rcAssistShift(first.from,180)<last.to)return {error:'날짜 순서와 범위를 확인해 주세요. 한 번에 최대 181일을 볼 수 있어요.'};
  return {from:first.from,to:last.to,text:raw.slice(hits[0].index,h.index+h[0].length)+(raw.slice(h.index+h[0].length).match(/^\s*까지/)?.[0]||'')};
 }
 function rqSearchIntent(raw, prior, today){
- const text=rcAssistText(raw).replace(/[?!？。]+$/g,'').trim();
+ const text=rcAssistText(raw).replace(/[?!？。.…,]+$/g,'').trim()
+  .replace(/있(?:냐|음)(?=$|\s)/g,'있나').replace(/뭐임(?=$|\s)/g,'뭐야').replace(/(?:^|\s)나\s+(?=오늘|내일|모레|어제)/,' ');
  const types=Object.entries({lounge:'라운지',gallery:'갤러리',tour:'투어'}).filter(([,t])=>text.includes(t)).map(([k])=>k);
  const ref=/^(?:그중(?:에서|에)?|그날|그분(?:은|의)?|그럼|그러면|거기서)\s*/;
- const follow=Boolean(prior&&ref.test(text));
- const wide=/(?:모든\s*현장|전체\s*현장|전\s*현장)/.test(text);
- const operational=/언제|몇\s*(?:명|팀|건|시|개|번)|예약|일정|누가|누구|목록|명단|참석|불참|노쇼|왔|오(?:는|나요)|가(?:는|요)|방문|시간|현황|찾아|비교/;
- if(!follow&&(!types.length||!operational.test(text)))return null;
- if(/(?:관계|연결|친분|소개|가족|설명회|우호|오드리|멤버|일지|성향)/.test(text))return null;
+ const follow=Boolean(prior&&(ref.test(text)||/^(?:(?:오늘|내일|모레|어제|이번\s*주|다음\s*주|지난\s*주|[월화수목금토일](?:요일|욜)|라운지|갤러리|투어)(?:은|는|도)?|몇\s*(?:명|팀|건)(?:이야|인가요)?|(?:참석\s*(?:확인|한|미확인)|불참|노쇼)(?:\s*(?:사람|자|분))?\s*만)$/.test(text)));
+ const wide=/(?:(?:모든|전체|전)\s*(?:현장|사업지))/.test(text);
+ const operational=/운영|문\s*열|열려|있(?:나|어|나요|는지|을까)|뭐|뭔|어떤|언제|몇\s*(?:명|팀|건|시|개|번)|예약|일정|누가|누구|목록|명단|참석|불참|노쇼|왔|오(?:는|나요)|가(?:는|요)|방문|시간|현황|찾아|비교/;
+ const dateScope=rqSearchPeriod(text,today),hasDate=Boolean(dateScope);
+ const allSchedule=!types.length&&(hasDate&&/(?:일정|예약|캘린더|스케줄|뭐\s*(?:있|잡)|뭔\s*일)|(?:누구|누가).*(?:와|오)/.test(text)||/^(?:오늘|내일|모레|어제|그제|이번\s*주|다음\s*주)\s*(?:일정|예약|캘린더|스케줄)$/.test(text));
+ const namedAsked=!types.length&&!follow&&/^[가-힣A-Za-z0-9 .()·-]{2,42}\s+언제\s*(?:와(?:요)?|오(?:나|나요|는데)|가(?:요)?|가기로\s*했어)$/.test(text);
+ if(!follow&&!allSchedule&&!namedAsked&&(!types.length||!operational.test(text)&&!hasDate))return null;
+ if(/(?:관계|연결|친분|소개|가족|설명회|우호|오드리|멤버|일지|성향|날씨|기온|강수|눈이|우산|후속|챙길|해야할)/.test(text))return null;
  const priorScope=follow?prior:null;
  if(/(?:변경|저장|등록|추가|삭제|취소해|바꿔|체크해|전송|보내줘|잡아줘)/.test(text))return {error:'누렁이는 예약을 조회만 해요. 일정표에서 변경해 주세요.'};
- const period=rqSearchPeriod(text,today);if(period?.error)return period;
+ const period=dateScope;if(period?.error)return period;
  const neg=/참석\s*(?:체크|확인|기록)?\s*(?:가|이|을|를)?\s*(?:안\s*(?:된|한)|미\s*(?:확인|체크))|미확인|미체크|체크\s*안\s*(?:된|한)|아직\s*(?:안\s*(?:온|왔)|못\s*온)/;
  const no=/노쇼|불참/;
- const yes=/실제\s*참석|참석\s*(?:체크|확인(?:\s*된)?|완료|했(?:어|나)|한|자)|온\s*사람|오신\s*분|다녀(?:간|온)|왔(?:어|나요)/;
+ const yes=/(?:(?:갔다\s*온|다녀\s*온|갔던|간|왔던|온|방문한|참석했던|참석한)\s*(?:사람|분|인원)(?:들|만)?|갔(?:어|나|나요)|왔(?:어|나|나요)|다녀(?:왔어|왔나|온|감))|실제\s*참석(?:자|한|했(?:어|나)|\s*확인(?:\s*된)?)?|참석\s*(?:체크|확인(?:\s*된)?|완료|했(?:어|나)|한|자)|온\s*사람|오신\s*분|다녀(?:간|온)|왔(?:어|나요)/;
  const pending=/예정\s*(?:자|인원)|예약\s*만|(?:앞으로|향후)\s*/;
  const status=neg.test(text)?'pending':no.test(text)?'noshow':yes.test(text)?'attended':pending.test(text)?'future':'';
+ const intersection=types.length>=2&&/(?:둘|두\s*곳|세\s*곳|전부|모두)\s*(?:다)?(?:\s*(?:갔|간|온|참석|방문|다녀))/.test(text);
  const count=/몇\s*(?:명|팀|건|개|번)|총\s*인원|인원수|몇이야/.test(text)&&!/명단|이름|누구|누가|목록/.test(text);
+ const operating=/운영(?:하|해|\s*시간|\s*타임)|문\s*(?:열|여나)|열려/.test(text);
+ const askExists=(operating||/있(?:나|어|나요|을까|는지)|잡(?:혀|혔)/.test(text))&&!count;
  const group=/현장\s*별|종류\s*별|날짜\s*별|비교/.test(text);
- const at=text.match(/(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}\s*분?|\s*반)?)/)?.[0]?.trim()||'';
+ const numericAt=text.match(/(?:오전|오후)?\s*\d{1,2}(?::\d{2}|시(?:\s*\d{1,2}\s*분?|\s*반)?)/)?.[0]?.trim()||'';
+ const hourWord=numericAt?null:text.match(/(?<![가-힣])(?:(오전|오후)\s*)?(열두|열한|열|아홉|여덟|일곱|여섯|다섯|네|세|두|한)\s*시(\s*반)?(?=$|\s|에는|에|부터|까지|만)/);
+ const hours={한:1,두:2,세:3,네:4,다섯:5,여섯:6,일곱:7,여덟:8,아홉:9,열:10,열한:11,열두:12};
+ const at=(hourWord?((hourWord[1]||'')+hours[hourWord[2]]+'시'+(hourWord[3]?'반':'')):numericAt).replace(/\s*반$/,'반');
  if(at&&(/(?<!\d)(?:2[4-9]|[3-9]\d)\s*(?:시|:)|[:시]\s*[6-9]\d/.test(at)))return {error:'시간을 다시 확인해 주세요.'};
  let rest=text.replace(ref,'');
  if(period)rest=rest.replace(period.text,' ');
- if(at)rest=rest.replace(at,' ');
+ if(numericAt||hourWord)rest=rest.replace(numericAt||hourWord[0],' ');
+ if(intersection)rest=rest.replace(/(?:둘|두\s*곳|세\s*곳|전부|모두)\s*(?:다)?/,' ');
  rest=rest.replace(neg,' ').replace(no,' ').replace(yes,' ').replace(pending,' ')
-  .replace(/(?:전체|모든|전)\s*현장|(?:현장|종류|날짜)\s*별(?:로)?/g,' ')
-  .replace(/라운지|갤러리|투어|몇\s*(?:명|팀|건|개|번|시)|총\s*인원|인원수|몇이야|예약(?:자|한|일자|날짜|시간)?|예정(?:자|일정)?|일정|목록|명단|실제\s*참석|참석|방문|현황|비교|확인(?:해줘)?|다\s*보여\s*줘|보여\s*줘|알려\s*줘|찾아\s*줘|누가\s*(?:오나요|와요?|가요?|오지)|누가|누구(?:야|예요)?|언제(?:\s*(?:오나요|오세요|오지|와요?|가요?|잡혀\s*있어|예정이야|야|였어))?|있는지|있(?:어|나요)|여부|시간|가(?:는|요)|오(?:는|나요|신)|온\s*사람|사람들|사람만|분들만|분만|분들|당일|다시|\s+및\s+|\s+와\s+|\s+과\s+|\s+또는\s+|(?:^|\s)(?:이랑|랑|하고)(?=\s|$)|[,+·]/g,' ')
-  .replace(/(?:^|\s)(?:에|은|는|도|만|아직|분|들|중|시|을|를|이야|예요|인가요|해줘|주라)(?=\s|$)/g,' ')
+  .replace(/(?:전체|모든|전)\s*(?:현장|사업지)|(?:현장|종류|날짜)\s*별(?:로)?/g,' ')
+  .replace(/운영(?:하(?:나|나요|는지)|해(?:요)?|\s*시간|\s*타임)?|문\s*(?:열(?:어|었어|렸어|리나|리나요)|여나)|열려(?:\s*있(?:어|나|나요))?|캘린더|스케줄|일정표|라운지|갤러리|투어|몇\s*(?:명|팀|건|개|번|시)|총\s*인원|인원수|몇이야|예약(?:자|한|일자|날짜|시간)?|예정(?:자|일정)?|일정|목록|명단|실제\s*참석|참석|방문|현황|비교|확인(?:해줘)?|다\s*보여\s*줘|보여\s*줘|알려\s*줘|찾아\s*줘|누가\s*(?:오나요|오나|와요?|가요?|오지)|누가|누구(?:야|예요)?|언제(?:\s*(?:오나요|오나|오세요|오지|와요?|가요?|가는지|잡혀\s*있어|예정이야|야|였어))?|있는지|있(?:나(?:요)?|어(?:요)?|는지|을까)|잡(?:혀\s*있(?:어|나|나요)|혔(?:어|나|나요))|뭐(?:가|가요)?|뭔|어떤|여부|시간|가(?:는|요)|오(?:는|나요|나|신)|온\s*사람|사람들|사람만|오는사람|오는분|분들만|분만|분들|당일|다시|\s+및\s+|\s+와\s+|\s+과\s+|\s+또는\s+|(?:^|\s)(?:이랑|랑|하고)(?=\s|$)|[,+·]/g,' ')
+  .replace(/(?:^|\s)(?:에|은|는|도|만|아직|사람|분|들|중|다|시|엔|에는|을|를|이야|예요|인가요|해줘|주라)(?=\s|$)/g,' ')
   .replace(/(?:^|\s)(?:는|은|가|이|와|에|의|좀|중|랑|이랑|하고)(?=\s|$)/g,' ').replace(/\s+/g,' ').trim();
  // A single exact identity may remain. Never infer unsupported question conditions.
  const units=rest.match(/^(?:(.+?)\s+)?(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?)$/);
  const unit=units?rqJournalUnit(units[2]):'';
  if(units)rest=(units[1]||'').trim();
- rest=rest.replace(/\s*님(?:은|는|이|가)?$/,'').trim();
- if(rest&&(!/^(?:[가-힣]{2,6}[A-Za-z]?|[가-힣A-Za-z0-9 ]{2,32}(?:부동산|공인중개사무소))$/.test(rest)||/이번|다음|제외|빼고|또는|및|이후|이전|다른|대기|동반|담당|안짜|왜|취소|얼마나|실거주|별|기준|주소|통계|부터|까지/.test(rest)))return null;
- if(rest&&!period&&!/언제|예약|일정|있(?:어|나요)|왔|갔|참석|몇|확인/.test(text))return null;
+ rest=rest.replace(/\s*님(?:은|는|이|가)?$/,'').replace(/(부동산|공인중개사무소)(?:은|는|이|가)$/,'$1').trim();
+ if(rest&&(!/^(?:[가-힣]{2,6}[A-Za-z]?|[가-힣A-Za-z0-9 ]{2,32}(?:부동산|공인중개사무소))$/.test(rest)||/이번|다음|제외|빼고|또는|및|이후|이전|다른|대기|동반|담당|안짜|왜|취소|서울|경기|인근|내부|해외|지방|지금|되나|가능|빈자리|가득|자리|남았|운영|하나|있나|열려|얼마나|실거주|별|기준|주소|통계|부터|까지/.test(rest)))return null;
+ if(rest&&!period&&!/언제|예약|일정|있(?:나|어|나요)|왔|갔|참석|몇|확인/.test(text))return null;
  const subject=rest||(priorScope?.subject||''), subjectUnit=unit||(priorScope?.subjectUnit||'');
  const named=Boolean(subject||subjectUnit);
  const inherited=priorScope&&!period?priorScope:null;
+ const showSite=(!named&&!types.length&&!status&&!count&&!at&&(allSchedule||Boolean(priorScope?.showSite)));
+ if(!rest&&!unit&&priorScope&&!period&&!status&&!count&&!at&&!types.length&&!askExists&&!group)return null;
  const scope=period||inherited||(named?{from:rcAssistShift(today,-90),to:rcAssistShift(today,180)}:{from:today,to:today});
- return {from:scope.from,to:scope.to,kinds:types.length?types:priorScope.kinds,subject,subjectUnit,status:status||(priorScope?.status||''),
-  at:at||(priorScope?.at||''),count,group,wide:wide||Boolean(priorScope?.wide),named};
+ return {from:scope.from,to:scope.to,kinds:types.length?types:priorScope?.kinds||['lounge','gallery','tour'],subject,subjectUnit,days:scope.days||null,status:status||(priorScope?.status||''),
+  at:at||(priorScope?.at||''),count,group,askExists,operating,showSite,intersection:intersection||Boolean(!types.length&&priorScope?.intersection),wide:wide||Boolean(priorScope?.wide),named};
 }
 function rqSearchRecords(req, snapshots, choices, today){
  const items=[];let incomplete=0;
@@ -22275,6 +22338,7 @@ function rqSearchRecords(req, snapshots, choices, today){
    const result=rcAssistCalendarItems([snap],site.name,{...req,attendance:'',at:req.at},smSiteLogicalKey);
    issue ||= Boolean(result.unavailable);
    for(const item of result.items){
+    if(req.days&&!req.days.includes(item.date))continue;
     if(req.subject&&rqReverseName(req.subject)!==rqReverseName(item.name))continue;
     if(req.subjectUnit&&req.subjectUnit!==rqJournalUnit(item.unit))continue;
     if(req.status==='future'&&(item.date<today||item.state!==rqCalendarStatusNames.pending))continue;
@@ -22286,6 +22350,19 @@ function rqSearchRecords(req, snapshots, choices, today){
  }
  items.sort((a,b)=>a.date.localeCompare(b.date)||rcAssistTime(a.time)-rcAssistTime(b.time)||a.siteName.localeCompare(b.siteName,'ko'));
  const ambiguity=req.named&&new Set(items.map(x=>JSON.stringify([x.siteName,rqJournalUnit(x.unit)||rcAssistCompact(x.unit)]))).size>1;
+ if(req.intersection){
+  const people=new Map();
+  let unlinked=0;
+  for(const item of items){
+   if(item.state!==rqCalendarStatusNames.attended)continue;
+   const unit=rqJournalUnit(item.unit),name=rqReverseName(item.name);
+   if(!name||!unit){unlinked++;continue;}
+   const key=JSON.stringify([smSiteLogicalKey(item.siteName),name,unit]);
+   if(!people.has(key))people.set(key,{name:item.name,unit,siteName:item.siteName,types:new Set(),items:[]});
+   const person=people.get(key);person.types.add(item.kind);person.items.push(item);
+  }
+  return {items,incomplete,ambiguity,unlinked,intersection:[...people.values()].filter(x=>req.kinds.every(k=>x.types.has(k)))};
+ }
  return {items,incomplete,ambiguity};
 }
 function rqRosterNo(raw){
@@ -22305,8 +22382,8 @@ const rqUrbanTerms={
 };
 function rqUrbanAnswer(raw,prior){
  const q=rcAssistCompact(raw).replace(/[?？!。,.]/g,'');
- const topic=q.match(/^(?:도시)?(정비사업|정비구역|재개발(?:사업)?|재건축(?:사업)?|주거환경개선사업|사업시행자|정비기반시설)(?:의)?(?:은|는|이|가|의)?(?:정의(?:는|가뭐야|설명해줘)?|뜻(?:은|이뭐야)?|의미|개념|뭐야|뭐예요|뭔가요|뭔데|무엇(?:인가요)?|설명해줘|알려줘|이란|란)?$/)?.[1]?.replace(/^(재개발|재건축)사업$/,'$1');
- const compare=/(?:차이|비교|같은거|뭐가(?:다르|달라)|다른점|차이점)/.test(q);
+ const topic=q.match(/^(?:도시)?(정비사업|정비구역|재개발(?:사업)?|재건축(?:사업)?|주거환경개선사업|사업시행자|정비기반시설)(?:의)?(?:은|는|이|가|의)?(?:정의(?:는|가뭐야|설명해줘)?|뜻(?:은|이뭐야)?|의미|개념|뭐야|뭐예요|뭔가요|뭔데|뭔지|무엇(?:인가요)?|설명해줘|알려줘|이란|란)?$/)?.[1]?.replace(/^(재개발|재건축)사업$/,'$1');
+ const compare=/(?:차이|비교|같은거|뭐가(?:다르|달라)|다른점|다른거|차이점)/.test(q);
  const compared=compare&&/재개발/.test(q)&&/재건축/.test(q)&&!/(?:분담금|절차|세금|일정|단지|주소|동의율|권리)/.test(q);
  const follows=Boolean(prior&&/^(?:그럼|그러면)?(?:정비사업(?:의|이)?(?:랑|하고)?|재개발|재건축).{0,28}(?:뭐가달라|차이(?:는|점)?|같은거야)$/.test(q));
  const base={source:'국가법령정보센터 · 도시정비법 제2조 (2026. 7. 1. 시행본)',url:rqUrbanSource};
@@ -22342,6 +22419,78 @@ function rqAreaCounts(people){
   areas.get(area).push(r);
  }
  return areas;
+}
+function rqOperatingLounge(req,snapshots,choices){
+ if(!req.askExists&&!req.operating||!req.kinds.includes('lounge')||req.named||req.status||req.from!==req.to)return [];
+ const day=req.from, weekday=new Date(day+'T00:00:00Z').getUTCDay();
+ const snap=snapshots.find(([year])=>String(year)===day.slice(0,4))?.[1];
+ let data=snap?.values?.calendar_site_availability_v1;
+ try{if(typeof data==='string')data=JSON.parse(data);}catch{return [];}
+ if(!data||typeof data!=='object'||Array.isArray(data))return [];
+ const group=site=>{
+  const x=rcAssistCompact(site).replace(/아파트$/,'');
+  if(/^(?:목동(?:신시가지)?)?1단지$/.test(x))return '1단지';
+  if(/^(?:목동(?:신시가지)?)?14단지$/.test(x))return '14단지';
+  return '그외단지';
+ };
+ const groups=[...new Set(choices.map(s=>group(s.name)))];
+ const validTime=s=>/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(s);
+ const answer=[];
+ for(const g of groups){
+  function hours(v){
+   if(!v||v.kind!=='date-color'||v.service!=='lounge-hours')return null;
+   if(v.operating===false||v.slotCount===0)return [];
+   if(v.version===1&&(v.times==null||typeof v.times==='object'&&!Object.keys(v.times).length))return [];
+   return Array.isArray(v.times)&&v.times.every(validTime)?[...new Set(v.times)].sort():null;
+  }
+  const given=hours(data['lounge-hours:date:'+day+':'+g]);
+  const weekly=hours(data['lounge-hours:weekly:'+g+':'+weekday]);
+  const times=given??weekly;
+  if(!times)continue;
+  const blocks=Object.values(data).filter(v=>v?.kind==='lounge'&&v.date===day&&['closed','other'].includes(v.status)&&(v.loungeGroup?group(v.loungeGroup)===g:v.site?group(v.site)===g:true));
+  const open=times.filter(t=>!blocks.some(b=>b.start==='all'||(b.end?t>=b.start&&t<b.end:t===b.start)));
+  const at=req.at?rcAssistTime(req.at.replace(/시반/,'시30')):null;
+  answer.push({group:g,times:at==null?open:open.filter(t=>rcAssistTime(t)===at),basis:given!==null?'날짜별 운영 설정':'요일별 운영 설정'});
+ }
+ return answer;
+}
+function rqPersonLookup(raw){
+ const q=rcAssistText(raw).replace(/[?!？。]+$/g,'').trim();
+ if(/일지|상담|관계|예약|라운지|갤러리|투어|언제|초대|몇\s*명|비율|어디\s*(?:살|거주)|전화|주소/.test(q))return null;
+ const tail=q.match(/(?:\s+|^)(명부(?:에서)?(?:\s*(?:찾아\s*줘|보여\s*줘|검색))?|어느\s*현장(?:이야|이에요)?|동\s*[,·ㆍ]?\s*호수(?:는|가\s*뭐야)?|누구(?:야|예요|인지)?|소유주(?:는|가\s*누구야)?|개인\s*상세)$/);
+ if(!tail)return null;
+ let person=q.slice(0,tail.index).trim();
+ if(!person&&/명부/.test(tail[1]))return null;
+ const unit=person.match(/^(?:(.*?)\s+)?(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?)$/);
+ let name=(unit?unit[1]||'':person).trim().replace(/\s*님(?:은|이|는|가)?$/,'').trim();
+ if(!unit&&!/^[가-힣]{2,5}[A-Za-z]?$|^[가-힣A-Za-z0-9 .·]{2,34}(?:부동산|공인중개사무소)$/.test(name))return null;
+ return {name,unit:unit?rqJournalUnit(unit[2]):'',explicit:!tail[1].startsWith('누구')};
+}
+function rqRosterPeople(site){
+ const stats=smExcel(site);
+ return Array.isArray(stats?.people)?[...stats.people,...(stats.nonMembers?.people||[])]:[...(site.ownerRoster||[]),...(stats?.nonMembers?.people||[])];
+}
+function rqFindRosterPerson(query,candidates){
+ const target=rqReverseName(query.name),hits=new Map();
+ for(const site of candidates)for(const p of rqRosterPeople(site)){
+  const name=rcAssistText(typeof p==='string'?p:p?.name||p?.contactName), unit=rqJournalUnit(p?.unit||p?.parcel);
+  if(!name||target&&rqReverseName(name)!==target||query.unit&&query.unit!==unit)continue;
+  const key=JSON.stringify([String(site.id??site.name),rcAssistText(p?.personId||p?.excelPersonId),name,unit]);
+  if(!hits.has(key))hits.set(key,{site,name,unit,row:typeof p==='string'?{name}:p});
+ }
+ return [...hits.values()];
+}
+function rqWeatherNatural(raw,site,prior,now=new Date()){
+ const text=rcAssistText(raw),today=rqWeatherDay(now),explicit=/날씨|기온|강수|비\s*(?:가\s*)?(?:와|오나|올까)|눈\s*(?:이\s*)?(?:와|올까)|우산/.test(text);
+ const inherited=prior?.kind==='weather'&&/^(?:그럼|그러면)?\s*(?:(?:이번\s*주|다음\s*주|지난\s*주|오는|지난|다음)\s*)?(?:[월화수목금토일](?:요일|욜)|\d{1,2}\s*월\s*\d{1,2}\s*일)(?:은|는|도)?[?!？。]*$/.test(text);
+ if(!explicit&&!inherited)return rqForecastIntent(raw,site,prior,now);
+ const when=rqSearchPeriod(text,today);
+ if(!when||!when.text||/^(?:오늘|금일|내일|익일|모레)$/.test(when.text))return rqForecastIntent(raw,site,prior,now);
+ if(when.from!==when.to||when.from<today||when.from>rcAssistShift(today,7))
+  return {kind:'weather',error:'자동 예보는 오늘부터 7일 이내의 날짜 한 번씩 확인할 수 있어요.'};
+ const cleaned=text.replace(when.text,'오늘')+(inherited&&!explicit?' 날씨':'');
+ const value=rqForecastIntent(cleaned,site,prior,now);
+ return value&&!value.error?{...value,date:when.from,...(inherited&&!explicit&&prior?.place?{place:prior.place}:{})}:value;
 }
 
 function rcInstallQuestionView(body,site,chartProvider,router){
@@ -22440,11 +22589,17 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(!allowed()||!section.isConnected)return;
   const host=h('div','rq-record-source');
   host.append(h('p','rq-record-meta',[item.siteName||site?.name,item.date,item.time].filter(Boolean).join(' · ')));
-  host.append(h('div','rq-record-original',maskRecord([item.name,item.unit,item.manager,item.detail,item.state].filter(Boolean).join(' · '))));
+  const state=item.kind!=='site'&&item.date>=rcAssistToday()&&item.state===rqCalendarStatusNames.pending?'예약 · 참석 미기록':item.state;
+  host.append(h('div','rq-record-original',maskRecord([item.name,item.unit,item.manager,item.detail,state].filter(Boolean).join(' · '))));
   const modal=uxModal(item.title,host);
-  const open=button('일정표 열기','rq-clear');
-  open.onclick=()=>{modal.close();document.getElementById(item.kind==='site'?'calendarBtn':'tourBookingTopBtn')?.click();};
-  host.append(open);
+  if(item.kind==='site'){
+   const open=button('현장 캘린더 열기','rq-clear');
+   open.onclick=()=>{modal.close();document.getElementById('calendarBtn')?.click();};
+   host.append(open);
+  }else{
+   const open=h('a','rq-clear','예약 캘린더 열기');
+   open.href='./Calendar.html';open.target='_blank';open.rel='noopener noreferrer';host.append(open);
+  }
  }
  function showTaskRecord(item){
   if(!allowed()||!section.isConnected)return;
@@ -22669,11 +22824,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    }catch{draw({message:'명부 데이터를 읽지 못했어요.'});}
    return;
   }
-  const expanded=Boolean(previousSearch&&/^(?:그중|그날|그분|그럼|그러면|거기서)/.test(raw))||
-   /(?:부터|까지|[~～∼]|최근\s*\d|(?:전체|모든|전)\s*현장|현장\s*별|종류\s*별|날짜\s*별|(?:이번|다음|지난|저번)\s*(?:달|주말)|\d{1,2}\s*월(?!\s*\d+\s*일))/.test(raw)||
-   [raw.includes('라운지'),raw.includes('갤러리'),raw.includes('투어')].filter(Boolean).length>1||
-   /^(?:[가-힣]{2,6}[A-Za-z]?(?:님)?|[가-힣A-Za-z0-9 ]{2,32}부동산)(?:\s+님)?\s+(?:라운지|갤러리|투어)\s*(?:언제|예약|일정|참석)/u.test(raw);
-  const search=expanded?rqSearchIntent(raw,previousSearch,rcAssistToday()):null;
+  const search=rqSearchIntent(raw,previousSearch,rcAssistToday());
   if(search){
    lastFilter='';lastSchedule=null;lastWeather=null;
    if(search.error){draw({message:search.error});return;}
@@ -22685,17 +22836,39 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const years=[];for(let y=+search.from.slice(0,4);y<=+search.to.slice(0,4);y++)years.push(String(y));
    const snaps=await Promise.all(years.map(async year=>[year,await assistantSnapshot(year,identity).catch(()=>null)]));
    if(request!==turn||!live(identity))return;
-   const found=rqSearchRecords(search,snaps,choices,rcAssistToday()), items=found.items;
+   const today=rcAssistToday(),found=rqSearchRecords(search,snaps,choices,today),bookings=found.items;
+   const local=search.showSite?choices.flatMap(s=>activeScheduleEvents(s).filter(e=>e.date>=search.from&&e.date<=search.to&&(!search.days||search.days.includes(e.date))&&scheduleStatus(e,today)!=='cancelled').map(e=>({
+    kind:'site',siteName:s.name,date:e.date,time:rcAssistText(e.time),title:rcAssistText(e.label),state:scheduleStatusLabel(e)||'현장 일정',detail:rcAssistText(e.note||e.memo)
+   }))):[];
+   const items=[...bookings,...local].sort((a,b)=>a.date.localeCompare(b.date)||rcAssistTime(a.time)-rcAssistTime(b.time));
    const statusLabel=search.status==='future'?'예정 예약':rqCalendarStatusNames[search.status]||'예약 기록';
-   const types={lounge:'라운지',gallery:'갤러리',tour:'투어'};
-   const label=search.kinds.map(k=>types[k]).join('·')+' · '+statusLabel;
+   const types={lounge:'라운지',gallery:'갤러리',tour:'투어',site:'현장 일정'};
+   const label=search.showSite?'전체 일정':search.kinds.map(k=>types[k]).join('·')+' · '+statusLabel;
    results.replaceChildren(title((search.subject?search.subject+' · ':'')+label),
-    h('small','rq-assist-range',[choices.length===1?choices[0].name:'조회 가능한 전체 현장',spanLabel(search),search.at].filter(Boolean).join(' · ')));
+    h('small','rq-assist-range',[choices.length===1?choices[0].name:'조회 가능한 전체 현장',search.days?search.days.join(' · '):spanLabel(search),search.at].filter(Boolean).join(' · ')));
    if(found.incomplete)results.append(h('small','rq-assist-warning','일정표 일부를 불러오지 못해 결과가 빠졌을 수 있어요.'));
+   const operating=rqOperatingLounge(search,snaps,choices);
+   if(operating.length){
+    results.append(fold('라운지 운영 설정 · 예약 가능 여부와 별개',operating.map(x=>paragraph(x.group+' · '+(x.times.length?x.times.join(' / '):'이 조건의 운영 타임 없음')+' ('+x.basis+')'))));
+    results.children[results.children.length-1].open=true;
+   }else if(search.operating)results.append(paragraph('일정표에서 시간까지 확인할 수 있는 별도 운영 설정을 찾지 못했어요. 아래 예약 기록은 운영 여부와 별개예요.'));
    if(found.ambiguity)results.append(paragraph('같은 이름이 서로 다른 현장이나 동·호수에 있어요. 조건을 더 적으면 좁힐 수 있어요.'));
-   if(!items.length){results.append(paragraph(found.incomplete?'이 조건에 맞는 일정이 있는지 확인하지 못했어요.':'이 조건과 일치하는 일정표 기록이 없어요.'));return;}
-   const totals=a=>a.length+'팀 · 등록 인원 '+a.reduce((n,x)=>n+x.people,0)+'명';
-   results.append(paragraph(totals(items)));
+   if(search.intersection){
+    const both=found.intersection||[];
+    results.append(title('모든 종류의 일정에 실제 참석이 확인된 사람 '+both.length+'명'));
+    if(found.unlinked)results.append(h('small','rq-assist-warning','동·호수를 확인할 수 없는 참석 기록은 자동으로 합치지 않았어요.'));
+    if(!both.length)results.append(paragraph(found.incomplete?'일정표 일부를 읽지 못했어요. 현재 확인된 공통 참석자는 없어요.':'같은 현장·이름·동호수에 대해 모든 일정 종류의 참석 체크가 확인된 기록은 없어요.'));
+    if(both.length&&!search.count)results.append(assistRows(both,'공통 참석자',person=>fold([person.name,person.siteName,unitLabel(person.unit)].join(' · '),person.items.map(i=>{
+     const b=button([i.date,i.time,types[i.kind]].filter(Boolean).join(' · '),'rq-assist-row');b.onclick=()=>showScheduleRecord(i);return b;
+    })),8));
+    return;
+   }
+   if(!items.length){
+    results.append(paragraph(found.incomplete?'일정표를 다 읽지 못해 아직 확인할 수 없어요.':search.askExists?'해당 날짜에 등록된 예약은 없어요. 운영 여부를 뜻하는 건 아니에요.':'이 조건과 일치하는 일정표 기록이 없어요.'));
+    return;
+   }
+   const totals=a=>{const r=a.filter(i=>i.kind!=='site'),other=a.length-r.length;return [r.length?r.length+'팀 · 등록 인원 '+r.reduce((n,x)=>n+x.people,0)+'명':'',other?'현장 일정 '+other+'건':''].filter(Boolean).join(' / ');};
+   results.append(paragraph((search.askExists?'등록된 일정이 있어요. ':'')+totals(items)));
    if(search.status==='pending')results.append(h('small','rq-assist-warning','참석 여부가 아직 기록되지 않았다는 뜻이에요. 불참으로 보지 않아요.'));
    if(search.group||(search.count&&search.kinds.length>1)){
     const groups=new Map();
@@ -22705,13 +22878,38 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     }
     for(const [key,rows] of groups)results.append(paragraph(key+' · '+totals(rows)));
    }
-   if(!search.count||found.ambiguity)results.append(assistRows(items,'일정',i=>{
+   const arranged=search.named?[...items.filter(i=>i.date>=rcAssistToday()&&i.state===rqCalendarStatusNames.pending),...items.filter(i=>i.date<rcAssistToday()||i.state!==rqCalendarStatusNames.pending).reverse()]:items;
+   if(!search.count||found.ambiguity)results.append(assistRows(arranged,'일정',i=>{
     const btn=button('','rq-assist-row');
-    btn.append(h('span','rq-assist-dot'),h('strong','',i.date+' '+(i.time||'시간 미입력')+' · '+types[i.kind]),
+    btn.append(h('span','rq-assist-dot'),h('strong','',i.date+' '+(i.time||'시간 미입력')+' · '+(i.kind==='site'?i.title:types[i.kind])),
      h('small','',[i.siteName,i.name,i.unit,i.date>=rcAssistToday()&&i.state===rqCalendarStatusNames.pending?'예약':i.state].filter(Boolean).join(' · ')));
     btn.onclick=()=>showScheduleRecord(i);return btn;
    }));
    return;
+  }
+  const personQuery=rqPersonLookup(raw);
+  if(personQuery){
+   const scope=site?[site]:(router?.available||[]);
+   let hits=[];
+   try{hits=rqFindRosterPerson(personQuery,scope);}catch{
+    if(personQuery.explicit){draw({message:'현장 명부를 읽지 못했어요.'});return;}
+   }
+   if(hits.length||personQuery.explicit){
+    lastFilter='';lastSchedule=null;lastWeather=null;
+    results.replaceChildren(title((personQuery.name||unitLabel(personQuery.unit))+' · 명부'));
+    if(!hits.length){results.append(paragraph('조회 가능한 현장 명부에서 이름이나 동·호수가 일치하지 않았어요.'));return;}
+    if(hits.length>1)results.append(paragraph('여러 명이 일치해요. 현장이나 동·호수로 구분할 수 있어요.'));
+    results.append(assistRows(hits,'명부',x=>{
+     const r=x.row,no=ownerRosterSourceNumber(r);
+     return paragraph(maskRecord([x.site.name,no?'No. '+no:'',x.name,x.unit?unitLabel(x.unit):r.unit||r.parcel,r.manager?'담당 '+r.manager:''].filter(Boolean).join(' · ')));
+    },8));
+    if(hits.length===1&&site===hits[0].site){
+     const x=hits[0],nm=rcJournalName(x.name);
+     if(nm)lastJournal={key:JSON.stringify([rcAssistText(x.row.personId||x.row.excelPersonId),nm,x.unit]),day:''};
+    }
+    results.append(h('small','rq-source','조회 가능한 현장에 반영된 명부'));
+    return;
+   }
   }
   const region=rqAreaIntent(raw);
   if(region){
@@ -22735,7 +22933,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(legal){lastUrban=legal.topic;lastFilter='';lastSchedule=null;lastWeather=null;plain(legal);return;}
   const everyday=rqLocalEveryday(raw)||rqBasicNumbers(raw);
   if(everyday){lastFilter='';lastSchedule=null;lastWeather=null;plain(everyday);return;}
-  const weather=rqForecastIntent(raw,site,lastWeather);
+  const weather=rqWeatherNatural(raw,site,lastWeather);
   if(weather){
    lastFilter='';lastSchedule=null;
    if(!weather.error)lastWeather=weather;
@@ -22750,7 +22948,11 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const quick=route?(metric||glossary):(glossary||metric);
   if(quick){lastFilter='';lastSchedule=null;plain(quick);return;}
   const todayForQuestion=rcAssistToday();
-  const lookup=rqJournalIntent(raw,route?null:previousJournal,todayForQuestion);
+  const journalQuestion=rcAssistText(raw)
+   .replace(/(최근|마지막)\s*(상담|접촉)(?:은|는)?\s*언제(?:\s*(?:했어|했지|했나요|야|였어))?(?=[?？!]*$)/,'$1 $2')
+   .replace(/(\s|님의\s*|님\s*)담당(?:은|이|자가)?(?=[?？!]*$)/,'$1담당자')
+   .replace(/(\s|의\s*)일지\s*(?:보여|줘|좀)(?=[?？!]*$)/,' 전체 일지');
+  const lookup=rqJournalIntent(journalQuestion,route?null:previousJournal,todayForQuestion);
   lastJournal=null;
   if(lookup){
    lastFilter='';lastSchedule=null;
