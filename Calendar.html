@@ -3245,8 +3245,8 @@ function rowStatus(kind, key, idx){
   const rowKey = kind+"_"+key+"_"+idx;
   const saved = checkState[rowKey];
   if(Object.hasOwn(attendanceLabels, saved)) return saved;
-  if(!isPast(key)) return "scheduled";
-  return saved === true ? "attended" : saved === false ? "noshow" : "scheduled";
+  if(saved === true) return "attended"; // Existing mobile checkmarks are affirmative on the selected day, too.
+  return isPast(key) && saved === false ? "noshow" : "scheduled";
 }
 
 let activeCategories = {gallery:true, tour:true, lounge:true};
@@ -4769,16 +4769,21 @@ function computeDateHeadcount(key){
   }
   window.mobileV4ToggleCheck=function(kind,key,idx,el){
     const rowKey=kind+'_'+key+'_'+idx;
-    checkState[rowKey]=Object.hasOwn(attendanceLabels, checkState[rowKey])
-      ? (el.checked ? 'attended' : 'noshow') : !!el.checked;
-    persistCheck();
+    const before=rowStatus(kind,key,idx), saved=checkState[rowKey];
+    if(window.CalendarAuthentication?.current()?.role!=='admin'||!calendarServiceStore(kind)[key]?.[idx]||before==='canceled'){
+      el.checked=before==='attended';return;
+    }
+    checkState[rowKey]=el.checked?'attended':isPast(key)?'noshow':'scheduled';
+    try{persistCheck();}catch(_){
+      if(saved===undefined)delete checkState[rowKey];else checkState[rowKey]=saved;
+      el.checked=before==='attended';alert('참석 상태를 저장하지 못했어요. 다시 시도해 주세요.');return;
+    }
     updateSummary();updateManagerTable();updateStatsChart();
     selectDate(key,false);
   };
   function cardHtml(kind,key,raw,idx){
     const rowKey=kind+'_'+key+'_'+idx;
-    const checked=[true, "attended"].includes(checkState[rowKey]);
-    const st=rowStatus(kind,key,idx);
+    const st=rowStatus(kind,key,idx),checked=st==='attended';
     let time='',title='',sub='';
     if(kind==='gallery'){
       const [t,spot,name,plus,manager]=raw;time=t;
