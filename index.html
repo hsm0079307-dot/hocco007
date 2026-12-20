@@ -22993,6 +22993,59 @@ function rqReportTerms(s) {
  return [...new Set(value.trim().split(/\s+/).map(w=>w.replace(/^(.{2,}?)(?:관련|에서|에게|으로|에는|에도|까지|이나|하고|이랑|이며|이야|이었어|은|는|을|를|의|과|와|만|에|도|가|랑)$/,'$1'))
   .filter(w=>w&&!/^(?:중에서|말|동안|같이|함께|것만|거만|적|누구|누군지|얘긴|주로|뭐가|더|했는가|그리고|말한|중에|관해서|있었던|특히|그|이|좀|것|건|중|에|는|만|과|랑|와|한|도|의|은|으로|엔|가|및|을|를|내용|최근|들|다|분|요|게|거|보기|주세요|해줘|다시|현장|보고|어디|에서|했던|각각|이랑|하고|중에|대한|만큼|또|또는|있어|보여|된|관련|했는지|가운데|대해서|에선|에는|좀더|위주로|알려|찾아)$/.test(w)))];
 }
+// Each group is OR within a group, AND across groups. Exclusions apply to one journal entry.
+const rqLogicWords=[...new Set([...rqTopicGroups.flat(),'민원','층수','총회','일조권','조망권','분양가','일반분양','조합설립','설계','상가','누수','소음','도로','학교','평형','이사','이주','철거','주차','대출','납부','이자','착공','공사기간','부동산','시공사선정','홍보관','임대','단지명','입주','안전진단','인지도','설명회','재건축','재개발'])].sort((a,b)=>b.length-a.length);
+const rqLogicAtom='(?:["“「][가-힣a-z0-9 ]{2,28}["”」]|주차대수|엘리베이터|승강기|교육환경|반대|찬성|선호|불만|긍정|부정|재연락|교통|유치원|학교|학군|조경|평면|고도제한|층간소음|용적률|건폐율|신탁사|설계사|보상금|감정평가|시세|홍보|공람|구청|총회장|'+rqLogicWords.join('|')+')';
+const rqSkipManager=/(?:^|\s)(?:([가-힣]{2,4}[a-zA-Z]?)\s*담당자?|담당자?\s*([가-힣]{2,4}[a-zA-Z]?))(?:만|은|는|을|를)?\s*(?:빼(?:고|줘요?|주세요)|제외(?:하고|해줘요?|해주세요)?|말고)(?=\s|$)/g;
+const rqIntentAlias=w=>({걱정:'우려',염려:'우려',질문:'문의',요구:'요청',부탁:'요청'})[w]||w;
+const rqLogicJoin='(?:이거나|거나|또는|아니면|혹은|이나|나|및|그리고|이랑|랑|하고|와|과|[·,/])';
+const rqLogicRun=new RegExp('('+rqLogicAtom+')(?:\\s*'+rqLogicJoin+'\\s*'+rqLogicAtom+')+', 'ig');
+const rqExcludeRun=new RegExp('('+rqLogicAtom+'(?:\\s*'+rqLogicJoin+'\\s*'+rqLogicAtom+')*)\\s*(?:관련(?:된)?\\s*)?(?:언급(?:한|된)?\\s*)?(?:얘기|이야기|내용|기록|일지|건|말|쪽)?(?:들)?(?:만|은|는|을|를)?\\s*(?:좀\\s*)?(?:빼(?:고|줘요?|주세요|줄래|자|봐)|뺀|제외(?:하고|한|해줘요?|해주세요|해|시켜줘|해서)?|말고)(?=\\s|$|[,.])','ig');
+function rqLogicPrompt(q,prev){
+ if(!/일지|상담|기록|보고서/.test(q)&&/일정|예약|갤러리|라운지|투어|뉴스|날씨|문서|파일|연락처|명부|명단에서|담당\s*현장|배치/.test(q))return false;
+ if(!/제외|빼|말고|또는|혹은|거나|아니면|나|둘\s*다|모두|[,·/]|["“「]/.test(q))return false;
+ return q.search(rqLogicRun)!==-1||q.search(rqExcludeRun)!==-1||q.search(rqSkipManager)!==-1||/["“「]/.test(q)&&rqReportWord.test(q);
+}
+function rqSplitLogic(raw,base){
+ const any=base?.any?.slice()||[],except=base?.except?.slice()||[],must=[],eitherIntent=base?.eitherIntent?.slice()||[];
+ const words=t=>[...t.matchAll(new RegExp(rqLogicAtom,'gi'))].map(m=>rqFoldWord(m[0].replace(/["“”「」]/g,'')));
+ let error='';
+ const ambiguous='조건이 모호해요. “이주비나 분담금 언급한 일지에서 금리 제외”처럼 적어 주세요.';
+ let text=raw.replace(/이주\s+비|분담\s+금|공사\s+비|현대\s+건설|포스코\s+이앤씨|삼성\s+물산|주차\s+장/g,rqFoldWord)
+  .replace(/(일지|상담|기록|보고서)(?:에선|에서|중에서|중에|중)(?=\s|$)/g,'$1 ')
+  .replace(rqExcludeRun,(_m,v)=>{except.push(...words(v));return ' ';});
+ text=text.replace(rqLogicRun,(v,_a,start,src)=>{
+  const tokens=words(v);
+  const joins=v.replace(new RegExp(rqLogicAtom,'ig'),' ').trim().split(/\s+/);
+  const either=joins.some(j=>/^(?:이나|나|이거나|거나|또는|아니면|혹은)$/.test(j))||/^\s*(?:(?:중|가운데)\s*)?(?:하나라도|하나만|어느\s*하나)/.test(src.slice(start+v.length));
+  if(either){
+   const intent=tokens.map(rqIntentAlias).filter(t=>rqIntentWords.has(t));
+   if(joins.some(j=>/^(?:와|과|그리고|및|하고|랑|이랑)$/.test(j)))error=ambiguous;
+   if(intent.length===tokens.length){eitherIntent.push([...new Set(intent)]);return ' ';}
+   if(intent.length)error=ambiguous;
+   any.push([...new Set(tokens)]);return ' ';
+  }
+  return tokens.join(' ')+' ';
+ });
+ text=text.replace(/["“「]([가-힣a-zA-Z0-9 ]{2,28})["”」]/g,(_v,word)=>{must.push(rqFoldWord(word));return ' ';})
+  .replace(/(?:둘|두\s*개|두\s*가지|셋|세\s*개|세\s*가지)\s*(?:다|모두)|(?:중|가운데)\s*(?:하나라도|하나만|어느\s*하나)|동시에|모두\s*(?=언급|들어|나온)/g,' ')
+  .replace(/(?:얘기|이야기)(?:한|했던|하신|가\s*나온)\s*(?:사람들?|분들?)?/g,' ')
+  .replace(/(?:말씀|언급)(?:하신|한)\s*(?:분들?|사람들?)/g,' ');
+ if(/빼(?:고|줘|주세요)|또는|혹은|제외|아니면/.test(text))error=ambiguous;
+ return {text,any,eitherIntent,except:[...new Set(except)],must,error};
+}
+function rqLogicLabel(p){
+ return [...(p.any||[]).concat(p.eitherIntent||[]).map(t=>t.join(' 또는 ')),...(p.except||[]).map(t=>t+' 제외'),...(p.withoutAuthors||[]).map(t=>'담당 '+t+' 제외')];
+}
+function rqPeopleIndex(rows){
+ const people=new Map();
+ for(const r of rows){
+  const key=rqSameContact(r);
+  if(key&&!people.has(key))people.set(key,{row:r,num:people.size+1});
+ }
+ return people;
+}
+
 function rqPlanReport(q,prev,today){
  const follow=rqReportFollow(q,prev);
  const base=follow?prev:null;
@@ -23012,6 +23065,7 @@ function rqPlanReport(q,prev,today){
  if(group)text=text.replace(/(?:나눠|분류해|구분해)\s*줘$/,' ');
  const unitText=text.match(/\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?/)?.[0];
  if(unitText)text=text.replace(unitText,' ');
+ const withoutAuthors=new Set(base?.withoutAuthors||[]);text=text.replace(rqSkipManager,(_,a,b)=>{withoutAuthors.add((a||b).replace(/^([가-힣]{3})[만은는을를]$/,'$1'));return ' ';});
  const author=text.match(/(?:담당자?|작성자)\s*[:：]?\s*([가-힣]{2,4}[a-zA-Z]?)(?=\s|$)/);
  const reverse=text.match(/(?:^|\s)([가-힣]{2,4}[a-zA-Z]?)\s*(?:담당자?|작성)(?:만|이|의|은|가|한|으로)?(?=\s|$)/);
  let writer='';
@@ -23021,13 +23075,14 @@ function rqPlanReport(q,prev,today){
   if(/^(?:전체|관련|일지|상담|최근|담당자?|보고서|내용|어떤|누가|기록)$/.test(nm))continue;
   writer=nm;text=text.replace(m[0],' ').replace(/(?:^|\s)(?:쓴|작성한|남긴)(?=\s|$)/,' ');break;
  }
+ const combo=rqSplitLogic(text,base);if(combo.error)return {error:combo.error};text=combo.text;
  const statement=rqReadStatement(text);
  text=statement.clean;
  if(/(?:아닌|아니고|없었던|언급하지|안\s*한|한\s*적\s*없|하지\s*않|이외|빼고|제외|말고|이거나|또는|혹은)/.test(text))
-  return {error:'일지에서는 동시에 들어간 단어를 찾아요. 제외하거나 둘 중 하나를 고르는 조건은 한 가지씩 검색해 주세요.'};
+  return {error:'조건을 확인해 주세요. “이주비 또는 분담금 언급한 일지”나 “그중 금리 제외”처럼 적어 주세요.'};
  const reaction=!statement.flags.length&&/(?:반응|의견|평가|어땠|어때)/.test(text);
  const terms=rqReportTerms(text.replace(/(?:(?:주민|사람들)\s*)?(?:반응|의견|평가)/g,' ').replace(/(?:이주비|금리|분담금|공사비|문의|조건|대출|얘기|요청)이(?=\s|$)/g,v=>v.slice(0,-1)));
- if(!terms.length&&!statement.flags.length&&!reaction&&!periodInfo.period&&!writer&&!limit&&!unitText&&!base&&!rqReportWord.test(q)&&!/최근|최신|이번|요즘|담당자?별/.test(q))return null;
+ if(!withoutAuthors.size&&!combo.eitherIntent.length&&!combo.must.length&&!combo.any.length&&!combo.except.length&&!terms.length&&!statement.flags.length&&!reaction&&!periodInfo.period&&!writer&&!limit&&!unitText&&!base&&!rqReportWord.test(q)&&!/최근|최신|이번|요즘|담당자?별/.test(q))return null;
  const mode=/관련도순/.test(q)?'rank':/최근|최신|마지막/.test(q)?'date':base?.mode||'rank';
  // “그중” narrows the previous result. “그럼” can replace its date.
  const narrow=base&&rqNarrowWord.test(q);
@@ -23045,8 +23100,8 @@ function rqPlanReport(q,prev,today){
  const compare=base&&/^(?:그럼|그러면)/.test(q);
  const replacing=new Set(terms.map(rqTermFamily).filter(Boolean));
  const priorTerms=(base?.terms||[]).filter(t=>!compare||!(statement.flags.length&&rqIntentWords.has(t)||replacing.has(rqTermFamily(t))));
- const allTerms=[...new Set([...priorTerms,...terms,...statement.flags])];
- return {terms:allTerms,period,empty,people:rqPeopleQuestion.test(q),
+ const allTerms=[...new Set([...priorTerms,...combo.must,...terms,...statement.flags])];
+ return {terms:allTerms,any:combo.any,eitherIntent:combo.eitherIntent,except:combo.except,withoutAuthors:[...withoutAuthors],period,empty,people:rqPeopleQuestion.test(q)||!!base?.people,
   unit:unitText?rqJournalUnit(unitText):base?.unit||'',author:writer||base?.author||'',reaction:reaction||(!statement.flags.length&&!!base?.reaction),
   group:group||'',mode,limit:limit?+limit[1]:/전체\s*보기/.test(q)?0:base?.limit||0,wide:rqWideWord.test(q)||!!base?.wide,
   question:follow?(base.question+' → '+q).slice(-540):q,follow};
@@ -23176,8 +23231,10 @@ function rqReportMatches(plan,scope,today,mask,cache){
  let skipped=0,read=0;
  if(plan.empty)return {list,read,skipped};
  const rules=plan.terms.filter(w=>rqIntentWords.has(w)).map(w=>rqIntentWords.get(w));
+ const skippedAuthors=new Set((plan.withoutAuthors||[]).map(rqFoldWord));for(const group of plan.eitherIntent||[])rules.push(group.map(t=>rqIntentWords.get(t)));
  const topics=plan.terms.filter(w=>!rqIntentWords.has(w));
  const testWords=topics.map(rqTopicTests);
+ const except=(plan.except||[]).map(rqTopicTests);for(const group of plan.any||[])testWords.push(group.flatMap(rqTopicTests));
  const has=(s,group)=>group.some(t=>typeof t==='string'?s.includes(t):t.test(s));
  const response=/문의|관심|질문|추천|우려|반응|신뢰|확인요청|의견|평가|반대|거부|선호|찬성|걱정|불만|좋|싫|긍정|부정|실망|호감|호응|요청|희망|만족|불안|기대|부담|아쉽|비싸|높다|비판/;
  for(const place of scope){
@@ -23192,12 +23249,14 @@ function rqReportMatches(plan,scope,today,mask,cache){
    const {date,unit,author,person,method,role,text,body,meta}=row;
    if(!date||date>today||!text||period&&(date<period.from||date>period.to||period.days&&!period.days.includes(date)))continue;
    if(plan.unit&&plan.unit!==unit||plan.author&&rqFoldWord(author)!==rqFoldWord(plan.author))continue;
+   if(skippedAuthors.size&&skippedAuthors.has(rqFoldWord(author)))continue;
    if(plan.contact){
     const rid=rcAssistText(log.personId||log.excelPersonId),p=plan.contact;
     if(place!==p.site||rqReverseName(person)!==rqReverseName(p.name)||rid&&p.pid&&p.pid!==rid||unit&&p.unit&&unit!==p.unit)continue;
     if(!(p.pid&&rid===p.pid)&&!(p.unit&&unit===p.unit&&p.uniqueUnit))continue;
    }
    read++;
+   if(except.some(g=>has(body,g)))continue;
    if(plan.reaction&&!response.test(body))continue;
    const needed=testWords.filter(group=>!meta.some(v=>group.includes(v)));
    if(!needed.every(g=>has(body,g)))continue;
@@ -23210,12 +23269,12 @@ function rqReportMatches(plan,scope,today,mask,cache){
     const folded=rqFoldWord(sentence);
     let anchor=-1,bonus=0;
     if(rules.length){
-     const positions=rules.map(rule=>rqStatementMatch(folded,rule));
+     const positions=rules.map(rule=>Array.isArray(rule)?(rule.map(v=>rqStatementMatch(folded,v)).find(n=>n>=0)??-1):rqStatementMatch(folded,rule));
      if(positions.some(i=>i<0))continue;
      anchor=positions[0];
      // In “A보다 B를 선호”, A is the comparison, not the preferred party.
      const border=folded.lastIndexOf('보다',anchor);
-     const evidence=border>=0&&/(?:선호|긍정|찬성)/.test(plan.terms.join(' '))?folded.slice(border+2):folded;
+     const evidence=border>=0&&/(?:선호|긍정|찬성)/.test(plan.terms.concat((plan.eitherIntent||[]).flat()).join(' '))?folded.slice(border+2):folded;
      if(!needed.every(g=>has(evidence,g)))continue;
      const hits=needed.map(g=>Math.min(...g.map(t=>typeof t==='string'?evidence.indexOf(t):evidence.search(t)).filter(i=>i>=0)));
      const distance=hits.length?Math.max(...hits.map(i=>Math.abs(i+folded.length-evidence.length-anchor))):0;
@@ -23235,11 +23294,11 @@ function rqReportMatches(plan,scope,today,mask,cache){
    }
    const excerpt=(start?'…':'')+best.slice(start,start+135)+(start+135<best.length?'…':'');
    let contactKey='';
-   if(plan.people&&person&&!/^(?:미상|미입력|미확인|미지정|무명|조합원|소유주|본인)$/.test(person)){
+   if(person&&!/^(?:미상|미입력|미확인|미지정|무명|조합원|소유주|본인)$/.test(person)){
     const id=rcAssistText(log.personId||log.excelPersonId);
     if(unit||id)contactKey=JSON.stringify([place.id??place.name,rqReverseName(person),unit||id]);
    }
-   list.push({contactKey,localPid:rcAssistText(log.personId||log.excelPersonId),key:plan.limit||plan.localBrief?key:null,site:mask(place.name),person,unit,author,method,role,date,text,excerpt,score,
+   list.push({contactKey,localPid:rcAssistText(log.personId||log.excelPersonId),key,site:mask(place.name),person,unit,author,method,role,date,text,excerpt,score,
     alias:topics.some(t=>!body.includes(t)&&!meta.includes(t)),row:/^\d+$/.test(String(log.sourceRow))?log.sourceRow:''});
   }
  }
@@ -23435,60 +23494,183 @@ function rqBriefSpec(raw,history,today){
 const rqDeskLabels={call:'다시 연락',send:'자료 전달',visit:'면담',arrange:'방문 일정 확인',reply:'확인 후 안내',booking:'방문 예약'};
 const rqDeskContact=r=>JSON.stringify([r.site, r.localPid||'', rqReverseName(r.person||''),r.unit||'']);
 function rqDeskPeriod(text,base){
- const s=text.replace(/(?:(20\d\d)\s*[./-]\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?!\d)/g,(_v,y,m,d)=>(y?y+'년 ':'')+m+'월 '+d+'일')
-  .replace(/담주/g,'다음 주').replace(/금주/g,'이번 주').replace(/차주/g,'다음 주')
-  .replace(/금일/g,'오늘').replace(/명일|이튿날|다음\s*날/g,'내일').replace(/이틀\s*후|이틀\s*뒤/g,'모레')
+ const day=n=>rcAssistShift(base,n);
+ const num={하루:1,이틀:2,사흘:3,나흘:4,닷새:5,일주일:7,한주:7,두주:14};
+ const s=rcAssistText(text)
+  // A building/unit or a telephone number must never turn into a month and day.
+  .replace(/\d{1,5}\s*-\s*(?:\d{3,5}|\d{1,2}\s*호)(?!\d)(?:\s*-\s*\d+)?/g,' ')
+  .replace(/(?<![\d./-])(?:(20\d\d)\s*[./-]\s*)?(\d{1,2})\s*[./-]\s*(\d{1,2})(?!\d|[/-]\d|\s*호)/g,(_v,y,m,d)=>(y?y+'년 ':'')+m+'월 '+d+'일')
+  .replace(/담주|차주/g,'다음 주').replace(/금주/g,'이번 주').replace(/내주(?=\s|말|에|$)/g,'다음 주')
+  .replace(/금일/g,'오늘').replace(/내일\s*모레|낼모레/g,'모레').replace(/명일|이튿날|다음\s*날/g,'내일')
+  .replace(/글피/g,()=>day(3))
+  .replace(/(?<!\d)(?:(\d{1,2})\s*(일|주(?:일)?)|(하루|이틀|사흘|나흘|닷새|일주일|한\s*주|두\s*주))\s*(?:후|뒤)(?!속)/g,
+   (_,n,u,k)=>day(k?num[rcAssistCompact(k)]:+n*(u==='일'?1:7)))
+  .replace(/((?:다음|이번|이)\s*달)\s*(\d{1,2})\s*일(?!정|지|차|째|간)/g,(_,m,d)=>rqSearchMonth(base,m.startsWith('다음')?1:0).from.slice(0,8)+d.padStart(2,'0'))
+  .replace(/이번\s*달\s*말|이달\s*말|다음\s*달\s*말|(?<!\d)월말/g,m=>rqSearchMonth(base,m.startsWith('다음')?1:0).to)
+  .replace(/(이번|다음)\s*주\s*([월화수목금토일])(?=\s|에|까지|로|$)/g,'$1주 $2요일')
   .replace(/([월화수목금토일])요일(?=[가-힣])/g,'$1요일 ')
-  .replace(/(?:\d{1,2}월\s*)?\d{1,2}일\s*\([월화수목금토일]\)/g,m=>m.replace(/\(.+\)/,''));
- const relative=s.match(/(\d{1,2})\s*일\s*(?:후|뒤)/);
- if(relative){const from=rcAssistShift(base,+relative[1]);return {from,to:from};}
- const monthEnd=s.match(/이번\s*달\s*말|이달\s*말|다음\s*달\s*말|월말/);
- if(monthEnd){const {to}=rqSearchMonth(base,/다음/.test(monthEnd[0])?1:0);return {from:to,to};}
- let p=rqSearchPeriod(s,base);
- if(p?.from&&base.slice(5,7)==='12'&&p.from.slice(5,7)==='01'&&/1\s*월/.test(s)&&!/\d{4}년/.test(s))p=rqSearchPeriod(s,(+base.slice(0,4)+1)+'-01-01');
- return p;
+  .replace(/(\d{1,2}일|오늘|내일|모레)\s*\([월화수목금토일]\)/g,'$1')
+  .replace(/(?<!\d)(0?1)\s*월/g,(m,_,i,str)=>base.slice(5,7)==='12'&&!/\d{4}\s*년\s*$/.test(str.slice(Math.max(0,i-10),i))?(+base.slice(0,4)+1)+'년 1월':m);
+ return rqSearchPeriod(s,base);
 }
 function rqDeskTasks(rows,today){
- const start=rcAssistShift(today,-89),open=new Map(),closed=new Map();
+ const start=rcAssistShift(today,-89),recent=rcAssistShift(today,-13),groups=new Map();
  const types=[
   ['arrange',/(?:라운지|갤러리|투어|방문)(?:일정|예약)(?:을|를)?(?:확인|조율|안내)/],
-  ['send',/(?:서류|도면|문서|파일|자료|제안서|안내문|링크|문자|메일|카톡|정보|견적서|문건|책자).{0,9}?(?:보내|보내드|전달|공유|발송|송부|보냈|보냄|보내드렸|보내줌|발신)|송부|발송/],
-  ['call',/재통화|재연락|연락|전화(?!번호)|통화|콜백/],
-  ['visit',/만나|만났|만남|면담|미팅|대면상담|방문|찾아뵙|찾아뵈|찾아뵀|뵙기|뵙고|뵙기로|뵈기/],
+  ['send',/(?:서류|도면|문서|파일|자료|제안서|계약서|안내문|링크|문자|메일|카톡|정보|견적서|문건|책자).{0,10}?(?:보내|전달|공유|발송|송부|전송|보냈|보냄|발신)|송부|발송|전송/],
+  ['call',/재통화|재연락|연락(?!처)|전화(?!번호)|통화|콜백|전화드/],
+  ['visit',/만나|만났|만남|뵙|뵈|뵀|면담|미팅|대면상담|방문|찾아갈|찾아가/],
   ['reply',/회신|답변|확인후안내|알려드리/]
  ];
+ const timePattern=/(?<!\d)(?:오전|오후)?\s*(?:[01]?\d|2[0-3])\s*(?::\s*[0-5]\d|시(?!간)(?:\s*(?:[0-5]?\d분|반))?)/g;
+ const timeKey=t=>t?rcAssistTime(t.replace(/시\s*반/,'시30')):'';
+ const split=/\n+|[;!。]|(?<=[?？])\s+|(?<!\d)\.(?=\s|$)|(?<=완료|취소|철회|전달함|보냈음|하기로|하기로함|예정|확정|약속|했음|함|예정임|보류|연기|부재중|부재|미응답)[,，](?!\s*(?:부재|연결\s*실패|안\s*받|받지|미응답|통화\s*불가|실패|취소|보류|철회))\s*|(?<=완료하고|완료했고|완료후|했으며|하였고|드렸고|했고|취소하고|예정이며|하기로하고|하기로했고)\s+/;
  for(const r of rows){
   if(!r.date||r.date<start||r.date>today||!r.text||!r.person)continue;
-  if(!/연락|통화|전화|자료|발송|안내|제안|방문|면담|미팅|만나|뵙|만났|뵈|전달|송부|공유|보내|완료|답변|회신|콜백|약속|취소|만남|보냈|알려드/.test(r.text))continue;
-  const id=rqDeskContact(r);
-  for(const block of r.text.split(/\n+|[;!?。]|(?<!\d)\.(?=\s|$)|(?<=완료|취소|철회|전달함|보냈음)[,，]\s*/)){
-   const quote=block.trim(),s=rcAssistCompact(quote);if(!s)continue;
+  const id=rqDeskContact(r),uncertain=!r.unit&&!r.localPid,name=rqReverseName(r.person);
+  // Only reconcile separate reports when both the site and contact are identified.
+  const identity=uncertain?r:JSON.stringify([id,r.contactKey||'']);
+  let seq=0;
+  for(const block of r.text.split(split)){
+   const raw=block.trim(),s=rcAssistCompact(raw);
+   if(!s||/[?？]/.test(s))continue;
    const found=types.find(([,re])=>re.test(s));
    if(!found&&!/약속|재일정/.test(s))continue;
-   const kind=found?.[0]||'visit',key=id+'|'+kind;
-   const canceled=/취소(?!되지않|하지않|안|예정|여부)|철회|보류|중단|하지않기로|안하기로|필요없|연락거부|수신거부|다시연락하지말|연락하지말|연락금지|전화하지말/.test(s);
-   const plan=/기로(?:함|했|하였|약속|결정|협의|예정|정함|$)|(?:할|드릴|줄|드리거나|하기로|뵐)?예정|약속(?:함|했|잡|확정|$)|일정확정|(?:후속업무|할일)[:：]|요청받음|(?:연락|통화|전화|방문|답변|회신|발송|전달|면담|미팅)(?:요청|필요|필수|바람)|달라(?:고)?(?:요청|함)|해달라고/.test(s);
-   const completed=!/(?:미완료|완료(?:되지|하지|여부|예정|했는지)|못했|하지않|불발|부재중|미전달|미발송|실패)/.test(s)&&
-    /완료|보냈|보냄|보내드렸|연락드렸|전달드렸|찾아뵀|만났|(?:연락|통화|전달|발송|면담|만남|방문|회신|송부|안내|답변|미팅|공유)(?:을|를)?(?:마침|했음|했[다어]|함|하였|끝|마쳤|실시|드림|됨)/.test(s);
-   if(canceled||completed&&!plan){
-    if((r.localPid||r.unit)&&(!closed.has(key)||closed.get(key)<r.date))closed.set(key,r.date);
-    continue;
+   const kind=found?.[0]||'visit';
+   if(/제3자|전해들|소문|카더라|전언|전해짐|들었다|들었음|들음|라고들|다더라|다고함|다고했|라고전|다고전|라고하심|기로하셨|기로하심|예정이[라시]|예정없|약속없|할지미정|아직미정|여부미정|미확정|약속하지|하지않았|하지못했|안하기로한건아니/.test(s))continue;
+   const requested=/(?:해|해줘|보내|해주|달라|달라고)(?:달라|달라고)?(?:요청|부탁)|(?:전화|연락|방문|회신|전달|발송|면담)(?:을|를)?(?:요청|부탁)/.test(s);
+   const pos=name.length>=2?s.toLowerCase().indexOf(name):-1;
+   if(!requested&&(pos>=0&&/^(?:님|씨)?(?:이|가|께서|은|는)/.test(s.slice(pos+name.length))||
+    /(?:상대방|위원장|고객|조합원|소유주|본인|부인|남편|그분|주민|지인|요청자|회장|이사|부장|팀장|대표|시공사|경쟁사|타사|조합|가족|아들|딸|배우자|임원|직원|[가-힣]{2,4}[씨님])(?:님)?(?:이|가|께서|은|는|측에서|에서).{0,32}(?:자료|전화|연락|회신|방문|통화|발송|만나|면담|미팅|전달|보내)/.test(s)||
+    /(?:연락|전화|자료|답변|회신)(?:을|를)?받기로|연락주기로|전화주기로|방문하시|연락하시|전화하시|보내주시|보내주신/.test(s)))continue;
+   // An uncertain or explicitly negated status is not evidence that a prior task was closed.
+   if(/(?:예정|약속|확정|필요|취소|완료|변경|연기|보류|철회)(?:은|는|이|가|(?:된|한)(?:게|건|것이?))?(?:아님|아니|아닌|아닙|아닐|아냐)|(?:철회|취소|완료|연기|변경|보류)(?:는|가)?(?:되지|하지|하지는)?(?:안|않|여부|미정|불가|할지|할수|검토|요청|예정|(?:의사|계획)?(?:이|가)?없)/.test(s))continue;
+   const cancel=/취소|철회|보류|중단|하지않기로|안하기로|필요없|연락거부|수신거부|연락하지말|연락금지|전화하지말|무산|못하게됨/.test(s);
+   const move=!cancel&&/(?:연기|미룸|미뤘|미뤄|(?:일정|약속|연락|면담|방문|통화|전화|미팅|회신|발송|전달|일자|시각|시간|날짜|로|까지|에)(?:을|를|이|가|은|는)?변경|재조정|옮김|옮겼|재일정)(?!여부|검토|할지|요청|예정|없|하지않)/.test(s);
+   const plan=/기로(?:함|했|하였|약속|결정|협의|예정|정함|하고|$)|예정|약속(?:함|했|잡|확정|$)|(?:일정|통화|연락|미팅|면담|방문|전화|예약)확정|(?:후속업무|할일)[:：]|요청받음|(?:연락|통화|전화|방문|답변|회신|발송|전달|면담|미팅)(?:요청|필요|필수|바람)|달라(?:고)?(?:요청|함)|해달라고|(?:드릴게|드리겠|하겠|하겠습니다|할게|뵙겠|뵐게|뵙겠습니다|해야함|해야한다|할것|하기$)/.test(s);
+   const done=!/(?:미완료|완료(?:되지|하지|여부|예정|했는지)|못했|하지않|불발|부재|미응답|통화불가|안받|받지않|미전달|미발송|실패|안됨|미실시)/.test(s)&&
+    /완료|보냈|보냄|보내드렸|연락드렸|전화드렸|전달드렸|뵀|만났|(?:연락|통화|전화|전달|발송|면담|만남|방문|회신|송부|안내|답변|미팅|공유)(?:을|를)?(?:마침|했음|했[다어고]|함|하였|끝|마쳤|실시|드림|됨)/.test(s);
+   const close=cancel||move||done&&!plan;
+   if(!close&&/연락하지|전화하지|만나지않|방문하지|안만나|전달하지|보내지않|하지않|계획없|아니라고|하기어려|어렵다고|안보내|안드리|부정확|미정임|못하기로|안(?:연락|전화|방문|할|드릴)|예정이었|여부|가능성|불확실|취소|계획미정/.test(s))continue;
+   let period=rqDeskPeriod(raw,r.date),old=null;
+   if(move&&period?.error){
+    // “21일 면담을 23일로 연기” has a source and a destination, never a date range.
+    const dates=[...raw.matchAll(/(?:(?:20\d\d\s*년\s*)?\d{1,2}\s*월\s*)?\d{1,2}\s*일|(?<!\d)(?:20\d\d[./-])?\d{1,2}[./-]\d{1,2}(?!\d)|오늘|내일|모레|(?:이번|다음|담|차)\s*주(?:\s*[월화수목금토일]요일)?|[월화수목금토일]요일/g)];
+    if(dates.length===2){old=rqDeskPeriod(dates[0][0],r.date);period=rqDeskPeriod(dates[1][0],r.date);}
    }
-   if(!plan||/취소여부|미확정|연락하지|약속하지|만나지않|방문하지|안만나|전달하지|예정없|계획없|아니라고|여부미정|할지미정|하기어려|어렵다고|안보내|안드리|아직미정|부정확|미정임|제3자|전해들|소문|예정이었으나/.test(s))continue;
-   if(/(?:상대방|위원장|고객|조합원|소유주|본인|부인|남편|그분|주민|지인)(?:이|가|께서|은|는|측에서).{0,14}?(?:자료를?보내|전화|연락|회신|방문|통화)(?!.*(?:요청|부탁))/.test(s)||/(?:연락|전화|자료)(?:을|를)?받기로/.test(s))continue;
-   const p=rqDeskPeriod(quote,r.date);
-   if(p?.error||p?.from&&p.to<r.date)continue;
-   const t=quote.match(/(?:오전|오후)?\s*(?:[01]?\d|2[0-3])\s*(?::\s*[0-5]\d|시(?:\s*(?:[0-5]?\d분|반))?)/);
-   const task={...r,id,kind,category:rqDeskLabels[kind],quote,due:p?.from||'',until:p?.to||'',time:t?.[0].trim()||'',uncertain:!r.unit&&!r.localPid,record:r.date};
-   if(!task.due&&r.date<rcAssistShift(today,-13))continue;
-   const topic=kind==='send'?s.match(/제안서|도면|계약서|안내문|견적서|책자/)?.[0]||'':'';
-   const slot=key+'|'+topic;
-   const prior=open.get(slot);
-   if(!prior||task.date>prior.date||task.date===prior.date&&task.due&&!prior.due)open.set(slot,task);
+   if(period?.error||old?.error)continue;
+   const times=(raw.match(timePattern)||[]).map(t=>t.trim());
+   const time=times[move?times.length-1:0]||'';
+   const fixed=period&&period.from===period.to;
+   const scheduled=fixed&&/(?:재통화|재연락|전화|연락|콜백|통화|면담|미팅|방문|만남|찾아뵙기|전화드리기|통화하기|만나기|뵙기)(?:하기|드리기|진행)?$/.test(s);
+   if(!close&&!plan&&!scheduled)continue;
+   const topic=kind==='send'?s.match(/제안서|도면|계약서|안내문|견적서|책자|문서|서류/)?.[0]||'':'';
+   const shifted=move&&period&&(/(?:로|에|까지)(?:전화|통화|연락|방문|면담|미팅|발송|전달|회신)?(?:약속|일정)?(?:을|를)?(?:연기|미룸|미뤘|미뤄|변경|재조정|옮김|옮겼)|(?:연기|변경|재조정|미룸)(?:하여|해서|후|[:：])/.test(s)||old||plan);
+   const target=shifted&&times.length<2?old:old||period;
+   const at=raw.search(/(?:전화|연락|콜백|통화|보내|전달|발송|공유|면담|방문|만나|뵙|약속|미팅|회신|답변)/);
+   const begin=Math.max(0,Math.min(raw.length-135,at-72)),quote=raw.slice(begin,begin+135);
+   if(!groups.has(identity))groups.set(identity,[]);
+   const events=groups.get(identity);
+   if(close)events.push({r,seq:seq++,kind,topic,target,time:shifted?(times.length===2?times[0]:''):time,close:true,done:done&&!cancel&&!move});
+   if((close&&!shifted)||period&&period.to<r.date||!period&&r.date<recent)continue;
+   for(const d of period?.days||[period?.from||'']){
+    if(d&&d<r.date&&period?.days)continue;
+    const task={...r,id,kind,category:rqDeskLabels[kind],quote,due:d,until:period?.days?d:period?.to||'',time,uncertain,record:r.date};
+    events.push({r,seq:seq++,kind,topic,time,task});
+   }
   }
  }
- return [...open.values()].filter(x=>(closed.get(x.id+'|'+x.kind)||'')<x.record);
+ const result=[];
+ for(const events of groups.values()){
+  const open=new Map();
+  // The report list is often newest first. Keep clause order within a note.
+  events.sort((a,b)=>a.r.date.localeCompare(b.r.date)||(a.r===b.r?a.seq-b.seq:Number(!!a.close)-Number(!!b.close)));
+  for(const ev of events){
+   const {r,kind,topic,time,task,target}=ev;
+   if(task){
+    open.set(JSON.stringify([kind,topic,task.due,task.until,timeKey(time)]),ev);
+    continue;
+   }
+   let hits=[...open.entries()].filter(([,x])=>x.kind===kind&&(!topic||!x.topic||topic===x.topic)&&
+    (!time||!x.time||timeKey(time)===timeKey(x.time)));
+   if(target){
+    const dated=hits.filter(([,x])=>x.task.due&&target.from<=x.task.until&&target.to>=x.task.due);
+    // A completion logged "today" can also resolve a single late commitment.
+    hits=!dated.length&&ev.done&&target.from===r.date&&target.to===r.date?
+     hits.filter(([,x])=>x.task.until&&x.task.until<r.date):dated;
+   }
+   if(time&&hits.some(([,x])=>x.time))hits=hits.filter(([,x])=>x.time);
+   if(topic&&hits.some(([,x])=>x.topic===topic))hits=hits.filter(([,x])=>x.topic===topic);
+   if(!target&&ev.done){
+    const due=hits.filter(([,x])=>x.task.due&&x.task.due<=r.date);
+    if(due.length)hits=due;
+    else if(!/미리|앞당겨/.test(r.text))hits=hits.filter(([,x])=>!x.task.due);
+   }
+   if(!target&&hits.length>1){
+    const now=hits.filter(([,x])=>x.task.due===r.date);
+    if(now.length===1)hits=now;
+   }
+   if(hits.length===1)open.delete(hits[0][0]);
+  }
+  for(const ev of open.values())result.push(ev.task);
+ }
+ return result;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 const rqDeskMD=d=>Number(d.slice(5,7))+'월 '+Number(d.slice(8))+'일';
 function rqDeskWhen(x,today){
  if(!x.due)return '날짜 미정';
@@ -23503,7 +23685,7 @@ function rqDeskSort(a,b,today){
 function rqDeskIntent(q){
  const s=rcAssistCompact(q);
  if(/아니|제외|빼고|말고|비교|반대|뜻|연락처|전화번호|(?:갔|만난|만났|방문한|연락했|통화했|전화했|이미끝난|참석한)|몇명|지난주/.test(s))return '';
- const first=/누구(?:를|한테|에게|랑|와|하고|부터|먼저|야|지|있|만나|연락|$)|누굴|누가|어느분|먼저|우선|우선순위|가장|제일|급한|급해|첫번째|부터할|중요한사람/.test(s);
+ const first=/누구(?:를|한테|에게|랑|와|하고|부터|먼저|야|지|있|만나|연락|$)|누굴|누가|어느분|먼저|우선|우선순위|가장|제일|(?<!언)급한|(?<!언)급해|첫번째|부터할|중요한사람/.test(s);
  const call=/연락|전화|통화|콜백|회신/.test(s),meet=/만나|면담|미팅|방문할|방문해야|만날|뵈야|뵐|뵙|찾아가/.test(s);
  if((first||/해야(?:하|할|되|해|돼)|할(?:분|사람|곳|대상)|예정인(?:분|사람)|놓친|밀린|미뤄진/.test(s))&&!/일지|말했던|요청한|달라고한/.test(s)){
   if(call&&meet)return 'all';
@@ -23512,7 +23694,7 @@ function rqDeskIntent(q){
   if(/보낼|보내야|전달할|자료전달|발송/.test(s))return 'send';
  }
  if((first||/리스크|주요민원|신경써야|걱정거리/.test(s))&&/신경써야|신경쓸|문제|이슈|걱정|주의할|위험|리스크|불만|민원|주의해야/.test(s)&&!/(?:누가|누구|사람|담당|문서|날씨)/.test(s))return 'risk';
- if(/놓친|빠뜨린|빼먹은|누락된|밀린|기한지난|남아있는|처리못|깜빡한|미처리|못챙긴|약속한것|부탁한것|부탁한거|챙겨야할사람|챙길사람|업무우선순위|할일우선순위|우선순위|업무브리핑|아침브리핑|오늘브리핑|오늘할거|급한(?:일|업무)|뭐부터|우선할일|우선챙/.test(s)&&!/파일|공고|문서함|추가확인사항|의사록|도면명/.test(s))return 'all';
+ if(/놓친|빠뜨린|빼먹은|누락된|밀린|기한지난|남아있는|처리못|깜빡한|미처리|못챙긴|약속한것|부탁한것|부탁한거|챙겨야할사람|챙길사람|업무우선순위|할일우선순위|우선순위|업무브리핑|아침브리핑|오늘브리핑|오늘할거|(?<!언)급한(?:일|업무)|뭐부터|우선할일|우선챙/.test(s)&&!/파일|공고|문서함|추가확인사항|의사록|도면명/.test(s))return 'all';
  return '';
 }
 
@@ -23686,7 +23868,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   };
   box.append(headline,consent,questionEdit,preview,run,status);results.append(box);
  }
- function showReport(plan,scope,identity,version,soft=false){
+ function showReport(plan,scope,identity,version,soft=false,trail=[]){
   if(!plan)return false;
   if(plan.error){if(soft)return false;draw({message:plan.error});return true;}
   if(!scope.length){if(soft)return false;draw({message:'일지를 조회할 현장을 먼저 골라 주세요.'});return true;}
@@ -23694,14 +23876,14 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(soft&&!total)return false;
   const rows=plan.limit?found.list.slice(0,plan.limit):found.list;
   lastFilter='';lastSearch=lastSchedule=lastWeather=null;
-  rqContext={plan,scope,identity,shown:total>rows.length?new Set(rows.map(r=>r.key)):null};
+  rqContext={plan,scope,identity,today,rows,trail,warning:found.skipped?'일부 현장의 기록은 제외됐어요.':'',shown:total>rows.length?new Set(rows.map(r=>r.key)):null};
   const label=scope.length===1?scope[0].name:'전체 현장',p=plan.period;
-  const filters=[label,plan.pair?"같은 기간 비교":p?(p.days?p.days.join(' · '):p.from===p.to?p.from:(p.from||'처음')+' ~ '+(p.to>today?today:p.to)):'전체 기간',plan.contact?.name,plan.unit||plan.contact?.unit,plan.author?'담당 '+plan.author:'',...plan.terms,plan.reaction?'반응·의견':''];
+  const filters=[label,plan.pair?"같은 기간 비교":p?(p.days?p.days.join(' · '):p.from===p.to?p.from:(p.from||'처음')+' ~ '+(p.to>today?today:p.to)):'전체 기간',plan.contact?.name,plan.unit||plan.contact?.unit,plan.author?'담당 '+plan.author:'',...plan.terms,...rqLogicLabel(plan),plan.reaction?'반응·의견':''];
   if(plan.contact)lastJournal={site:plan.contact.site,key:JSON.stringify([plan.contact.pid,rcJournalName(plan.contact.name),plan.contact.unit]),day:''};
   const top=h('div','rq-answer-title');
   let peopleLabel='';
   if(plan.people&&total){
-   const count=new Set(found.list.map(r=>plan.localBrief?rqSameContact(r):r.contactKey).filter(Boolean)).size;
+   const count=new Set(found.list.map(r=>rqSameContact(r)).filter(Boolean)).size;
    const unknown=found.list.reduce((n,r)=>n+Number(!r.contactKey),0);
    peopleLabel=(count?'접촉자 '+count.toLocaleString('ko-KR')+'명 · ':'')+(unknown?'인원 미확인 '+unknown+'건 · ':'');
   }
@@ -23744,15 +23926,16 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   }
   if(rows.some(r=>r.alias))results.append(h('small','rq-fine','관련 표현·브랜드명으로 찾은 일지도 포함돼요.'));
   if(plan.localBrief)presentLocalBrief(rows,plan,identity,version);else reportEvidenceButton(rows,plan.question,identity,version);
+  const peopleIndex=rqPeopleIndex(rows);
   const stream=h('div','rq-hits');let at=0;
   const drawRows=(n=5)=>{
    if(!live(identity)||turn!==version)return;
    for(const r of rows.slice(at,at+n)){
     const item=h('details','rq-hit'),head=h('summary'),meta=h('span','rq-hit-meta');
     const who=[scope.length>1?r.site:'',r.person||'이름 미기재',r.unit].filter(Boolean).join(' · ');
-    meta.append(h('b','',who),h('time','',r.date));
+    meta.append(h('b','',(peopleIndex.has(rqSameContact(r))?peopleIndex.get(rqSameContact(r)).num+'. ':'')+who),h('time','',r.date));
     const text=h('span','rq-snippet');
-    const terms=plan.terms.filter(w=>w.length>=2&&/^[\p{L}\p{N}]+$/u.test(w));
+    const terms=[...plan.terms,...(plan.any||[]).flat(),...(plan.eitherIntent||[]).flat()].filter(w=>w.length>=2&&/^[\p{L}\p{N}]+$/u.test(w));
     if(terms.length){
      const segs=r.excerpt.split(new RegExp('('+terms.join('|')+')','ig'));
      segs.forEach((s,i)=>text.append(i%2?h('mark','',s):document.createTextNode(s)));
@@ -24223,10 +24406,10 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const labels={call:'연락할 순서',send:'전달할 자료',visit:'면담과 방문 예약',all:'먼저 챙길 일',risk:'우려·불만이 나온 일지'};
   const top=h('div','rq-answer-title'),a=s.shown,empty=!a.length;
   top.append(h('strong','',labels[s.mode]+' · '+(empty&&s.warning?'일부만 확인':a.length+'건')));
-  results.replaceChildren(top,h('small','rq-fine',maskRecord(deskHint(s))));
+  if(s.briefing){results.replaceChildren();rqWorkSummary(s);if(a.length)results.append(top);}else results.replaceChildren(top,h('small','rq-fine',maskRecord(deskHint(s))));
   if(s.warning)results.append(h('div','rq-assist-warning',s.warning));
   if(empty){
-   results.append(paragraph(s.warning?'확인된 자료에서는 조건에 맞는 항목을 찾지 못했어요.':'조건에 맞는 기록이 없어요.'));
+   if(!s.briefing)results.append(paragraph(s.warning?'확인된 자료에서는 조건에 맞는 항목을 찾지 못했어요.':'조건에 맞는 기록이 없어요.'));
    if(s.undated)results.append(h('small','rq-fine','날짜가 정해지지 않은 약속 '+s.undated+'건은 “날짜 미정만”으로 볼 수 있어요.'));
    return;
   }
@@ -24234,7 +24417,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const ranks=[...rqTopicTally(a.map(x=>({text:x.quote})))].sort((x,y)=>y[1]-x[1]);
    if(ranks.length)results.append(h('p','rq-summary','우려·불만과 함께 나온 주제\n'+ranks.slice(0,3).map(([k,n])=>k+' '+n+'건').join(' · ')));
    results.append(h('small','rq-fine','같은 문장에서 확인한 표현이에요. 접촉자의 현재 입장과 다를 수 있어요.'));
-  }else{
+  }else if(!s.briefing){
    const first=a[0];
    const main=h('div','rq-summary'),past=a.filter(x=>x.until&&x.until<s.today).length;
    const today=a.filter(x=>x.due===s.today&&x.until===s.today).length;
@@ -24295,12 +24478,12 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     arrange:'방문 일정을 확인하려고 연락드립니다. 편하신 날짜와 시간을 알려주실 수 있을까요?',
     reply:'문의하신 내용과 관련해 연락드립니다. 잠시 통화 가능하실까요?',
     risk:'지난 상담 때 말씀해 주신 부분을 조금 더 듣고 싶습니다. 편하실 때 잠시 통화해도 될까요?',
-    booking:rqDeskMD(x.due)+' '+(x.time?x.time+' ':'')+x.category+' 일정을 확인하려고 연락드립니다. 변경 사항이 있으실까요?'
+    booking:rqDeskMD(x.due||s.today)+' '+(x.time?x.time+' ':'')+x.category+' 일정을 확인하려고 연락드립니다. 변경 사항이 있으실까요?'
    };
    const short=/짧|간단|한줄/.test(question);
-   const subject=/이주비|분담금|공사비|주차장|금리|사업 일정|라운지|갤러리/.exec(x.quote||'')?.[0];
+   const subject=(s.report&&rqKeyPhrases([{text:x.quote}])[0])||/이주비|분담금|공사비|주차장|금리|사업 일정|라운지|갤러리/.exec(x.quote||'')?.[0];
    const briefText={call:'잠시 통화 가능하실까요?',send:'자료를 어디로 보내드릴까요?',arrange:'방문은 언제가 편하실까요?',visit:'언제 뵈면 편하실까요?',reply:'문의하신 내용으로 잠시 통화 가능하실까요?',risk:'의견을 더 듣고 싶습니다. 통화 가능하실까요?',profile:'잠시 통화 가능하실까요?',booking:rqDeskMD(x.due||s.today)+' '+x.category+' 일정에 변동이 있으실까요?'};
-   const msg=short?'안녕하세요. '+briefText[x.kind]:'안녕하세요, '+x.person+'님. '+(subject&&x.kind==='call'?subject+' 관련해서 연락드립니다. 편하게 통화하실 수 있는 시간이 있을까요?':draft[x.kind]);
+   const msg=s.report&&subject&&!short?'안녕하세요, '+x.person+'님. '+subject+' 관련해 더 궁금하신 부분이 있으실까요? 편하실 때 말씀 부탁드립니다.':short?'안녕하세요. '+briefText[x.kind]:'안녕하세요, '+x.person+'님. '+(subject&&x.kind==='call'?subject+' 관련해서 연락드립니다. 편하게 통화하실 수 있는 시간이 있을까요?':draft[x.kind]);
    results.append(h('p','rq-summary',maskRecord(msg)),h('small','rq-fine',type+' · 전송하지 않았어요.'));
    s.draft=type;
    return;
@@ -24311,12 +24494,12 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   }
   if(x.kind!=='profile')results.append(paragraph(deskWhy(x,s.today)));
   if(!['booking','risk','profile'].includes(x.kind))results.append(h('p','rq-summary',x.record+' 일지\n“'+safeQuote(x.quote)+'”'));
-  if(/최근|상담|일지|준비|주의|배경|브리핑|정리|이력/.test(question)){
+  if(s.report||/최근|상담|일지|준비|주의|배경|브리핑|정리|이력/.test(question)){
    if(!evidence.length)results.append(paragraph('최근 90일 안에 같은 사람으로 확인할 수 있는 상담 일지가 없어요.'));
    else{
     deskConsult(s,x,evidence,question);
-    results.append(title('최근 상담'));
-    for(const r of evidence.slice(0,3))results.append(paragraph(r.date+'  “'+safeQuote(r.excerpt)+'”'));
+    results.append(title(s.report?'검색 조건에 맞는 상담':'최근 상담'));
+    for(const r of (s.report?evidence.slice().sort((a,b)=>b.date.localeCompare(a.date)):evidence).slice(0,3))results.append(paragraph(r.date+'  “'+safeQuote(r.excerpt)+'”'));
    }
   }
  }
@@ -24328,7 +24511,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const back=()=>{deskMemory=prev;};
   if(/목록으로|아까목록|다시목록|처음목록|전체다시/.test(s)){
    if(/처음목록|전체다시/.test(s))Object.assign(prev,{shown:prev.items,index:null,draft:'',manager:'',topic:'',withoutDate:false});
-   deskShow(prev);return true;
+   prev.briefing=false;deskShow(prev);return true;
   }
   const move=/^(?:그다음|다음사람|다음분|이전사람|앞사람)/.test(s);
   if(match||move||/^(?:그분|그사람|이분|왜|근거|문자초안|통화멘트|상담준비|만나기전)/.test(s)||prev.draft&&/짧|한줄/.test(s)){
@@ -24339,7 +24522,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    deskFocus(prev,idx,s+(/만나기전/.test(s)?'준비':'')+(prev.draft&&/짧|한줄/.test(s)?prev.draft:''));return true;
   }
   if(/담당(?:자)?별/.test(s)){
-   const counts=new Map();for(const r of prev.shown)counts.set(r.author||'미지정',(counts.get(r.author||'미지정')||0)+1);
+   prev.briefing=false;const counts=new Map();for(const r of prev.shown)counts.set(r.author||'미지정',(counts.get(r.author||'미지정')||0)+1);
    results.replaceChildren(title('담당별 · '+prev.shown.length+'건'),paragraph([...counts].map(([k,v])=>k+' '+v+'건').join(' · ')||'해당 기록이 없어요.'));back();return true;
   }
   const rest=s.replace(/^(?:그중에서|그중에|그중|거기서|그럼|그러면)/,'');
@@ -24364,7 +24547,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    if(!topic)return false;
    tag=topic;chosen=chosen.filter(x=>rqTopicTally([x]).has(rqTopicGroups.find(g=>g.includes(topic))[0])||rqFoldWord(x.text).includes(topic));
   }
-  Object.assign(prev,{shown:chosen,index:null,draft:'',topic:tag||prev.topic});deskShow(prev);return true;
+  Object.assign(prev,{briefing:false,shown:chosen,index:null,draft:'',topic:tag||prev.topic});deskShow(prev);return true;
  }
 
 
@@ -24382,7 +24565,8 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const recent=notes.slice(0,5);
   const topics=rqTopicTally(recent);
   const key=Object.keys(prompts).find(k=>topics.has(k));
-  const fallback=key?prompts[key]:'지난번에 나눈 이야기 중 더 확인해 드릴 내용이 있으실까요?';
+  const exact=rqKeyPhrases(recent.map(r=>({text:r.excerpt})));
+  const fallback=exact.length>1?exact.join(', ')+' 중 어떤 내용을 먼저 확인해 드릴까요?':exact.length?exact[0]+' 관련해서 더 궁금하신 부분이 있으실까요?':key?prompts[key]:'지난번에 나눈 이야기 중 더 확인해 드릴 내용이 있으실까요?';
   const label=h('div','rq-fine','상담을 시작할 때'),line=h('p','rq-summary',fallback);
   results.append(label,line);
   if(!rqDevice.available||!recent.length)return;
@@ -24435,18 +24619,18 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  }
 
 
- async function deskAnswer(q,prev,scope,today,identity,request,history,previous){
+ async function deskAnswer(q,prev,scope,today,identity,request,history,previous,briefing=false){
   const validPrev=prev&&prev.identity===identity&&prev.today===today&&prev.scope.every(v=>(router?.available||pickerSite()).includes(v));
   const plain=rcAssistCompact(q);
   if(/^(?:(?:너|넌|너는|누렁이는)?(?:무슨일을|뭘|뭐|어디까지)(?:도와줄수있어|할수있어|할줄알아|해줄수있어|할수있니|할수있냐)|사용법|도움말|너누구야|안녕|안녕하세요|도와줘)$/.test(plain)){
-   results.replaceChildren(title('누렁이예요.'),paragraph('“오늘 누구부터 연락할까?”라고 물어보세요. 일지에 적힌 약속을 순서대로 확인해 드려요.'),paragraph('이어서 “첫 번째 분 상담 준비해줘”, “그분께 보낼 문자 초안 써줘”처럼 말씀하셔도 돼요.'));
+   results.replaceChildren(title('누렁이예요.'),paragraph('“오늘 브리핑해줘”로 예약과 후속 약속, 최근 상담을 확인하고 “보고용 세 줄로”라고 해 보세요.'),paragraph('“오늘 누구부터 연락할까?”라고 물어보세요. 일지에 적힌 약속을 순서대로 확인해 드려요.'),paragraph('이어서 “첫 번째 분 상담 준비해줘”, “그분께 보낼 문자 초안 써줘”처럼 말씀하셔도 돼요.'));
    return true;
   }
   if(/^(?:고마워|고맙다|고마워요|땡큐|고생했어|감사합니다)$/.test(plain)){
    if(validPrev)deskMemory=prev;
    results.replaceChildren(paragraph('네, 필요하실 때 또 불러주세요.'));return true;
   }
-  const repeat=validPrev&&/^(?:(?:그럼|그러면)\s*)?(?:내일|모레|이번\s*주|다음\s*주|오늘)(?:은|는|도)?$/.test(q);
+  const repeat=validPrev&&!prev.report&&/^(?:(?:그럼|그러면)\s*)?(?:내일|모레|이번\s*주|다음\s*주|오늘)(?:은|는|도)?$/.test(q);
   if(!repeat&&deskContinue(q,prev,identity,today))return true;
   if(!repeat&&deskPrepare(q,scope,today,identity,request,previous))return true;
   const mode=repeat?prev.mode:rqDeskIntent(q);
@@ -24478,7 +24662,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const managerText=q.replace(rqFollowWord,'').replace(rqWideWord,'').replace(/(?:오늘|금일|내일|모레|다음\s*주|이번\s*주|이번\s*달)(?:은|는|에)?/g,' ').trim();
   const author=managerText.match(/^([가-힣]{2,4}[a-zA-Z]?)\s*담당(?:자)?(?:의|은|만|이|가|인)?(?:\s|$)/)||managerText.match(/^담당(?:자)?\s*([가-힣]{2,4}[a-zA-Z]?)(?:만)?(?:\s|$)/);
   const manager=repeat?prev.manager:author?.[1]?.replace(/만$/,'')||'';
-  const state={mode,scope,identity,range,notes,today,warning:source.skipped?'일부 현장의 일지를 불러오지 못했어요.':'',manager,topic:'',noDate:[],undated:0,index:null};
+  const state={briefing,mode,scope,identity,range,notes,today,warning:source.skipped?'일부 현장의 일지를 불러오지 못했어요.':'',manager,topic:'',noDate:[],undated:0,index:null};
   const matchesManager=x=>!manager||rqFoldWord(x.author)===rqFoldWord(manager);
   const touches=d=>d>=range.from&&d<=range.to&&(!range.days||range.days.includes(d));
   let list=[];
@@ -24508,6 +24692,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     const snaps=await Promise.all(years.map(async year=>[year,await assistantSnapshot(year,identity).catch(()=>null)]));
     if(!deskValid(state,request))return true;
     const got=rqSearchRecords({...range,kinds:['lounge','gallery','tour'],status:'future'},snaps,scope,today);
+     if(briefing){state.noSchedule=got.incomplete;state.visits=got.items.map(b=>({people:b.people,date:b.date,time:maskRecord(b.time),title:b.title.replace(/ 예약$/,'')}));}
     if(got.incomplete)state.warning+=' 일정표 일부를 읽지 못해 예약이 빠졌을 수 있어요.';
     for(const b of got.items){
      if(!b.name)continue;
@@ -24533,7 +24718,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  // Only replace a quoted part of the question. The original site's access,
  // dates, contact, manager, requested reactions and result subset stay fixed.
  function deskMeaning(plan,scope,identity,version,original){
-  if(plan.related||plan.empty||plan.follow||plan.contact||plan.unit||plan.group||!plan.terms.length)return;
+  if(plan.any?.length||plan.eitherIntent?.length||plan.except?.length||plan.withoutAuthors?.length||plan.related||plan.empty||plan.follow||plan.contact||plan.unit||plan.group||!plan.terms.length)return;
   const question=maskRecord(plan.question);
   if(!question||/아닌|빼고|말고|제외|또는|혹은|동호수|주소|전화번호|연락처|비밀번호|담당|얼마|관계도/.test(question))return;
   const vocabulary=[
@@ -24579,6 +24764,149 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  }
 
 
+ // Re-use the sequence visible in this view only. Re-open prior filters with a fresh permission check.
+ function rqBackToReports(ctx,plain,identity,today,request){
+  if(!ctx||ctx.identity!==identity||ctx.today!==today)return false;
+  const undo=/^(?:한단계뒤로|방금조건취소|직전목록|이전목록|이전검색|이전결과)/.test(plain);
+  const first=/^(?:처음목록|처음검색|처음결과|처음으로|맨처음목록)/.test(plain);
+  if(!undo&&!first&&!/^(?:목록으로|다시목록|아까목록|원래목록|검색결과로|이전명단|목록다시|명단다시)/.test(plain))return false;
+  const chain=ctx.trail||[],i=first?0:undo?chain.length-1:chain.length;
+  const target=chain[i]||ctx;
+  if(!target.scope.every(s=>(router?.available||pickerSite()).includes(s)))return false;
+  return showReport(target.plan,target.scope,identity,request,false,chain.slice(0,Math.max(i,0)));
+ }
+ function rqFocusResults(ctx,q,plain,identity,today,request){
+  if(!ctx||ctx.identity!==identity||ctx.today!==today||!ctx.rows||!ctx.scope.every(s=>(router?.available||pickerSite()).includes(s)))return false;
+  if(!/^(?:그중(?:에서)?|그럼|그러면|거기서)?(?:제)?(?:첫|한|두|둘|세|셋|네|넷|다섯|여섯|일곱|여덟|아홉|열|\d{1,3})(?:번째|째|번(?!지|호)|위(?!원))|^(?:상담준비|문자초안|통화멘트)|^(?:그분|이분|그사람).*(?:문자|초안|카톡|상담준비|만나기전|어떻게말|통화멘트)/.test(plain))return false;
+  const people=rqPeopleIndex(ctx.rows);
+  if(!people.size){
+   results.replaceChildren(paragraph('이 목록에 이름과 동호수 또는 명부 번호로 구분할 수 있는 분이 없어요.'));
+   rqContext=ctx;return true;
+  }
+  const items=[...people.values()].map(({row:r})=>({...r,kind:'profile',category:'검색한 일지 · '+r.date,quote:r.excerpt,record:r.date}));
+  const state={scope:ctx.scope,identity,today,mode:'all',range:{from:today,to:today},index:null,report:ctx,items,shown:items,notes:ctx.rows,noDate:[]};
+  return deskContinue(q.replace(/^그중에서/,'그중'),state,identity,today);
+ }
+ function rqSessionRefinement(q,history){
+  if(!history||rqFollowWord.test(q)||rqWideWord.test(q))return q;
+  if(/^(?:[가-힣]{2,4}[A-Za-z]?\s*담당자?만|담당자?\s*[가-힣]{2,4}[A-Za-z]?만)(?:\s*(?:보여줘|찾아줘))?$/.test(q))return '그중 '+q;
+  if((q.search(rqExcludeRun)!==-1||q.search(rqSkipManager)!==-1)&&!q.replace(rqExcludeRun,'').replace(rqSkipManager,'').replace(/보여줘|다시|찾아줘|[,\s]/g,''))return '그중 '+q;
+  return q;
+ }
+
+ // Summaries use the same filtered journals and appointment list shown on screen.
+ const rqSafeReword=q=>/^(?:(?:방금|이|그|위|앞의|앞선|지금|해당)(?:걸|거|내용|답변|결과|내용을|걸로|브리핑|검색결과|요약)?(?:을|를|좀)?)?(?:(?:팀장|부장|소장|상사|대표)님?(?:께|한테|에게)?)?(?:보고(?:할|용|용으로|문|서|하는)?|공유(?:할|용)|카톡|문자|메시지|초안|짧게|간단히|[123한두세]줄(?:로|만)?|으로|로|좀|더|요약|정리|해서|해줘|써줘|만들어줘|바꿔줘|해봐|부탁해)+$/.test(rcAssistCompact(q))&&/보고용|카톡|문자|메시지|초안|줄로|짧게/.test(rcAssistCompact(q));
+ function rqKeyPhrases(rows){
+  const phrases=new Map();
+  const specific=/(?:이주비|이주\s*대출|대출|분담금|공사비|금리|분양가|이자|주차장|주차|시공사|입주|이주|설명회|사업|총회|라운지|갤러리|설계)\s*(?:대출\s*)?(?:금리|한도|조건|산정표|산정\s*기준|산정|인상|인하|추가\s*부담|납부\s*(?:일정|시기|방법)|지급\s*(?:일정|시기|방법)|지원|일정|선정|시기|계획|확장|부족|공간|변경|자료|비교표|안내문|도면)/g;
+  for(const row of rows){
+   const terms=new Set(Array.from(row.text.matchAll(specific),m=>m[0].replace(/\s+/g,' ')));
+   for(const term of terms)phrases.set(term,(phrases.get(term)||0)+1);
+  }
+  return [...phrases].sort((a,b)=>b[1]-a[1]).slice(0,2).map(([v])=>v);
+ }
+ function rqNoteFacts(rows){
+  const rank=items=>[...rqTopicTally(items)].sort((a,b)=>b[1]-a[1]);
+  const ranked=rank(rows),risks=[],requests=[];
+  for(const row of rows){
+   const parts=rqStatementParts(row.text).filter(s=>!/전해\s*들|소문|카더라/.test(s));
+   for(const [target,flags] of [[risks,['우려','반대','불만']],[requests,['요청','문의']]]){
+    const evidence=parts.find(s=>flags.some(f=>rqStatementMatch(rqFoldWord(s),rqIntentWords.get(f))>=0));
+    if(evidence)target.push({date:row.date,text:evidence});
+   }
+  }
+  const main=ranked.slice(0,3).map(([k,n])=>k+' '+n+'건').join(' · ');
+  const count=rqPeopleIndex(rows).size,unknown=rows.some(r=>!r.contactKey);
+  const names=count?' · '+(unknown?'식별된 ':'')+'접촉자 '+count+'명':'';
+  const line='상담 일지 '+rows.length+'건'+names;
+  const issue=risks.length?'우려·불만·반대 표현 '+risks.length+'건':'';
+  const ask=requests.length?'문의·요청 표현 '+requests.length+'건':'';
+  const references=[...new Map([...risks,...requests,...rows].map(x=>[x.date+'|'+x.text,x])).values()].slice(0,3);
+  const focus=rqKeyPhrases([...risks,...requests]).join(' · ');
+  return {main,line,issue,ask,references,focus};
+ }
+ function rqReportText(head,lines,single,warning){
+  const body=lines.filter(Boolean);
+  const draft=h('p','rq-summary',maskRecord(head+' · '+body.join(single?' / ':'\n')));
+  draft.style.whiteSpace='pre-line';
+  results.replaceChildren(title(single?'한 줄 보고':'보고용 초안'),draft);
+  if(warning)results.append(h('small','rq-assist-warning',warning));
+  results.append(h('small','rq-fine','확인한 기록만 정리했어요. 전송하지 않았어요.'));
+ }
+ function rqBriefNotes(s){
+  const {from,to,days}=s.range,dates=days?new Set(days):null;
+  const start=from===to||from>s.today?rcAssistShift(s.today,-6):from;
+  const end=s.today<to||from===to?s.today:to;
+  const rows=s.notes.filter(r=>r.date>=start&&r.date<=end&&(!dates||from===to||dates.has(r.date))&&(!s.manager||rqFoldWord(r.author)===rqFoldWord(s.manager)));
+  return {start,end,rows};
+ }
+ function rqWorkFacts(s){
+  const {from,to}=s.range;
+  const pending=s.shown.filter(x=>x.kind!=='booking'&&x.due);
+  const overdue=pending.filter(x=>x.until<s.today).length;
+  const book=s.visits||[];
+  const teams=book.length,heads=book.reduce((n,b)=>n+b.people,0);
+  const visits=s.noSchedule&&!teams?'방문 예약 확인 필요':'방문 예정 '+teams+'팀'+(teams?' '+heads+'명':'');
+  const follow='후속 약속 '+(pending.length-overdue)+'건'+(overdue?' · 기한 지난 약속 '+overdue+'건 확인 필요':'');
+  const {start,end,rows}=rqBriefNotes(s);
+  const facts=rqNoteFacts(rows);
+  const span=rqDeskMD(start)+(start===end?'':'~'+rqDeskMD(end));
+  const entry=book[0];
+  const visitInfo=entry?[from!==to?rqDeskMD(entry.date):'',entry.time,entry.title].filter(Boolean).join(' '):'';
+  const priority=overdue?'기한이 지난 약속은 완료 여부를 확인해 주세요.':s.undated?'일정 미정 '+s.undated+'건은 날짜를 확인해 주세요.':'';
+  return {visits,follow,facts,span,visitInfo,priority};
+ }
+ function rqWorkSummary(s){
+  const {visits,follow,facts,span,visitInfo,priority}=rqWorkFacts(s);
+  const memo=h('div','rq-summary');
+  memo.append(h('strong','',visits+(visitInfo?' · '+visitInfo:'')),h('div','',follow));
+  if(priority)memo.append(h('div','',priority));
+  const note=h('div','rq-assist-list');
+  note.append(h('b','',span+' · '+facts.line));
+  if(facts.main)note.append(h('div','','주요 언급  '+facts.main));
+  if(facts.issue||facts.ask)note.append(h('div','',[facts.ask,facts.issue].filter(Boolean).join(' · ')));
+  if(facts.focus)note.append(h('div','','상담 키워드  '+facts.focus));
+  if(facts.references.length){
+   const quotes=facts.references.map(r=>paragraph(r.date+'  “'+safeQuote(r.text)+'”'));
+   note.append(fold('일지 근거 '+quotes.length+'건',quotes));
+  }
+  results.prepend(title(maskRecord(deskHint(s))+' 브리핑'),memo,note);
+ }
+ async function rqBriefAnswer(q,plain,scope,identity,today,request,history,prev){
+  if(prev?.briefing&&prev.index==null&&prev.identity===identity&&prev.today===today&&prev.scope.every(s=>(router?.available||pickerSite()).includes(s))){
+   const more=q.replace(rqFollowWord,'').replace(/(?:일지|상담)\s*근거/g,'원문').replace(/^(?:근거|원문)(?:를|을)?\s*(?:보여줘|봐|확인|볼래)?$/,'일지');
+   if((rqNarrowWord.test(q)&&/문의|우려|걱정|반대|불만|요청|일지|언급|얘기|이야기/.test(more)||more==='일지'&&/근거|원문/.test(q))&&!/예약|일정|연락할|누구부터|번째|면담/.test(more)){
+    const {start,end,rows}=rqBriefNotes(prev);
+    const base={terms:[],period:{from:start,to:end},question:'브리핑 근거 일지',mode:'date',people:true};
+    const plan=rqPlanReport('그중 '+rqWorkSpoken(more)+' 일지',base,today);
+    if(plan&&!plan.error)plan.subset=new Set(rows.map(r=>r.key));
+    return showReport(plan,prev.scope,identity,request);
+   }
+  }
+  const rewrite=rqSafeReword(q)||/^(?:이걸|이내용을|이거|그걸|그내용을|방금결과를|결과를)?(?:팀장님께|팀장님한테)?(?:보고용|보고할|세줄|3줄|한줄|1줄)(?:으로|만|로)?(?:간단히|요약|정리|써줘|해줘|만들어줘|부탁해)*$/.test(plain);
+  if(rewrite){
+   const one=/한줄|1줄|짧게/.test(plain);
+   if(history?.rows&&history.today===today&&history.scope.every(s=>(router?.available||pickerSite()).includes(s))){
+    const facts=rqNoteFacts(history.rows),p=history.plan.period;
+    const span=p?.days?p.days.join(' · '):p&&p.from<=today?spanLabel({...p,to:p.to>today?today:p.to}):p?spanLabel(p):'전체 기간';
+    const head=[history.scope.length===1?history.scope[0].name:'전체 현장',span,history.plan.limit?'표시된 결과':'검색 결과'].join(' · ');
+    const notes=[facts.ask,facts.issue].filter(Boolean).join(' · ');
+    rqReportText(head,[facts.line,facts.main?'주요 언급 '+facts.main:'',one?'':[notes,facts.focus].filter(Boolean).join(' · ')],one,history.warning);
+    rqContext=history;return true;
+   }
+   if(prev?.briefing&&prev.index==null&&prev.identity===identity&&prev.today===today&&prev.scope.every(s=>(router?.available||pickerSite()).includes(s))){
+    const {visits,follow,facts,span,visitInfo}=rqWorkFacts(prev);
+    rqReportText(deskHint(prev),[visits+(visitInfo&&!one?' · '+visitInfo:''),follow,one?'':span+' '+facts.line+(facts.focus||facts.main?' · '+(facts.focus||facts.main):'')],one,prev.warning);
+    deskMemory=prev;return true;
+   }
+  }
+  const topic=rcAssistCompact(q.replace(rqWideWord,'')).replace(/^(?:우리|현재|이)?현장(?:의|은)?/,'');
+  if(!/^(?:(?:오늘|금일|내일|이번주|이번달)(?:의|은|는)?|아침|오전|업무|현장|일일|주간|월간|출근|하루|전체|좀){0,5}(?:브리핑|업무요약|하루요약)(?:좀|을|해줘|해봐|해줄래|부탁해|알려줘|보여줘|줘|해|해주세요|해줘요)*$/.test(topic))return false;
+  const label=/이번주|주간/.test(topic)?'이번 주':/이번달|월간/.test(topic)?'이번 달':topic.includes('내일')?'내일':'오늘';
+  if(!scope.length){draw({message:'브리핑할 현장을 먼저 선택해 주세요.'});return true;}
+  return deskAnswer(label+' 업무 브리핑',null,scope,today,identity,request,null,null,true);
+ }
+
  form.onsubmit=async event=>{
   event.preventDefault();
   if(!allowed()){results.replaceChildren();input.disabled=true;go.disabled=true;return;}
@@ -24596,19 +24924,25 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(route?.error){resetLookup();draw({message:route.error});return;}
   const narrowSite=route?.site&&rqContext?.identity===identity&&rqNarrowWord.test(route.question);
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
-  const raw=rqWorkSpoken(rqSpoken(route?.question||typed)),previousJournal=lastJournal,previousSearch=lastSearch,previousUrban=route?null:lastUrban;
+  if(!route?.site&&priorDesk?.identity===identity&&priorDesk.today===rcAssistToday()&&priorDesk.report&&rqNarrowWord.test(typed)&&priorDesk.scope.every(s=>(router?.available||pickerSite()).includes(s)))rqContext=priorDesk.report;
+  const raw=rqSessionRefinement(rqWorkSpoken(rqSpoken(route?.question||typed)),rqContext),previousJournal=lastJournal,previousSearch=lastSearch,previousUrban=route?null:lastUrban;
   lastJournal=null;lastSearch=null;lastUrban=null;
 
   const history=rqContext?.identity===identity?rqContext:null;
   rqContext=null;clearSuggestions();
   const todaySmart=rcAssistToday();
-  if(rqActionWords.test(raw)){draw({message:'누렁이는 조회만 할 수 있어요. 추가·수정·삭제는 해당 화면에서 해 주세요.'});return;}
+  if(rqActionWords.test(raw)&&!((history||priorDesk?.briefing)&&rqSafeReword(raw))){draw({message:'누렁이는 조회만 할 수 있어요. 추가·수정·삭제는 해당 화면에서 해 주세요.'});return;}
   if(/주소|어디\s*(?:살아|살지|사시|사나)/.test(raw)&&!rqReportWord.test(raw)){draw({message:'개인 주소는 검색하지 않아요. 현장 명부의 동·호수는 이름과 함께 “동호수”라고 물어보세요.'});return;}
   if(rqSensitiveWords.test(raw)){draw({message:'전화번호나 개인 식별 정보는 검색하지 않아요. 이름이나 동·호수로 찾아 주세요.'});return;}
   try{
    const workQuestion=rqSpoken(route?.question||typed);
    const deskScope=route?.site?[route.site]:rqWideWord.test(raw)||!site?(router?.available||pickerSite()):[site];
-   if(await deskAnswer(workQuestion,priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
+   const plain=rcAssistCompact(workQuestion);
+   if(!route?.site&&rqBackToReports(history||priorDesk?.report,plain,identity,todaySmart,request))return;
+   if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
+   if(await rqBriefAnswer(workQuestion,plain,deskScope,identity,todaySmart,request,route?.site?null:history,route?.site?null:priorDesk))return;
+   if(request!==turn||!live(identity))return;
+   if(await deskAnswer(workQuestion,history&&priorDesk?.report?null:priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
    if(request!==turn||!live(identity))return;
   }catch{if(request===turn&&live(identity))draw({message:'일지와 일정을 확인하지 못했어요. 현장과 기간을 확인해 주세요.'});return;}
   const procedure=rqDashboardProcedure(raw,site);
@@ -24629,7 +24963,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   }
   const brief=rqBriefSpec(raw,history,todaySmart);
   // Existing response elements only. Documents are searched by display name, never by URL or body.
-  if(!brief&&!rqNarrowWord.test(raw)&&!/^그분/.test(raw)){
+  if(!brief&&!rqLogicPrompt(raw,history?.plan)&&!rqNarrowWord.test(raw)&&!/^그분/.test(raw)){
    const area=route?.site?[route.site]:rqWideWord.test(raw)||!site?(router?.available||pickerSite()):[site];
    try{
     const quick=rqManagedPlaces(raw,route?.site?[route.site]:(router?.available||pickerSite()))||
@@ -24667,7 +25001,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     if(missingRecent(raw,history,todaySmart,identity,route?.site)||(!rqNarrowWord.test(raw)&&observedChanges(raw,chooseScope(rqWideWord.test(raw)),todaySmart,identity)))return;
    }catch{draw({message:'조건에 맞는 일지를 비교하지 못했어요. 현장과 기간을 확인해 주세요.'});return;}
   }
-  const reportsWanted=!!brief||!personFollow&&!(previousSearch&&!rqReportWord.test(raw)&&/^(?:그중|그럼|거기서|몇\s*(?:명|건|팀)|명단|목록)/.test(raw))&&rqReportPrompt(reportQuery,history?.plan);
+  const reportsWanted=!!brief||rqLogicPrompt(reportQuery,history?.plan)||!personFollow&&!(previousSearch&&!rqReportWord.test(raw)&&/^(?:그중|그럼|거기서|몇\s*(?:명|건|팀)|명단|목록)/.test(raw))&&rqReportPrompt(reportQuery,history?.plan);
   const nameQuery=!followReport&&!personFollow&&!rqRosterNo(raw)&&!/(?:일정|보고서|일지|동대표|정사위|대의원|명단|그중|그분|날씨|비고|관계|담당|최근|상담|몇\s*명|라운지|갤러리|투어|예약|사업단계|신축|조합원)/.test(raw)?rqNameInput(raw):null;
   let nearby=null;
   try{
@@ -24741,7 +25075,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
        }
       }
      }
-     if(showReport(plan,scope,identity,request))return;
+     const trail=plan.follow?[...(history.trail||[]),{plan:history.plan,scope:history.scope}]:[];
+     if(trail.length>5)trail.splice(1,trail.length-5);
+     if(showReport(plan,scope,identity,request,false,trail))return;
     }else if(plan?.error){draw({message:plan.error});return;}
    }
    if(!individual&&!reportsWanted&&!personFollow&&!previousSearch&&!previousJournal&&!/일정|후속|해야\s*할|관계|설명회|라운지|갤러리|투어|명단|명부|예약|업무|날씨|접촉률|(?:위원|통장|감사|조합장|부위원장)|내부|거주|우호|친분|모임|멤버|가족|어느\s*현장|몇\s*단지|(?:절차|단계|뜻|정의|몇\s*층|높이|몇\s*세대)|누구(?:야|세요)|\d+\s*번|동\s*호수/.test(raw)
