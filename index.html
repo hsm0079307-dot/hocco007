@@ -21727,6 +21727,134 @@ async function rqAskWeather(req){
  const url='https://api.met.no/weatherapi/locationforecast/2.0/compact?lat='+lat+'&lon='+lon;
  try{return rqWeatherAnswer(await rqReadPublic(url,rqWeatherCache,lat+','+lon,3*3600000,{referrerPolicy:'origin'}),req)||fallback;}catch{return fallback;}
 }
+'use strict';
+// Only fixed public phrases may cross the boundary; never send the original query.
+const rqPublicPlaces=[
+ ['서울시','서울특별시'],['양천구'],['국토교통부','국토부'],['서울시 정비사업 정보몽땅','정보몽땅'],['정부24'],['법제처'],['국가법령정보센터'],['한국은행'],['금융위원회','금융위'],['통계청'],['기상청'],
+ ['목동14단지','목동 14단지','목동 신시가지 14단지'],['목동1단지','목동 1단지','목동 신시가지 1단지'],['목동11단지','목동 11단지','목동 신시가지 11단지'],['목동2단지','목동 2단지','목동 신시가지 2단지']
+];
+const rqPublicSubjects=[
+ ['재건축'],['재개발'],['도시정비법','도시 및 주거환경정비법'],['정비사업'],['정비구역'],['통합심의'],['안전진단','재건축진단'],['정비계획'],['특별정비구역'],['조합 설립'],['시공사 선정'],['분담금'],['이주비'],['교통'],['주택 공급'],['부동산 정책'],['청약'],['분양'],['전세사기'],['기준금리','기준 금리'],['환율'],['물가'],['물가지수','소비자물가지수'],['경제'],['국내총생산','GDP'],['국민연금'],['건강보험'],['근로장려금'],['공휴일'],['올림픽'],['월드컵'],['미세먼지'],['기후 변화'],['인공지능','AI'],['반도체'],['전기차'],['우주'],['태양계'],
+ ['엔비디아','NVIDIA','NVDA'],['삼성전자'],['SK하이닉스'],['현대자동차','현대차'],['포스코이앤씨','포스코 이앤씨'],['마이크로소프트','MSFT'],['애플','AAPL'],['테슬라','TSLA'],['알파벳','GOOGL'],['아마존','AMZN'],['코스피','KOSPI'],['코스닥','KOSDAQ'],['나스닥','NASDAQ']
+];
+const rqPublicKinds=[
+ ['official',['공식 공고','공개 공고','공고','고시','보도자료','공식 자료','공식 발표','공식 문서','공공데이터']],
+ ['market',['주가','시세','주식 가격','종가']],
+ ['news',['뉴스','기사','소식','최신 동향','외부 동향']],
+ ['web',['웹 검색','인터넷 검색','외부 검색','공개 검색','검색','원문','자료','정의','뜻','뭐야','뭔가요','뭐예요','설명']]
+];
+const rqPublicPrivate=/일지|명부|동[·\s-]*호수|연락처|전화번호|개인정보|주민등록|계좌|비밀번호|비고|라운지|동반|방문자|예약|참석|그\s*(?:분|사람|중|결과|명단)|아까|방금|운영\s*(?:명단|자료)|사내|내부|상담|접촉|관계도|친분|가족|담당자|직원|보고서|비공개|우리\s*(?:쪽|현장|단지|회사)|[\d]{1,4}\s*(?:동\s*[\d]+|[-–]\s*[\d]+)|[\d]{2,4}\s*호\b|@|https?:|www\./i;
+const rqPublicNormalize=v=>String(v??'').normalize('NFKC').toLowerCase().replace(/[\s·]+/g,'').replace(/[?!？!。,.,]+$/g,'');
+function rqNaverPublicPlan(raw){
+ if(typeof raw!=='string'||raw.length>180)return null;
+ const normalized=raw.normalize('NFKC').trim();
+ if(!normalized||rqPublicPrivate.test(normalized)||/\d\s*명|\d\s*건|(?:주민|소유주|조합원)\s*(?:이름|명단|누구)/.test(normalized))return null;
+ let q=rqPublicNormalize(normalized);
+ if(!q)return null;
+ const found={places:[],subjects:[]};
+ for(const [k,arr] of [['places',rqPublicPlaces],['subjects',rqPublicSubjects]]){
+  const terms=arr.flatMap(group=>group.map(term=>[rqPublicNormalize(term),group[0]])).sort((a,b)=>b[0].length-a[0].length);
+  for(const [alias,label] of terms)if(q.includes(alias)){
+   if(!found[k].includes(label))found[k].push(label);
+   q=q.replace(alias,'');
+  }
+ }
+ let kind='', category='';
+ for(const [key,hints] of rqPublicKinds)for(const hint of hints){
+  const token=rqPublicNormalize(hint);
+  if(!q.includes(token))continue;
+  if(!kind){kind=key;category=hint;}
+  q=q.replace(token,'');
+ }
+ const recent=/최신|최근|이번주|이번달|오늘/.test(q);
+ const period=(q.match(/오늘|이번주|이번달/)||[])[0]||'';
+ q=q.replace(/네이버(?:에서|로)?|인터넷(?:에서|으로)?|웹(?:에서|으로)?|공개된|공개정보|공개|인터넷|최신|최근|이번주|이번달|오늘|관련(?:해서|한)?|찾아(?:줘|봐|주세요)?|검색(?:해)?(?:줘|봐|주세요)?|알려(?:줘|주세요)|보여(?:줘|주세요)|확인(?:해줘|해봐|해주세요)?|알아봐|뭔지|어때|얼마(?:야|예요|인가요)?|있(?:어|나요|나|는지)|무엇(?:이야|인가요)?/g,'');
+ // Keep the grammar small. Any unknown word (including a name) stops dispatch.
+ if(!/^(?:(?:및|에대한|에대해|에서|으로|한테|의|은|는|을|를|가|이|에|와|과|및|로|랑|좀|해|줘|야|지))*$/.test(q))return null;
+ if(!kind||(!found.subjects.length&&!found.places.length)||found.subjects.length>3||found.places.length>2)return null;
+ const base=[...found.places,...found.subjects].join(' ');
+ return {kind,query:[base,kind==='official'?(category.includes('고시')?'고시':category.includes('보도')?'보도자료':'공고'):kind==='market'?'시세':kind==='news'?'뉴스':''].filter(Boolean).join(' '),base,period,recent:recent||kind==='news'};
+}
+// An explicit web search is a preview. Never append the selected site, history or records.
+function rqNaverWebIntent(value,publicPlan){
+ const text=String(value||'').normalize('NFKC').trim().replace(/^(?:누렁(?:아|이야|이)|저기요)[,~! ]+/,'').trim().replace(/\s+/g,' ');
+ const start=/^(?:네이버(?:에서|로|에)?|naver|(?:웹|인터넷)(?:에서|으로|로)|(?:웹|인터넷|외부)\s*검색)(?=\s|[:：]|검색|$)\s*[:：]?\s*/i;
+ const end=/\s+(?:네이버(?:에서|로|에)?|naver|(?:웹|인터넷)(?:에서|으로|로)?)(?:\s*(?:통합\s*)?(?:검색(?:해\s*(?:줘|봐|주세요|줄래)?)?|찾아\s*(?:줘|봐|주세요)|알려\s*(?:줘|주세요)))?[?!~.]*$/i;
+ const prefix=start.test(text),suffix=!prefix&&end.test(text);
+ if(!prefix&&!suffix&&!['market','official'].includes(publicPlan?.kind))return null;
+ const company=/^네이버\s+(?:주가|시세|주식|종가|실적|채용|본사)(?:\s|$)/.test(text);
+ const term=(prefix&&!company?text.replace(start,''):suffix?text.replace(end,''):text)
+  .replace(/^(?:통합\s*)?검색(?:어|해\s*(?:줘|주세요|봐))?(?:\s*[:：]\s*|\s+|$)/,'')
+  .replace(/(?:^|\s)(?:좀\s*)?(?:(?:통합\s*)?검색(?:\s*해\s*(?:줘(?:봐)?|봐|주세요|줄래|줄래요)?)?|찾아\s*(?:줘(?:봐)?|봐|주세요)|(?:알려|보여)\s*(?:줘|주세요)|알아봐)[?!~.]*$/,'')
+  .replace(/[?~]+$/,'').trim();
+ return {term};
+}
+function rqNaverPrivateTerm(term,scope){
+ const test=term.normalize('NFKC').replace(/[\s\p{Cf}]+/gu,'');
+ if(rqPublicPrivate.test(test)||rqSensitiveWords.test(test)||rqActionWords.test(test)||
+    /(?:명단|동반자|담당|소유주|조합원명|조합원이름|관리번호|공유암호|비번|인증번호|토큰|패스워드|메모|당사자|개인상세|전화|유선번호|이메일|연락망|주거지|거주지|그사람|그중|이분|그분|그결과|거기서|위내용|이전질문)|\d{1,5}(?:동(?!안)|호(?!선))|\d{1,4}[-‐‑–—−]\d{1,5}|[<>\\]|(?:https?:|www\.|@)/i.test(test)||
+    /\d{9,}/.test(test.replace(/[^\d가-힣a-z]/gi,'')))return true;
+ // Check locally available names. Public navigation never depends on a network lookup.
+ const key=test.toLowerCase();
+ const present=value=>{
+  if(typeof value!=='string')return false;
+  const name=value.split(/[\[（(]/,1)[0].normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+  return name.length>=2&&key.includes(name);
+ };
+ if(/[가-힣a-z]{2}/.test(key)){
+  for(const place of scope){
+   if(contactReportManagerNames(place.manager).some(present))return true;
+   // Read names directly. Building the contact ledger here serializes every journal.
+   const stats=place.excelStats?.source==='excel-master'?place.excelStats:smExcel(place);
+   for(const rows of [stats?.people,stats?.nonMembers?.people,place.ownerRoster]){
+    if(!Array.isArray(rows))continue;
+    for(const p of rows){
+     if(present(typeof p==='string'?p:p?.name||p?.contactName)||present(p?.manager))return true;
+    }
+   }
+  }
+ }
+ return false;
+}
+const rqNaverNewsEndpoint='https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/proxy';
+function rqNaverNewsLink(plan){
+ const url=new URL('https://search.naver.com/search.naver');
+ url.searchParams.set('where','news');url.searchParams.set('query',plan.query);return url.href;
+}
+async function rqNaverNewsLookup(plan){
+ if(!plan||plan.kind!=='news')throw Error('Invalid public news query');
+ const url=new URL(rqNaverNewsEndpoint);
+ url.search=new URLSearchParams({query:plan.query,type:'news',engine:'naver',display:'5',sort:'date'});
+ const res=await fetch(url.href,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(6000)});
+ if(!res.ok)throw Error('News unavailable');
+ const data=await res.json();
+ if(!data||typeof data.lastBuildDate!=='string'||!Array.isArray(data.items)||data.items.length>5||data.items.some(i=>!i||typeof i!=='object'))throw Error('Invalid news response');
+ return data;
+}
+function rqNaverNewsOriginal(value){
+ try{
+  const url=new URL(value);
+  return /^(?:http:|https:)$/.test(url.protocol)&&!url.username&&!url.password&&url.hostname.includes('.')?url.href:'';
+ }catch{return '';}
+}
+function rqNaverNewsText(element,value){
+ let target=element;
+ const named={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:'\u00a0',middot:'·'};
+ for(const part of value.split(/(<\/?b>)/gi)){
+  if(/^<b>$/i.test(part)){
+   if(target===element){target=document.createElement('b');element.append(target);}
+  }else if(/^<\/b>$/i.test(part)){target=element;}
+  else if(part){
+   const txt=part.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi,(match,p)=>{
+    if(p[0]!=='#')return named[p.toLowerCase()]??match;
+    const code=p[1]?.toLowerCase()==='x'?parseInt(p.slice(2),16):Number(p.slice(1));
+    return Number.isInteger(code)&&code>0&&code<=0x10ffff&&!(code>=0xd800&&code<=0xdfff)?String.fromCodePoint(code):match;
+   });
+   target.append(document.createTextNode(txt));
+  }
+ }
+}
+
 const rqPublicTopics=Object.freeze(Object.assign(Object.create(null),{
  '지구온난화':'지구 온난화','기후변화':'기후 변화','미세먼지':'미세먼지','온실효과':'온실 효과',
  '블랙홀':'블랙홀','태양계':'태양계','광합성':'광합성','태풍':'태풍','지진':'지진','일식':'일식','월식':'월식',
@@ -22621,8 +22749,10 @@ function rqSpoken(value) {
  return rcAssistText(value).replace(/\s+/gu,' ').replace(/^[\s,]*(?:누렁(?:아|이야|이)|저기요)[,~! ]*/,'')
   .replace(/[?？!~.…。]+$/g,'').trim()
   .replace(/겔러리/g,'갤러리').replace(/라운쥐/g,'라운지').replace(/스캐줄/g,'스케줄')
+  .replace(/^(오늘|내일|모레|이번\s*주|다음\s*주)(?:은|는|에)?\s*(?:내가\s*)?(?:뭐(?:를|부터)?\s*(?:해야\s*(?:돼|해|하지|하나요|할까)|챙겨야\s*(?:돼|해|하지))|(?:할\s*일|챙길\s*일|해야\s*할\s*일)\s*(?:뭐(?:야|가\s*있어)|정리해줘|좀\s*알려줘|보여줘))$/,'$1 챙길 일')
+  .replace(/^(오늘|내일|모레|이번\s*주|다음\s*주)(?:은|는|에)?\s*(?:일정\s*)?(?:무슨\s*(?:일|일정)|뭐(?:가)?|잡힌\s*(?:거|일정))\s*(?:잡혀\s*)?(?:있어|있지|있나|있나요|있을까)$/,'$1 일정')
   .replace(/^(?:그럼|그러면)\s*(?=.*(?:라운지|갤러리|투어|오늘\s*일정|내일\s*일정|날씨|몇\s*세대))/,'')
-  .replace(/그\s+중/g,'그중').replace(/그\s+분/g,'그분')
+  .replace(/(그|이)\s+중(?=에서|에|\s|$)/g,'$1중').replace(/그\s+분/g,'그분')
   .replace(/^(?:(?:그럼|그러면)\s*)?(?:그\s*사람|이\s*사람|이\s*분|그분)(?:의|은|는|이|가|도)?(?=\s|라운지|갤러리|투어|담당|비고|최근|일지|$)\s*/,'그분 ')
   .replace(/^(?:그런데|근데)\s*(?=(?:이번|지난|저번|오늘|어제|그제|\d{1,2}\s*[월일]))/,'그럼 ')
   .replace(/(최근|마지막)\s*(상담|접촉)(?:은|는)?\s*언제(?:\s*(?:했어|했지|했나요|야|였어))?$/,'$1 $2')
@@ -22642,15 +22772,15 @@ function rqSpoken(value) {
 const rqReportWord=/일지|보고서|상담\s*정리|보고\s*(?:내용|기록|원문|내역)|상담\s*(?:내용|내역|기록)|접촉\s*(?:내용|내역|기록)|상담록|원문/;
 const rqReportTopic=/이주\s*비|분담\s*금|공사\s*비|금리|추가\s*부담|경쟁사|타사\s*(?:동향|활동)|(?:시공사|조합원)\s*반응|주민\s*반응|(?:얘기|이야기|언급|거론|말이)\s*(?:나온|있|했|한|된|했던|없|나왔)|최근\s*(?:이슈|동향|소식)|민원|단톡방|요청\s*사항|어떤\s*(?:의견|반응)|(?:현대|포스코|삼성|대우|롯데|GS|DL|HDC)(?:건설|물산|이앤씨)?(?:에\s*대한|에|의)?\s*(?:동향|얘기|반응|평가|활동|의견|언급|관련|소식|검색|찾아)/i;
 const rqWideWord=/(?:전(?:체)?|모든)\s*(?:현장|단지|사업지)(?:에서|의|중|에)?/;
-const rqNarrowWord=/^(?:그중|거기서|그\s*결과|이\s*결과|여기서)/;
-const rqFollowWord=/^(?:그중(?:에서|에)?|거기서|그\s*결과(?:에서|중)?|이\s*결과(?:에서|중)?|그럼|그러면|여기서)\s*/;
+const rqNarrowWord=/^(?:그중|이중(?=에서|에|\s|$)|거기서|그\s*결과|이\s*결과|여기서)/;
+const rqFollowWord=/^(?:(?:그중|이중(?=에서|에|\s|$))(?:에서|에)?|거기서|그\s*결과(?:에서|중)?|이\s*결과(?:에서|중)?|그럼|그러면|여기서)\s*/;
 const rqReportGroup=/(담당자?|작성자|현장|날짜|일자|월|접촉자|사람|방법)\s*별(?:로)?/;
 const rqActionWords=/(?:취소|저장|삭제|수정|등록|변경|추가|전송|예약|체크)\s*(?:해|하자|해주세요|해줘|해봐|시켜|좀|할래)|잡아\s*줘|보내\s*줘|바꿔\s*줘|지워\s*줘/;
 const rqSensitiveWords=/전화\s*번호|주민\s*(?:등록\s*)?번호|계좌\s*번호|휴대폰|연락처|비밀번호|인증\s*키|api\s*key|(?:01[016789][-. ]?\d{3,4}[-. ]?\d{4}|\d{6}[- ]?\d{7})/i;
 function rqReportFollow(q,prev){
  if(!rqReportWord.test(q)&&/예약|일정|날씨|스케줄|달력|캘린더|출석/.test(q))return false;
  return !!prev&&(rqFollowWord.test(q)||/^(?:(?:지난|이번|저번)\s*(?:주|달)|오늘|어제|그제|\d{1,2}\s*일|\d{1,2}월(?:\s*\d{1,2}일)?)(?:은|는|도|만)?$/.test(q)
-  ||/^(?:전체\s*보기|(?:총\s*)?몇\s*건(?:이야|인가요|이지|이에요|이니|인지|인데|이었어)?|(?:최근|최신|상위)\s*\d+\s*건(?:만)?|최신순|관련도순|누가\s*(?:제일|가장)\s*많[아았].*|(?:담당자?|작성자|현장|일자|날짜|월|접촉자|방법)\s*별(?:로)?(?:\s*(?:집계|정리|보여줘))?|요약|원문(?:\s*보기)?)$/.test(q));
+  ||/^(?:전체\s*보기|(?:총\s*)?몇\s*명|누구(?:야|지|였지)?|(?:총\s*)?몇\s*건(?:이야|인가요|이지|이에요|이니|인지|인데|이었어)?|(?:최근|최신|상위)\s*\d+\s*건(?:만)?|최신순|관련도순|(?:그럼|그러면)?\s*(?:걱정|우려|불만|반대|찬성|문의|선호)(?:한|하는|했던)?\s*(?:분들?|사람들?|것)?만|누가\s*(?:제일|가장)\s*많[아았].*|(?:담당자?|작성자|현장|일자|날짜|월|접촉자|방법)\s*별(?:로)?(?:\s*(?:집계|정리|보여줘))?|요약|원문(?:\s*보기)?)$/.test(q));
 }
 function rqReportPrompt(q,prev){
  if(/^(?:이번|지난|저번|다음)\s*(?:주|달)\s*(?:업무|일정|스케줄|예약)/.test(q))return false;
@@ -22660,6 +22790,7 @@ function rqReportPrompt(q,prev){
  if(rqReportWord.test(q))return true;
  if(/라운지|갤러리|투어|예약|스케줄|관계도|친분|몇\s*단계|거주\s*분포|날씨|명부|오드리|연결|설명회\s*참석/.test(q)&&!/반응|발언|언급|얘기|의견/.test(q))return false;
  if(/(?:정의|무슨\s*뜻|뜻|뭐야|뭔가요|이란|설명해줘)$/.test(q)&&!/반응|의견|최근|이슈/.test(q))return false;
+ if(rqStatementQuestion.test(q)&&(rqPeopleQuestion.test(q)||/몇\s*건|찾아|알려줘|보여줘|물어봤|문의했|최근|이번|지난|누가|그분|만$|현대|포스코|삼성|대우|롯데|GS|DL|주차장|라운지/.test(q)))return true;
  return rqReportTopic.test(q)||/(?:최근|지난|이번|어제|오늘|[0-9]월).*(?:상담|접촉|이슈|언급)|(?:상담|접촉).*(?:요약|정리|부터|최근|지난|이번)|(?:정리|요약|집계|동향|반응|의견|언급|찾아봐|어떤\s*얘기|관련\s*내용|관련\s*내용\s*보여줘)$/.test(q)
   ||rqReportGroup.test(q)&&/보고|기록|접촉|상담|집계/.test(q);
 }
@@ -22689,9 +22820,88 @@ const rqTopicGroups=[
  ['금리','이자율'],['포스코','포스코이앤씨','포스코건설','더샵','오티에르','오띠에르'],
  ['현대건설','디에이치','힐스테이트','현대'],['대우','대우건설','푸르지오'],['삼성','삼성물산','래미안'],
  ['롯데건설','롯데','르엘'],['현산','현대산업개발','아이파크','hdc'],['gs건설','gs','자이'],['dl이앤씨','dl','대림','아크로','디엘'],
- ['경쟁사','타사','타건설사'],['라운지'],['갤러리'],['투어'],['조합장'],['정사위원','정비사업위원'],['시공사'],['주차장'],['통합심의'],['사업시행인가'],['문의','질문','물어본','물어보','물어봄','물었'],['우려','걱정','염려'],['요청','부탁','요구']
+ ['경쟁사','타사','타건설사'],['라운지'],['갤러리'],['투어'],['조합장'],['정사위원','정비사업위원'],['시공사'],['통합심의'],['사업시행인가'],['문의','질문','물어본','물어보','물어봄','물었'],['우려','걱정','염려'],['요청','부탁','요구'],['연락','전화','통화'],['주차장','주차공간']
 ];
 const rqFoldWord=v=>rcAssistCompact(v).toLowerCase();
+// Match what was recorded in the same statement as the topic.
+// A negated statement never implies the opposite stance.
+const rqStatements=[
+ ['우려',/걱정|우려|염려|불안해|불안하|불안감|불안함|부담스럽|부담스러|부담된|부담됨|부담이[크큰]|부담스러움/],
+ ['문의',/문의(?!처|전화)|질문|물어(?:봄|보|본|봤)|물었|물으심|여쭤|궁금해|궁금하|궁금함/],
+ ['요청',/요청|부탁|요구|달라고|달라함|달라며|해달라|해달란/],
+ ['불만',/불만|불평|불편을호소|불편하다고/],
+ ['찬성',/찬성|찬동/],['반대',/반대(?!편|급부|쪽|방향|측면)/],
+ ['선호',/선호|더마음에든|더마음에들|더좋아함|좋아하|좋아함|좋아한/],
+ ['긍정',/긍정|호의적|호감|선호|찬성|좋아함|좋아하|좋아한|좋게(?:평가|생각|보|본|봤)|마음에(?:든|들)/],
+ ['부정',/부정적|비판적|부정의견|불신|불만|반대(?!편|급부|쪽|방향)/],
+ ['재연락',/(?:다시|재차|추후|나중에|차후)(?:전화|연락|통화)|재연락|재통화|연락다시|전화다시/]
+];
+const rqIntentWords=new Map();
+for(const [word,re] of rqStatements){
+ const matches=new RegExp(re.source,'g');
+ rqIntentWords.set(word,{matches,negated:false});
+ rqIntentWords.set(word+' 없음',{matches,negated:true});
+}
+// Follow-up comparisons preserve the site, time range and independent conditions.
+function rqTermFamily(w){
+ const g=rqTopicGroups.findIndex(words=>words.includes(w));
+ if(g>=0&&g<=2)return '사업비';
+ if(g>=5&&g<=12)return '시공사';
+ return '';
+}
+const rqStatementQuestion=/(?:걱정|우려|염려|불안|부담스|좋아[하해]|찬성|반대|선호|불만|긍정|부정적|물어[보본봤]|문의|질문|요청|부탁|좋게\s*(?:본|보|평가)|(?:다시|추후|재)\s*(?:연락|전화|통화))/;
+const rqPeopleQuestion=/(?:누가|누구|몇\s*명|어떤\s*분|사람|명단|(?:한|했던|하신|하는|하시는|본|신)\s*분(?:들|이|은|만|\s|$))/;
+function rqReadStatement(text){
+ const flags=new Set();
+ const noun='(걱정|우려|염려|찬성|반대|문의|질문|요청|선호|불만|부탁|요구|긍정|부정적|재연락)';
+ const particle='(?:적(?:인|으로)?|이|가|을|를|은|는|도|만|에)?';
+ const opinion='(?:\\s*(?:의사|입장|의견|표시|표현|반응|의\\s*뜻|의\\s*목소리)'+particle+')?';
+ const denied='(?:하지\\s*않|하(?:진|지는)\\s*않|안\\s*(?:하|한|했)|없)[가-힣]{0,5}?';
+ const verb='(?:표한|표하|제기한|보인|보이|표시한|드러낸|나타낸|가진|있는|있던|하는|하신|했던|한|했|하|되|된|인|함|된다|한다|된다던|하는지)(?:셨던|셨|시는|시|고|던|는|신|한|았던|었어|음|함|어|지|나요|나|다|는지|인가요){0,2}';
+ const phrase=new RegExp(noun+particle+opinion+'(?:\\s*('+denied+')|\\s*'+verb+')?(?=\\s|$|사람|분|만|일지|관련|자(?:는|만|\\s|$))','g');
+ const clean=text
+  .replace(/다시\s*(?:연락|전화|통화)|재\s*(?:연락|통화)|(?:추후|나중에)\s*(?:연락|전화|통화)/g,' 재연락 ')
+  .replace(/좋아(?:하는|하시던|하시는|했던|하신|한|해요|해|했어|했지)/g,' 선호 ')
+  .replace(/(?:좋게|호의적으로)\s*(?:본|봤던|보는|보신|평가한|생각한)/g,' 긍정 ')
+  .replace(/(?:물어\s*(?:봤던|보셨던|보신|봤어|봤지|봤나|봤는지|본|보는|봄)|물었던|물었어|물었지|궁금해\s*(?:한|하는|했던|하신))/g,' 문의 ')
+  .replace(/부담(?:스럽다|된다|이\s*크다)(?:고|던|는)?|(?:걱정|염려)(?:된다|스럽다)(?:고|던|는)?/g,' 우려 ')
+  .replace(/불안해\s*(?:한|했던|하는|하시는|하신)|부담스러워\s*(?:한|했던|하는|하시는|하신)/g,' 우려 ')
+  .replace(/(?<!재)(?:연락|전화)(?:을|를)?\s*(?:해\s*)?달라(?:고|던|는지|는)?/g,' 연락 요청 ')
+  .replace(/재연락\s*(?:을|를)?\s*(?:해\s*)?달라(?:고|던|는)?/g,' 재연락 요청 ')
+  .replace(phrase,(all,w,negative)=>{
+   const name=({걱정:'우려',염려:'우려',질문:'문의',부탁:'요청',요구:'요청',부정적:'부정'})[w]||w;
+   flags.add(name+(negative?' 없음':''));
+   return ' ';
+  });
+ return {flags:[...flags],clean:flags.size?clean
+  .replace(/(?:어떤\s*분|사람들?|(?<![가-힣])분들?|주민들?|누구누구|누가|누구)(?:은|는|만|도|이|가|을|를|야|지|인가요|있어|인지)?(?=\s|$)/g,' ')
+  .replace(/(?:^|\s)(?:좀|제기한|제기했던|한다고|말한|밝힌|보였던|제일|가장|많이|있던|있는|표한|보인|표현한|했어|했지|했나요|다고|한다고|했던|하시는|하는|하신|한|자|자만|대해서|대해|쪽|중에서|중에|해달라던|해달라고|달라고|달라는|달라던|그런|건만)(?=\s|$)/g,' ')
+  .replace(/(?:때문에|관련해서|관련하여|에\s*(?:대한|대해서|대해)|에\s*관한)/g,' '):clean};
+}
+
+function rqStatementMatch(part,rule){
+ for(const m of part.matchAll(rule.matches)){
+  const before=part.slice(Math.max(0,m.index-6),m.index),after=part.slice(m.index+m[0].length,m.index+m[0].length+26);
+  if(/^(?:이|가|는|은)?(?:그리|그다지|별로)?(?:크지|많지|심하지)않/.test(after))continue;
+  const denied=/(?:^|전혀|절대|별로|을|를|이|가|에|는|은)(?:안|못|미)$/.test(before)||
+   /^(?:적|적이|적이지|한|할|하진|하지|하지는|하시는|하는|하실|하셨던|되진|되지|되지는|지|스럽지|함이|한건|한적이?|한사실이?|할생각이?|하고싶지|할의사가?|사항|의견|의사|의뜻|감|감이|이|가|은|는|도|을|를|이들지|을표하지|의사를밝히지|의견을내지){0,3}(?:전혀|별로|크게|특별히|별|더는|거의|별다른)?(?:않|없|아니|아님|안함|안했|안하|못함|해소|말라|마세요|적없|하지마|보류|철회|취소)/.test(after);
+  if(denied===rule.negated)return m.index;
+ }
+ return -1;
+}
+function rqStatementParts(text){
+ // Retain the ending: dropping “없고” reverses the meaning of the clause.
+ const cut=/\n+|(?<!\d)[.!?。,;]+|[.!?。,;]+(?!\d)|(?:지만|했으나|반면에?|그런데|그러나|다만|했으며|했고|하였고|하셨고|하고는|이라고\s*하고|없고|없으며|없으나|않고|않으며|(?:하고|며)(?=\s+[^\s]{1,12}(?:은|는|이|가|을|를)\s))/g;
+ let start=0;
+ const parts=[];
+ for(const m of text.matchAll(cut)){
+  const end=m.index+m[0].length;
+  parts.push(text.slice(start,end).trim());
+  start=end;
+ }
+ if(start<text.length)parts.push(text.slice(start).trim());
+ return parts.filter(Boolean);
+}
 function rqTopicTests(term){
  const group=rqTopicGroups.find(g=>g.includes(term))||[term];
  const list=group[0]==='경쟁사'?[...group,...rqTopicGroups.slice(6,13).flat()]:group;
@@ -22716,9 +22926,9 @@ function rqPlanReport(q,prev,today){
   .replace(/(?:총\s*)?몇\s*건(?:이야|인가요|이지|이에요|이니|인지|인데|이었어)?$/,'몇 건');
  const periodInfo=rqQueryPeriod(clean,today,base?.period);
  if(periodInfo.error)return periodInfo;
- let text=periodInfo.rest;
- if(/(?:아닌|아니고|없었던|언급하지|안\s*한|한\s*적\s*없|하지\s*않|이외|빼고|제외|말고|이거나|또는|혹은)/.test(text))
-  return {error:'일지에서는 동시에 들어간 단어를 찾아요. 제외하거나 둘 중 하나를 고르는 조건은 한 가지씩 검색해 주세요.'};
+ let text=periodInfo.rest.replace(/(?:총\s*)?몇\s*명(?:이야|이지|인가요|인지|이니|입니까|이나|이었어)?/g,' ');
+
+
  const limit=text.match(/(?:최근|최신|상위)?\s*(\d{1,3})\s*(?:건|개)(?:만)?/);
  if(limit&&+limit[1]===0)return {error:'1건 이상으로 적어 주세요.'};
  if(limit)text=text.replace(limit[0],' ');
@@ -22736,9 +22946,13 @@ function rqPlanReport(q,prev,today){
   if(/^(?:전체|관련|일지|상담|최근|담당자?|보고서|내용|어떤|누가|기록)$/.test(nm))continue;
   writer=nm;text=text.replace(m[0],' ').replace(/(?:^|\s)(?:쓴|작성한|남긴)(?=\s|$)/,' ');break;
  }
- const reaction=/(?:반응|의견|평가|어땠|어때)/.test(text);
+ const statement=rqReadStatement(text);
+ text=statement.clean;
+ if(/(?:아닌|아니고|없었던|언급하지|안\s*한|한\s*적\s*없|하지\s*않|이외|빼고|제외|말고|이거나|또는|혹은)/.test(text))
+  return {error:'일지에서는 동시에 들어간 단어를 찾아요. 제외하거나 둘 중 하나를 고르는 조건은 한 가지씩 검색해 주세요.'};
+ const reaction=!statement.flags.length&&/(?:반응|의견|평가|어땠|어때)/.test(text);
  const terms=rqReportTerms(text.replace(/(?:(?:주민|사람들)\s*)?(?:반응|의견|평가)/g,' ').replace(/(?:이주비|금리|분담금|공사비|문의|조건|대출|얘기|요청)이(?=\s|$)/g,v=>v.slice(0,-1)));
- if(!terms.length&&!reaction&&!periodInfo.period&&!writer&&!limit&&!unitText&&!base&&!rqReportWord.test(q)&&!/최근|최신|이번|요즘|담당자?별/.test(q))return null;
+ if(!terms.length&&!statement.flags.length&&!reaction&&!periodInfo.period&&!writer&&!limit&&!unitText&&!base&&!rqReportWord.test(q)&&!/최근|최신|이번|요즘|담당자?별/.test(q))return null;
  const mode=/관련도순/.test(q)?'rank':/최근|최신|마지막/.test(q)?'date':base?.mode||'rank';
  // “그중” narrows the previous result. “그럼” can replace its date.
  const narrow=base&&rqNarrowWord.test(q);
@@ -22752,8 +22966,13 @@ function rqPlanReport(q,prev,today){
  }
  if(narrow&&((unitText&&base.unit&&rqJournalUnit(unitText)!==base.unit)||
              (writer&&base.author&&rqFoldWord(writer)!==rqFoldWord(base.author))))empty=true;
- return {terms:[...new Set([...(base?.terms||[]),...terms])],period,empty,
-  unit:unitText?rqJournalUnit(unitText):base?.unit||'',author:writer||base?.author||'',reaction:reaction||!!base?.reaction,
+ // A contrast changes the stated condition. An explicit refinement keeps it.
+ const compare=base&&/^(?:그럼|그러면)/.test(q);
+ const replacing=new Set(terms.map(rqTermFamily).filter(Boolean));
+ const priorTerms=(base?.terms||[]).filter(t=>!compare||!(statement.flags.length&&rqIntentWords.has(t)||replacing.has(rqTermFamily(t))));
+ const allTerms=[...new Set([...priorTerms,...terms,...statement.flags])];
+ return {terms:allTerms,period,empty,people:rqPeopleQuestion.test(q),
+  unit:unitText?rqJournalUnit(unitText):base?.unit||'',author:writer||base?.author||'',reaction:reaction||(!statement.flags.length&&!!base?.reaction),
   group:group||'',mode,limit:limit?+limit[1]:/전체\s*보기/.test(q)?0:base?.limit||0,wide:rqWideWord.test(q)||!!base?.wide,
   question:follow?(base.question+' → '+q).slice(-540):q,follow};
 }
@@ -22763,56 +22982,190 @@ function rqNearTopic(term) {
  if(term.length<3)return '';
  return rqTopicGroups.flat().find(t=>t.length===term.length&&[...term].filter((c,i)=>t[i]!==c).length===1)||'';
 }
-function rqReportMatches(plan,scope,today,mask){
+// Small queries over the selected dashboard data. Never enumerate arbitrary fields.
+function rqQuickFacts(q,site,hasPerson){
+ const text=rcAssistCompact(q).replace(/^(?:그럼|그러면|여기|지금)?(?:우리|이|현재|선택한|해당)?(?:현장|단지|사업지)?(?:의|은|는)?/,'');
+ const overview=/^(?:사업개요|사업현황|개요|현황|상황|현재상황|지금상황|현장상황|기본정보|요약|한눈에|브리핑|정보요약|정보|어떤현장|어떤곳)(?:이야|야|좀|을|를|만|간단히|한눈에|요약|정리|어때|어떻게돼|해줘|알려줘|보여줘)*$/.test(text);
+ if(!site||!text||/일지|보고서|명부|연락처|비고|직책|동호수|담당별|언급|업무|라운지|갤러리|투어|날씨|거주|현장별|어느단계|절차|공고|요청|연면적당/.test(text))return null;
+ if(hasPerson&&!/현장|단지/.test(q)&&/담당/.test(text))return null;
+ const fields=[
+  [/담당직원|담당자|담당/,'담당',site.manager],
+  [/소재지|지역|위치|어디에있어|어느구/,'지역',site.district],
+  [/사업유형|사업방식|사업종류/,'사업 방식',site.type||site.status],
+  [/사업단계|진행단계|어디까지(?:진행됐어|왔어)|진행상황/,'사업 단계'],
+  [/신축(?:예정)?(?:세대수?|가구수?)?|총세대수?|가구수|세대수|몇세대|몇가구/,'신축세대'],
+  [/조합원(?:수|인원)?/,'조합원'],
+  [/최고(?:층수?|몇층)|몇층|층수|규모/,'최고층수'],
+  [/구역면적|사업면적/,'구역면적'],[/연면적/,'연면적'],[/용적률/,'용적률'],[/건폐율/,'건폐율'],
+  [/정비업체|정비회사/,'정비업체'],[/설계업체|설계사무소|설계사|설계회사/,'설계업체'],[/신탁회사|신탁사/,'신탁사']
+ ];
+ let rest=text;
+ const requested=fields.filter(([pattern])=>{
+  if(overview)return true;
+  if(!pattern.test(rest))return false;
+  rest=rest.replace(pattern,' ');return true;
+ });
+ if(!overview){
+  if(!requested.length||(!/담당|위치|지역/.test(text)&&requested.length===1&&rcProjectMetric(q,site)))return null;
+  // Unknown words can be a person, an additional condition, or a different question.
+  if(rest.replace(/(?:이랑|하고|이야|이고|이며|인지|이니|인가요|입니까|예요|지금|어디|누구|얼마나|얼마|어떻게|되나요|어때|몇명|몇세대|몇층|몇가구|몇곳|둘다|같이|한번에|함께|좀|까지|만|알려줘|보여줘|말해줘|정리해줘|확인해줘|뭐야|돼|랑|과|와|고|야|지|이|가|을|를|은|는|도|에|로|서|[,\s·/+])/g,''))return null;
+ }
+ const lines=[];
+ for(const [,label,value] of requested){
+  let answer=value;
+  if(label==='사업 단계')answer=rcQuestionSiteAnswer('사업단계',site,projectProgressFor)?.answer;
+  else if(!['담당','지역','사업 방식'].includes(label))answer=rcProjectMetric(label,site)?.answer;
+  const known=typeof answer==='string'&&answer.trim()&&!/확인된.*없어요|^(?:-|—|미확인|확인 필요)$/.test(answer);
+  if(known||!overview)lines.push(label+' · '+(known?answer.trim():'미등록'));
+ }
+ return {title:site.name+' · 현장 정보',lines:lines.length?lines:['등록된 현장 정보가 없어요.'],source:'대시보드 현장 개요'};
+}
+function rqManagedPlaces(raw,available){
+ const q=rcAssistCompact(raw).replace(/^(?:전체현장에서|전체현장중|전체현장|전체)/,'');
+ const who=q.match(/^(?:담당자?[:：]?)?([가-힣]{2,4}?[a-zA-Z]?)(?:님|씨)?(?:이|가|께서)?(?:담당(?:하는|인)?|맡은|맡고있는|관리하는)(?:현장|사업지|단지)(?:들)?(?:이|은|는|을|가|중)?(?:어디(?:어디)?(?:야|지|예요|인가요)?|목록|몇(?:곳|개)(?:이야|야|지)?)?(?:좀)?(?:알려줘|보여줘|찾아줘)?$/);
+ if(!who||/^(?:우리|여기|현재|누구|담당|어디|모든|내가|내|전체)$/.test(who[1]))return null;
+ const find=name=>available.filter(s=>contactReportManagerNames(s.manager).some(n=>rqFoldWord(n)===rqFoldWord(name)));
+ let target=who[1],hits=find(target);
+ if(!hits.length&&/^[가-힣]{2,3}[이가]$/.test(target)){
+  target=target.slice(0,-1);hits=find(target);
+ }
+ return {title:target+' 담당 현장 · '+hits.length+'곳',lines:hits.length?hits.map(s=>[s.name,s.district].filter(Boolean).join(' · ')):['일치하는 담당 현장을 찾지 못했어요.'],source:'조회 가능한 현장의 담당자 등록값'};
+}
+function rqLocalLookup(raw,sites,today){
+ const q=raw.replace(rqWideWord,' ').trim(),compact=rcAssistCompact(q);
+ if(!sites.length||/명부|개인정보|담당자|라운지|투어|갤러리|캘린더|예약|친분|관계도|비고|명단|접촉률|일지|보고서|날씨|후속업무|취소|제외|빼고|말고|아닌|빼줘|없는/.test(compact))return null;
+ const doc=/문서함|문서|첨부파일|파일명|파일|자료실/.test(compact);
+ const subject=/(?:창립|주민|조합|정기|임시|시공사선정|시공자선정)?총회|사업설명회|설명회|현장설명회|간담회|공청회|회의|현설|입찰(?:마감|공고)?|개찰|공람|신탁사선정|시공사선정|조합설립|통합심의/;
+ const broad=/통합검색|관련자료|전체자료|자료전부|자료다찾|자료찾아|전부찾아|관련(?:된|해서)?(?:자료|내용|것|거)?(?:전부|싹|모두|다)+(?:찾|모아|보여)/.test(compact);
+ const calendar=!doc&&!broad&&(subject.test(compact)&&/(언제|며칠|몇일|무슨날|일정|날짜|다가오는|다음|이번|지난|오늘|내일|예정|잡혔|잡혀|가까운|(?:월|일|모레)(?:에)?.*(?:있|열))/.test(compact)||/^(?:가장)?(?:다가오는|다음|가까운|다음번|남은)(?:현장)?일정/.test(compact));
+ if(!calendar&&!doc&&!broad)return null;
+ const period=calendar?rqSearchPeriod(q,today):null;
+ if(period?.error)return {title:'현장 일정',lines:[period.error]};
+ const keyword=(period?q.replace(period.text,' '):q)
+  .replace(/(?:가장\s*가까운|다가오는|다음번?|최근|제일|예정된|남은|지난|전체|(?:우리|이|현재|해당|선택한)\s*현장(?:의|에서|은|는)?|통합\s*검색|관련\s*자료|자료실|문서함|문서|첨부\s*파일|파일명|파일|자료|현장\s*일정|일정|날짜|언제(?:야|지|였어|예요|인가요|하는지|열려|열리나요|있어)?|며칠|몇\s*일|무슨\s*날|잡혔(?:어|지|나요|는지)?|잡혀|있(?:어요|어|나요|나|는지|을까|지)|열려|열리(?:나요|는지)|했어|하나요|하는지|하나|확인해줘|검색|찾아봐|찾아줘|알려줘|보여줘|전부|목록|좀|모든|관련(?:된|해서)?|모아줘|정리해줘)/g,' ')
+  .replace(/(?:은|는|에|이|가|을|를|도|만|에서)(?=\s|$)/g,' ')
+  .replace(/(?:^|\s)(?:다|야|지|해|해줘|된|내|중|거|것|나|로|싹|모두|내용|싹다|예정|정리|줘)(?=\s|$)/g,' ').trim();
+ const terms=keyword.split(/\s+/).filter(Boolean).map(rqFoldWord);
+ if(broad&&!doc&&!terms.length)return null;
+ const tests=terms.map(w=>w==='현설'?['현장설명회','현설']:rqTopicTests(w));
+ const matches=v=>{const key=rqFoldWord(v);return tests.every(g=>g.some(k=>typeof k==='string'?key.includes(k):k.test(key)));};
+ const past=/지난|였어|했어|최근/.test(q),upcoming=/다음|가까운|남은|다가오는|예정/.test(q);
+ const label=sites.length===1?sites[0].name:'조회 가능한 전체 현장',events=[],docs=[],facts=[];
+ for(const place of sites){
+  const siteLabel=sites.length>1?place.name+' · ':'';
+  if(calendar||(broad&&!doc)){
+   for(const e of activeScheduleEvents(place)){
+    const date=rcAssistDate(e.date),status=scheduleStatus(e,today);
+    if(!date||status==='cancelled'||!matches(e.label))continue;
+    if(period&&(date<period.from||date>period.to||period.days&&!period.days.includes(date)))continue;
+    if(!period&&calendar&&((past&&date>today)||(!past&&(date<today||status==='completed'))))continue;
+    const time=rcAssistText(e.time),state=({completed:'완료',planned:'예정',changed:'변경'})[status];
+    events.push({date,time,line:siteLabel+[date,time,e.label,state].filter(Boolean).join(' · ')});
+   }
+  }
+  if((doc||broad)&&Array.isArray(place.documents)){
+   for(const d of place.documents)if(typeof d?.name==='string'&&d.name.trim()&&matches(d.name))docs.push(siteLabel+d.name);
+  }
+  if(broad&&!doc){
+   for(const [label,value] of [['현장명',place.name],['지역',place.district],['신탁사',place.trustCompany],['설계업체',place.designCompany],['정비업체',place.managementCompany],['사업단계',place.progressStage],['현장 담당',place.manager]]){
+    if(typeof value==='string'&&value.trim()&&matches(label+' '+value))facts.push(siteLabel+label+' · '+value);
+   }
+  }
+ }
+ events.sort((a,b)=>(a.date.localeCompare(b.date)||rcAssistTime(a.time)-rcAssistTime(b.time))*(past?-1:1));
+ const title=label+' · '+(doc?'문서명':broad?'관련 자료':period?'현장 일정':past?'지난 현장 일정':'다가오는 현장 일정');
+ const entries=calendar&&!period&&upcoming&&!past?events.filter(e=>e.date===events[0]?.date):events;
+ const lines=[...facts,...entries.map(e=>(calendar?'':'일정 · ')+e.line),...docs.map(v=>(doc?'':'문서 · ')+v)];
+ return {title,lines,source:doc?'문서함에 등록된 이름 기준':calendar?'대시보드 현장 일정 기준':'현장 개요 · 현장 일정 · 문서명',journal:broad&&!doc?keyword:''};
+}
+
+// Reuse normalized text only while the question dialog is alive. The spreadsheet
+// reader still decides which rows exist and which revision is current.
+function rqSearchRow(log,mask,cache,siteId){
+ const date=log.date,unit=log.unit||log.parcel,author=log.author||log.manager;
+ const person=log.contactName||log.name||log.owner,method=log.contactMethod||log.method;
+ const role=log.contactRole||log.role,text=log.text||log.note||log.content||log.summary||log.memo;
+ const pid=log.personId||log.excelPersonId||'';
+ const prev=cache?.get(log);
+ if(prev&&prev.date===date&&prev.unit===unit&&prev.author===author&&prev.person===person&&
+    prev.method===method&&prev.role===role&&prev.text===text&&prev.pid===pid&&prev.siteId===siteId)return prev.row;
+ const row={date:rcAssistDate(rcAssistText(date).slice(0,10)),unit:rqJournalUnit(unit),author:mask(author),
+  person:mask(person),method:mask(method),role:mask(role),text:mask(text)};
+ row.body=rqFoldWord(row.text);
+ row.meta=[row.person,row.author,row.role,row.method].filter(Boolean).map(rqFoldWord);
+ if(cache)cache.set(log,{date,unit,author,person,method,role,text,pid,siteId,row});
+ return row;
+}
+function rqReportMatches(plan,scope,today,mask,cache){
  const list=[],seen=new Set(),period=plan.period;
  let skipped=0,read=0;
  if(plan.empty)return {list,read,skipped};
- const testWords=plan.terms.map(w=>rqTopicTests(w));
+ const rules=plan.terms.filter(w=>rqIntentWords.has(w)).map(w=>rqIntentWords.get(w));
+ const topics=plan.terms.filter(w=>!rqIntentWords.has(w));
+ const testWords=topics.map(rqTopicTests);
  const has=(s,group)=>group.some(t=>typeof t==='string'?s.includes(t):t.test(s));
  const response=/문의|관심|질문|추천|우려|반응|신뢰|확인요청|의견|평가|반대|거부|선호|찬성|걱정|불만|좋|싫|긍정|부정|실망|호감|호응|요청|희망|만족|불안|기대|부담|아쉽|비싸|높다|비판/;
  for(const place of scope){
   let rows;
   try{
    const excel=smExcel(place);
-   rows=excel?.source==='excel-master'?miReportLogs(place):rcReportRows(place);
+   rows=excel?.source==='excel-master'?window.MemberExcelReports.logs(place,excel):rcReportRows(place);
   }catch{skipped++;continue;}
   for(const log of rows||[]){
    if(!log||isTourBookingLog(log))continue;
-   const date=rcAssistDate(rcAssistText(log.date).slice(0,10));
-   if(!date||date>today||period&&(date<period.from||date>period.to||period.days&&!period.days.includes(date)))continue;
-   const unit=rqJournalUnit(log.unit||log.parcel),author=mask(log.author||log.manager);
+   const row=rqSearchRow(log,mask,cache,place.id);
+   const {date,unit,author,person,method,role,text,body,meta}=row;
+   if(!date||date>today||!text||period&&(date<period.from||date>period.to||period.days&&!period.days.includes(date)))continue;
    if(plan.unit&&plan.unit!==unit||plan.author&&rqFoldWord(author)!==rqFoldWord(plan.author))continue;
-   const person=mask(log.contactName||log.name||log.owner);
    if(plan.contact){
     const rid=rcAssistText(log.personId||log.excelPersonId),p=plan.contact;
     if(place!==p.site||rqReverseName(person)!==rqReverseName(p.name)||rid&&p.pid&&p.pid!==rid||unit&&p.unit&&unit!==p.unit)continue;
     if(!(p.pid&&rid===p.pid)&&!(p.unit&&unit===p.unit&&p.uniqueUnit))continue;
    }
-   const text=mask(log.text||log.note||log.content||log.summary||log.memo);
-   if(!text)continue;
-   const method=mask(log.contactMethod||log.method),role=mask(log.contactRole||log.role);
-   const key=JSON.stringify([place.id,date,log.personId||log.excelPersonId||'',person,unit,author,method,text.replace(/\s+/g,' ')]);
-   if(seen.has(key)||plan.subset&&!plan.subset.has(key))continue;
-   seen.add(key);read++;
-   const body=rqFoldWord(text),meta=[person,author,role,method].filter(Boolean).map(rqFoldWord);
+   read++;
    if(plan.reaction&&!response.test(body))continue;
    const needed=testWords.filter(group=>!meta.some(v=>group.includes(v)));
    if(!needed.every(g=>has(body,g)))continue;
-   const sentences=text.split(/\n+|(?<=[.!?。])\s+/).filter(Boolean);
-   let best='',score=-1;
+   const key=row.key??(row.key=JSON.stringify([place.id,date,log.personId||log.excelPersonId||'',person,unit,author,method,text.replace(/\s+/g,' ')]));
+   if(seen.has(key)||plan.subset&&!plan.subset.has(key))continue;
+   seen.add(key);
+   const sentences=rules.length?rqStatementParts(text):text.split(/\n+|(?<=[.!?。])\s+/).filter(Boolean);
+   let best='',score=-1,bestAnchor=-1;
    for(const sentence of sentences){
     const folded=rqFoldWord(sentence);
+    let anchor=-1,bonus=0;
+    if(rules.length){
+     const positions=rules.map(rule=>rqStatementMatch(folded,rule));
+     if(positions.some(i=>i<0))continue;
+     anchor=positions[0];
+     // In “A보다 B를 선호”, A is the comparison, not the preferred party.
+     const border=folded.lastIndexOf('보다',anchor);
+     const evidence=border>=0&&/(?:선호|긍정|찬성)/.test(plan.terms.join(' '))?folded.slice(border+2):folded;
+     if(!needed.every(g=>has(evidence,g)))continue;
+     const hits=needed.map(g=>Math.min(...g.map(t=>typeof t==='string'?evidence.indexOf(t):evidence.search(t)).filter(i=>i>=0)));
+     const distance=hits.length?Math.max(...hits.map(i=>Math.abs(i+folded.length-evidence.length-anchor))):0;
+     bonus=1/(1+distance);
+    }
     const n=needed.reduce((sum,g)=>sum+Number(has(folded,g)),0);
     if(plan.reaction&&(!response.test(folded)||n<needed.length))continue;
-    const rank=n*10+plan.terms.reduce((sum,t)=>sum+Number(folded.includes(t)),0);
-    if(rank>score){score=rank;best=sentence;}
+    const rank=n*10+bonus+plan.terms.reduce((sum,t)=>sum+Number(folded.includes(t)),0);
+    if(rank>score){score=rank;best=sentence;bestAnchor=anchor;}
    }
    if(!best)continue;
    const high=plan.terms.find(t=>best.toLowerCase().includes(t)),at=high?best.toLowerCase().indexOf(high):0;
-   const start=Math.max(0,at-47);
+   let start=Math.max(0,at-47);
+   if(bestAnchor>=0&&best.length>135){
+    const index=Array.from(best.matchAll(/\S/g))[bestAnchor]?.index;
+    if(index!=null)start=Math.max(0,index-86);
+   }
    const excerpt=(start?'…':'')+best.slice(start,start+135)+(start+135<best.length?'…':'');
-   list.push({key:plan.limit?key:null,site:mask(place.name),person,unit,author,method,role,date,text,excerpt,score,
-    alias:plan.terms.some(t=>!body.includes(t)&&!meta.includes(t)),row:/^\d+$/.test(String(log.sourceRow))?log.sourceRow:''});
+   let contactKey='';
+   if(plan.people&&person&&!/^(?:미상|미입력|미확인|미지정|무명|조합원|소유주|본인)$/.test(person)){
+    const id=rcAssistText(log.personId||log.excelPersonId);
+    if(unit||id)contactKey=JSON.stringify([place.id??place.name,rqReverseName(person),unit||id]);
+   }
+   list.push({contactKey,key:plan.limit?key:null,site:mask(place.name),person,unit,author,method,role,date,text,excerpt,score,
+    alias:topics.some(t=>!body.includes(t)&&!meta.includes(t)),row:/^\d+$/.test(String(log.sourceRow))?log.sourceRow:''});
   }
  }
  list.sort((a,b)=>(plan.mode==='date'?0:b.score-a.score)||b.date.localeCompare(a.date)||a.site.localeCompare(b.site,'ko'));
@@ -23007,8 +23360,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   .replace(/(?<!\d)(?:\+82[ .‐‑–—−-]*(?:\(0\))?|0)(?:1[016789]|2|[3-6]\d|70)[\s.）)‐‑–—−-]*\d{3,4}[\s.‐‑–—−-]*\d{4}(?!\d)/g,'[연락처 숨김]').trim();
  const safeQuote=t=>maskRecord(t).slice(0,260);
 
+ let preparedRows=new WeakMap();
  let rqContext=null,rqController=null;
- section.addEventListener('rq-dispose',()=>{++turn;rqController?.abort();rqContext=null;},{once:true});
+ section.addEventListener('rq-dispose',()=>{++turn;rqController?.abort();rqContext=null;preparedRows=new WeakMap();},{once:true});
  const pickerSite=()=>site?[site]:(router?.available||[]);
  const askAgain=value=>{
   if(!allowed()||!section.isConnected)return;
@@ -23022,13 +23376,13 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   examples.replaceChildren();
   controls.replaceChildren(go);
  };
- input.placeholder='이번 달 이주비 얘기가 나온 일지 찾아줘';
+ input.placeholder='예) 이번 달 이주비 일지  /  네이버 목동 맛집';
  input.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!matchMedia('(pointer:coarse)').matches){e.preventDefault();form.requestSubmit();}
  });
  clearSuggestions();form.append(controls);
  function clearContext(){
-  ++turn;rqController?.abort();rqContext=null;lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
+  ++turn;rqController?.abort();rqContext=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
   results.replaceChildren();input.value='';clearSuggestions();input.focus();
  }
  function addContextButtons(labels){
@@ -23093,7 +23447,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(!plan)return false;
   if(plan.error){if(soft)return false;draw({message:plan.error});return true;}
   if(!scope.length){if(soft)return false;draw({message:'일지를 조회할 현장을 먼저 골라 주세요.'});return true;}
-  const today=rcAssistToday(),found=rqReportMatches(plan,scope,today,maskRecord),total=found.list.length;
+  const today=rcAssistToday(),found=rqReportMatches(plan,scope,today,maskRecord,preparedRows),total=found.list.length;
   if(soft&&!total)return false;
   const rows=plan.limit?found.list.slice(0,plan.limit):found.list;
   lastFilter='';lastSearch=lastSchedule=lastWeather=null;
@@ -23102,7 +23456,13 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const filters=[label,p?(p.days?p.days.join(' · '):p.from===p.to?p.from:(p.from||'처음')+' ~ '+(p.to>today?today:p.to)):'전체 기간',plan.contact?.name,plan.unit||plan.contact?.unit,plan.author?'담당 '+plan.author:'',...plan.terms,plan.reaction?'반응·의견':''];
   if(plan.contact)lastJournal={site:plan.contact.site,key:JSON.stringify([plan.contact.pid,rcJournalName(plan.contact.name),plan.contact.unit]),day:''};
   const top=h('div','rq-answer-title');
-  top.append(h('strong','','일지 '+total.toLocaleString('ko-KR')+'건'),h('small','rq-fine',(total>rows.length?rows.length+'건 표시 · ':'')+(plan.mode==='date'||!plan.terms.length?'최신순':'관련도순')));
+  let peopleLabel='';
+  if(plan.people&&total){
+   const count=new Set(found.list.map(r=>r.contactKey).filter(Boolean)).size;
+   const unknown=found.list.reduce((n,r)=>n+Number(!r.contactKey),0);
+   peopleLabel=(count?'접촉자 '+count.toLocaleString('ko-KR')+'명 · ':'')+(unknown?'인원 미확인 '+unknown+'건 · ':'');
+  }
+  top.append(h('strong','',peopleLabel+'일지 '+total.toLocaleString('ko-KR')+'건'),h('small','rq-fine',(total>rows.length?rows.length+'건 표시 · ':'')+(plan.mode==='date'||!plan.terms.length?'최신순':'관련도순')));
   results.replaceChildren(top,h('div','rq-fine',maskRecord(filters.filter(Boolean).join(' · '))));
   if(found.skipped)results.append(paragraph('자료를 읽지 못한 현장 '+found.skipped+'곳은 제외했어요.'));
   if(!total){
@@ -23393,10 +23753,36 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   rqController?.abort();
   const request=++turn,typed=rqSpoken(input.value),identity=window.dashboardPasswordAccess?.identity();
   const resetLookup=()=>{lastJournal=lastSearch=lastSchedule=lastWeather=lastUrban=rqContext=null;lastFilter='';clearSuggestions();};
-  if(identity!==contextIdentity)resetLookup();
+  if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
   if(!typed||typed.length>180){resetLookup();draw({message:'질문은 1~180자로 적어 주세요.'});return;}
-  const route=router?rcNureongiRoute(typed,router.available):null;
+  // Handle explicit public queries before changing the dashboard's selected site.
+  const newsPlan=rqNaverPublicPlan(typed);
+  const web=rqNaverWebIntent(input.value,newsPlan);
+  if(web&&newsPlan?.kind!=='news'){
+   resetLookup();
+   const {term}=web;
+   if(!term){draw({message:'“네이버 양천구 맛집”처럼 검색할 말을 함께 적어 주세요.'});return;}
+   const permitted=()=>{
+    try{return !rqNaverPrivateTerm(term,router?.available||pickerSite())&&maskRecord(term)===term;}
+    catch{return false;}
+   };
+   const blocked=()=>draw({message:'개인정보나 내부 기록이 포함될 수 있어 네이버로 보내지 않았어요. 공개 검색어만 입력해 주세요.'});
+   if(!permitted()){blocked();return;}
+   const open=button('네이버에서 검색 ↗','rq-suggest');
+   open.onclick=()=>{
+    if(request!==turn||!live(identity)||!results.contains(open))return;
+    if(!permitted()){blocked();return;}
+    const url=new URL('https://search.naver.com/search.naver');
+    url.searchParams.set('query',term);
+    window.open(url.href,'_blank','noopener,noreferrer');
+   };
+   const actions=h('div','rq-buttons');
+   actions.append(open);
+   results.replaceChildren(title('네이버 통합검색'),paragraph(term),actions,h('small','rq-source','버튼을 누르면 위 검색어만 네이버에 전달돼요.'));
+   return;
+  }
+  const route=router&&!(web&&newsPlan?.kind==='news')?rcNureongiRoute(typed,router.available):null;
   if(route?.error){resetLookup();draw({message:route.error});return;}
   const narrowSite=route?.site&&rqContext?.identity===identity&&rqNarrowWord.test(route.question);
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
@@ -23409,6 +23795,37 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(rqActionWords.test(raw)){draw({message:'누렁이는 조회만 할 수 있어요. 추가·수정·삭제는 해당 화면에서 해 주세요.'});return;}
   if(/주소|어디\s*(?:살아|살지|사시|사나)/.test(raw)&&!rqReportWord.test(raw)){draw({message:'개인 주소는 검색하지 않아요. 현장 명부의 동·호수는 이름과 함께 “동호수”라고 물어보세요.'});return;}
   if(rqSensitiveWords.test(raw)){draw({message:'전화번호나 개인 식별 정보는 검색하지 않아요. 이름이나 동·호수로 찾아 주세요.'});return;}
+  if(newsPlan?.kind==='news'){
+   lastFilter='';lastSchedule=null;lastWeather=null;
+   results.replaceChildren(title('네이버 검색결과 · 뉴스'),paragraph('공개 뉴스를 찾는 중이에요.'));
+   let data;
+   try{data=await rqNaverNewsLookup(newsPlan);}catch{}
+   if(request!==turn||!live(identity))return;
+   if(!data){
+    plain({title:'네이버 검색결과 · 뉴스',answer:'지금 누렁이에서 뉴스 검색 결과를 불러오지 못했어요.',source:'네이버 뉴스에서 직접 확인 ↗',url:rqNaverNewsLink(newsPlan)});
+    return;
+   }
+   results.replaceChildren(title('네이버 검색결과 · 뉴스'));
+   const banner=h('a','rq-source','NAVER 오픈 API');banner.href='https://developers.naver.com/';banner.target='_blank';banner.rel='noopener noreferrer';
+   results.append(banner);
+   if(newsPlan.period)results.append(paragraph('최신순 검색결과예요. 요청하신 기간에 해당하는지는 각 기사 날짜를 확인해 주세요.'));
+   const list=h('ol','rq-line');list.setAttribute('aria-label','네이버 뉴스 검색결과');
+   if(!data.items.length){results.append(paragraph('네이버에서 일치하는 뉴스를 찾지 못했어요.'));return;}
+   const rows=data.items.map(item=>{
+    const original=rqNaverNewsOriginal(item.originallink)||rqNaverNewsOriginal(item.link);
+    if(!original||typeof item.title!=='string'||!item.title)return null;
+    const itemRow=h('li','rq-line'),link=h('a','rq-source');
+    rqNaverNewsText(link,item.title);link.href=original;link.target='_blank';link.rel='noopener noreferrer';itemRow.append(link);
+    itemRow.append(h('small','rq-line',[new URL(original).hostname,typeof item.pubDate==='string'?item.pubDate:''].filter(Boolean).join(' · ')));
+    if(typeof item.description==='string'&&item.description){const desc=paragraph('');rqNaverNewsText(desc,item.description);itemRow.append(desc);}
+    return itemRow;
+   });
+   if(rows.some(row=>!row)){
+    plain({title:'네이버 검색결과 · 뉴스',answer:'일부 원문 주소를 확인할 수 없어 검색 페이지에서 직접 볼 수 있게 안내할게요.',source:'네이버 뉴스에서 직접 확인 ↗',url:rqNaverNewsLink(newsPlan)});
+    return;
+   }
+   list.append(...rows);results.append(list);return;
+  }
   const procedure=rqDashboardProcedure(raw,site);
   if(procedure){
    lastFilter='';lastSchedule=null;lastWeather=null;
@@ -23424,6 +23841,29 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    }else results.append(paragraph('이 현장 개요에 등록된 절차가 없어요.'));
    results.append(h('small','rq-source','대시보드 개요 · 사업 진행현황'));
    return;
+  }
+  // Existing response elements only. Documents are searched by display name, never by URL or body.
+  if(!rqNarrowWord.test(raw)&&!/^그분/.test(raw)){
+   const area=route?.site?[route.site]:rqWideWord.test(raw)||!site?(router?.available||pickerSite()):[site];
+   try{
+    const quick=rqManagedPlaces(raw,route?.site?[route.site]:(router?.available||pickerSite()))||
+      (!rqWideWord.test(raw)&&rqQuickFacts(raw,site,!!previousJournal&&!route?.site))||rqLocalLookup(raw,area,todaySmart);
+    if(quick){
+     lastFilter='';lastSchedule=lastWeather=null;
+     const plan=quick.journal?rqPlanReport(quick.journal+' 일지',null,todaySmart):null;
+     const hasLogs=plan&&!plan.error&&plan.terms.length&&showReport({...plan,question:raw},area,identity,request,true);
+     if(!hasLogs)results.replaceChildren();
+     if(!hasLogs||quick.lines.length){
+      const box=h('div','rq-assist-list');
+      box.append(title(maskRecord(quick.title)));
+      if(quick.lines.length)box.append(assistRows(quick.lines,'검색 결과',v=>paragraph(maskRecord(v)),8));
+      else box.append(paragraph('이 조건에 맞는 기록을 찾지 못했어요.'));
+      if(quick.source)box.append(h('small','rq-source',quick.source));
+      results.prepend(box);
+     }
+     return;
+    }
+   }catch{draw({message:'현장 자료를 읽지 못했어요. 현장을 다시 선택해 주세요.'});return;}
   }
   const reportQuery=history?raw.replace(/^그분\s*(?=(?:총\s*)?몇\s*건)/,''):raw;
   const followReport=history&&rqReportFollow(reportQuery,history.plan);
@@ -23484,7 +23924,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
       if(same.length!==1){draw({message:'방금 확인한 사람을 현재 명부에서 구분할 수 없어요.'});return;}
       plan.contact={site:focusSite,name,pid,unit,uniqueUnit:hits.length===1};plan.question=raw;
      }
-     const names=plan.terms.filter(w=>/^[가-힣]{2,5}[a-z]?$/.test(w)&&!rqTopicGroups.some(g=>g.includes(w)));
+     const names=plan.terms.filter(w=>/^[가-힣]{2,5}[a-z]?$/.test(w)&&!rqIntentWords.has(w)&&!rqTopicGroups.some(g=>g.includes(w)));
      if(!plan.contact&&names.length&&(scope.length===1||rqWideWord.test(raw))&&!/언급|이름이|본문에/.test(raw)){
       for(const name of names){
        const hits=rqFindRosterPerson({name,unit:plan.unit},scope);
