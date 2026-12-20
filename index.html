@@ -21728,7 +21728,7 @@ async function rqAskWeather(req){
  try{return rqWeatherAnswer(await rqReadPublic(url,rqWeatherCache,lat+','+lon,3*3600000,{referrerPolicy:'origin'}),req)||fallback;}catch{return fallback;}
 }
 'use strict';
-// Only fixed public phrases may cross the boundary; never send the original query.
+// Automatic public searches use fixed phrases. Free text requires an explicit search request.
 const rqPublicPlaces=[
  ['서울시','서울특별시'],['양천구'],['국토교통부','국토부'],['서울시 정비사업 정보몽땅','정보몽땅'],['정부24'],['법제처'],['국가법령정보센터'],['한국은행'],['금융위원회','금융위'],['통계청'],['기상청'],
  ['목동14단지','목동 14단지','목동 신시가지 14단지'],['목동1단지','목동 1단지','목동 신시가지 1단지'],['목동11단지','목동 11단지','목동 신시가지 11단지'],['목동2단지','목동 2단지','목동 신시가지 2단지']
@@ -21775,26 +21775,51 @@ function rqNaverPublicPlan(raw){
  const base=[...found.places,...found.subjects].join(' ');
  return {kind,query:[base,kind==='official'?(category.includes('고시')?'고시':category.includes('보도')?'보도자료':'공고'):kind==='market'?'시세':kind==='news'?'뉴스':''].filter(Boolean).join(' '),base,period,recent:recent||kind==='news'};
 }
-// An explicit web search is a preview. Never append the selected site, history or records.
-function rqNaverWebIntent(value,publicPlan){
+const rqNaverNewsEndpoint='https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/proxy';
+// Only an explicit public search can supply free-form keywords.
+// Automatic routing uses public phrases only, never the selected site or dialogue history.
+const rqNaverChannels=Object.freeze({news:'뉴스',blog:'블로그',cafearticle:'카페'});
+function rqNaverInlinePlan(value,typed){
+ const publicPlan=rqNaverPublicPlan(typed);
  const text=String(value||'').normalize('NFKC').trim().replace(/^(?:누렁(?:아|이야|이)|저기요)[,~! ]+/,'').trim().replace(/\s+/g,' ');
  const start=/^(?:네이버(?:에서|로|에)?|naver|(?:웹|인터넷)(?:에서|으로|로)|(?:웹|인터넷|외부)\s*검색)(?=\s|[:：]|검색|$)\s*[:：]?\s*/i;
  const end=/\s+(?:네이버(?:에서|로|에)?|naver|(?:웹|인터넷)(?:에서|으로|로)?)(?:\s*(?:통합\s*)?(?:검색(?:해\s*(?:줘|봐|주세요|줄래)?)?|찾아\s*(?:줘|봐|주세요)|알려\s*(?:줘|주세요)))?[?!~.]*$/i;
  const prefix=start.test(text),suffix=!prefix&&end.test(text);
- if(!prefix&&!suffix&&!['market','official'].includes(publicPlan?.kind))return null;
+ if(!prefix&&!suffix){
+  if(publicPlan){
+   const {query,kind,base,period}=publicPlan;
+   if(kind==='news')return {query,kind,period,only:'news'};
+   if(kind==='market'||kind==='official')return {query,kind,period};
+   if(/검색/.test(typed)&&!rqReportTopic.test(typed))return {query:base};
+  }
+  // Common public queries can be asked directly. Do not export local no-match queries.
+  const publicOnly=rcAssistCompact(typed).match(/^(서울시|서울|양천구|목동|여의도|강남역|강남구|강서구|제주도)(맛집|맛집추천|가볼만한곳|카페추천|여행코스|재건축소식)(?:알려줘|찾아줘|검색)?$/);
+  if(publicOnly)return {query:publicOnly[1]+' '+publicOnly[2]};
+  const requested=text.match(/^(.+?)\s+(뉴스|블로그|카페글)(?:에서|로|를|을)?\s*(?:검색(?:해\s*(?:줘|봐|주세요))?|찾아\s*(?:줘|봐|주세요))[?!~.]*$/);
+  if(requested)return {query:requested[1],only:({뉴스:'news',블로그:'blog',카페글:'cafearticle'})[requested[2]],explicit:true};
+  if(/(?:재건축|재개발|정비사업|통합심의)/.test(typed)&&!/(?:자료|일지|사업단계|절차|정의|뜻|설명|뭐야|보고서|현황|어때)/.test(typed)){
+   const named=rqNaverPublicPlan(typed+' 웹 검색');
+   if(named?.kind==='web'&&named.base.includes(' ')&&!rqPublicSubjects.some(g=>g[0]===named.base))return {query:named.base};
+  }
+  return null;
+ }
  const company=/^네이버\s+(?:주가|시세|주식|종가|실적|채용|본사)(?:\s|$)/.test(text);
  const term=(prefix&&!company?text.replace(start,''):suffix?text.replace(end,''):text)
   .replace(/^(?:통합\s*)?검색(?:어|해\s*(?:줘|주세요|봐))?(?:\s*[:：]\s*|\s+|$)/,'')
   .replace(/(?:^|\s)(?:좀\s*)?(?:(?:통합\s*)?검색(?:\s*해\s*(?:줘(?:봐)?|봐|주세요|줄래|줄래요)?)?|찾아\s*(?:줘(?:봐)?|봐|주세요)|(?:알려|보여)\s*(?:줘|주세요)|알아봐)[?!~.]*$/,'')
   .replace(/[?~]+$/,'').trim();
- return {term};
+ if(publicPlan?.kind==='news')return {query:publicPlan.query,kind:'news',only:'news',period:publicPlan.period};
+ const channel=term.match(/^(뉴스|블로그|카페글|카페)(?:에서|로)?\s+(.+)$/)||term.match(/^(.+?)\s+(뉴스|블로그|카페글)(?:만)?$/);
+ const first=channel&&/^(뉴스|블로그|카페글|카페)$/.test(channel[1]);
+ const only=channel&&({뉴스:'news',블로그:'blog',카페:'cafearticle',카페글:'cafearticle'})[channel[first?1:2]];
+ return {query:channel?channel[first?2:1].trim():term,only,kind:publicPlan?.kind,period:publicPlan?.period,explicit:true};
 }
 function rqNaverPrivateTerm(term,scope){
  const test=term.normalize('NFKC').replace(/[\s\p{Cf}]+/gu,'');
  if(rqPublicPrivate.test(test)||rqSensitiveWords.test(test)||rqActionWords.test(test)||
-    /(?:명단|동반자|담당|소유주|조합원명|조합원이름|관리번호|공유암호|비번|인증번호|토큰|패스워드|메모|당사자|개인상세|전화|유선번호|이메일|연락망|주거지|거주지|그사람|그중|이분|그분|그결과|거기서|위내용|이전질문)|\d{1,5}(?:동(?!안)|호(?!선))|\d{1,4}[-‐‑–—−]\d{1,5}|[<>\\]|(?:https?:|www\.|@)/i.test(test)||
+    /(?:명단|사번|어르신|본부장|동대표|거주|직책|동반자|담당|소유주|조합원명|조합원이름|관리번호|공유암호|비번|인증번호|인증코드|토큰|비밀키|아이디|비공개|주민번호|비밀번호|카드번호|메신저|패스워드|메모|당사자|개인상세|전화|유선번호|이메일|연락망|주거지|거주지|그사람|그중|이분|그분|그결과|거기서|위내용|이전질문)|\d{1,5}(?:동(?!안)|호(?!선))|\d{1,4}[-‐‑–—−]\d{1,5}|[<>\\]|(?:https?:|www\.|@)/i.test(test)||
     /\d{9,}/.test(test.replace(/[^\d가-힣a-z]/gi,'')))return true;
- // Check locally available names. Public navigation never depends on a network lookup.
+ // Check locally available names. Never append personal information to the search.
  const key=test.toLowerCase();
  const present=value=>{
   if(typeof value!=='string')return false;
@@ -21816,20 +21841,28 @@ function rqNaverPrivateTerm(term,scope){
  }
  return false;
 }
-const rqNaverNewsEndpoint='https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/proxy';
-function rqNaverNewsLink(plan){
- const url=new URL('https://search.naver.com/search.naver');
- url.searchParams.set('where','news');url.searchParams.set('query',plan.query);return url.href;
-}
-async function rqNaverNewsLookup(plan){
- if(!plan||plan.kind!=='news')throw Error('Invalid public news query');
+
+async function rqNaverLookup(query,type,display,signal){
+ if(!query||!Object.hasOwn(rqNaverChannels,type))throw Error('Invalid search');
  const url=new URL(rqNaverNewsEndpoint);
- url.search=new URLSearchParams({query:plan.query,type:'news',engine:'naver',display:'5',sort:'date'});
- const res=await fetch(url.href,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(6000)});
- if(!res.ok)throw Error('News unavailable');
+ url.search=new URLSearchParams({query,type,engine:'naver',display:String(display),sort:'date'});
+ const res=await fetch(url.href,{method:'GET',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal});
+ if(!res.ok)throw Error('Search unavailable');
  const data=await res.json();
- if(!data||typeof data.lastBuildDate!=='string'||!Array.isArray(data.items)||data.items.length>5||data.items.some(i=>!i||typeof i!=='object'))throw Error('Invalid news response');
- return data;
+ if(data?.error||data?.errorCode||!Array.isArray(data?.items)||data.items.length>display)throw Error('Invalid result');
+ const items=[];
+ for(const item of data.items){
+  const url=rqNaverNewsOriginal(item?.originallink)||rqNaverNewsOriginal(item?.link);
+  if(!url||typeof item.title!=='string'||!item.title.trim())continue;
+  const author=type==='blog'?item.bloggername:type==='cafearticle'?item.cafename:'';
+  const date=String(item.postdate||'').match(/^(\d{4})(\d{2})(\d{2})$/);
+  const stamp=typeof item.pubDate==='string'?Date.parse(item.pubDate):NaN;
+  const day=date?date.slice(1).join('.'):Number.isFinite(stamp)?new Date(stamp+9*3600000).toISOString().slice(0,10).replace(/-/g,'.'):'';
+  items.push({url,title:item.title,source:typeof author==='string'&&author.trim()?author:new URL(url).hostname,day,
+   excerpt:typeof item.description==='string'?item.description:''});
+ }
+ if(data.items.length&&!items.length)throw Error('Invalid links');
+ return items;
 }
 function rqNaverNewsOriginal(value){
  try{
@@ -23376,7 +23409,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   examples.replaceChildren();
   controls.replaceChildren(go);
  };
- input.placeholder='예) 이번 달 이주비 일지  /  네이버 목동 맛집';
+ input.placeholder='이번 달 이주비 얘기가 나온 일지 찾아줘';
  input.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229&&!matchMedia('(pointer:coarse)').matches){e.preventDefault();form.requestSubmit();}
  });
@@ -23746,6 +23779,63 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    if(edges.length>1){const list=h('ul','rq-people');list.append(...rows);results.append(fold('연결 근거 '+edges.length+'건',[list]));}
   }
  }
+ async function showNaverResults(plan,request,identity){
+  const {query,only,kind,period}=plan;
+  if(!query||!/[\p{L}\p{N}]/u.test(query)){draw({message:'“네이버 목동 맛집”처럼 찾을 말을 함께 적어 주세요.'});return;}
+  if(plan.explicit){
+   let allowedQuery=false;
+   try{allowedQuery=!rqNaverPrivateTerm(query,router?.available||pickerSite())&&maskRecord(query)===query;}catch{}
+   if(!allowedQuery){draw({message:'개인정보나 내부 기록이 포함될 수 있어 외부로 보내지 않았어요. 공개 검색어만 입력해 주세요.'});return;}
+  }
+  const types=only?[only]:Object.keys(rqNaverChannels);
+  const controller=rqController=new AbortController(),timer=setTimeout(()=>controller.abort(),6000);
+  const current=()=>request===turn&&controller===rqController&&live(identity);
+  const heading=title('네이버 검색결과 · '+(only?rqNaverChannels[only]:query));
+  const note=h('small','rq-fine'),loading=paragraph('공개 자료를 찾는 중이에요.');
+  const banner=h('a','rq-source','NAVER 오픈 API');banner.href='https://developers.naver.com/';banner.target='_blank';banner.rel='noopener noreferrer';
+  const notices={market:'실시간 시세는 제공하지 않아요. 관련 글을 최신순으로 보여드려요.',official:'공고의 세부 내용은 발행 기관의 원문에서 확인해 주세요.'};
+  note.textContent=[notices[kind],period?'최신순으로 조회했어요. 게시 날짜를 확인해 주세요.':''].filter(Boolean).join(' ');
+  results.replaceChildren(heading);
+  if(note.textContent)results.append(note);
+  const slots=types.map(()=>h('div','rq-assist-list'));
+  results.append(loading,...slots,banner);
+  let complete=0,shown=0;
+  const failed=[];
+  try{
+   await Promise.all(types.map(async(type,i)=>{
+    let items;
+    try{items=await rqNaverLookup(query,type,only?5:3,controller.signal);}catch{}
+    if(!current())return;
+    complete++;
+    if(!items){failed.push(rqNaverChannels[type]);return;}
+    if(!items.length)return;
+    const label=rqNaverChannels[type],slot=slots[i];
+    if(!only)slot.append(h('h5','rq-heading',label));
+    const list=h('div','rq-options');list.setAttribute('role','list');list.setAttribute('aria-label','네이버 '+label+' 검색결과');
+    for(const item of items){
+     const row=h('div','rq-hit');row.setAttribute('role','listitem');
+     const line=paragraph(''),link=h('a','rq-snippet');
+     link.style.color='var(--accent)';link.style.fontWeight='600';link.style.textUnderlineOffset='3px';
+     rqNaverNewsText(link,item.title);link.href=item.url;link.target='_blank';link.rel='noopener noreferrer';
+     line.append(link);row.append(line);
+     const meta=h('div','rq-fine');meta.style.overflowWrap='anywhere';rqNaverNewsText(meta,[item.source,item.day].filter(Boolean).join(' · '));
+     row.append(meta);
+     if(item.excerpt){const desc=paragraph('');rqNaverNewsText(desc,item.excerpt);row.append(desc);}
+     list.append(row);
+    }
+    slot.append(list);shown+=items.length;
+    if(complete<types.length)loading.textContent='나머지 결과를 확인하고 있어요.';
+   }));
+   if(!current())return;
+   loading.remove();
+   if(!shown){
+    banner.remove();
+    const offline=location.protocol==='file:'?' 내려받은 파일에서는 연결이 제한될 수 있어요.':'';
+    results.append(paragraph(failed.length===types.length?'네이버 검색에 연결하지 못했어요.'+offline:'일치하는 결과를 찾지 못했어요.'));
+   }
+   if(failed.length&&failed.length<types.length)results.append(h('small','rq-source',failed.join(' · ')+' 조회에 실패했어요.'));
+  }finally{clearTimeout(timer);if(controller===rqController)rqController=null;}
+ }
  form.onsubmit=async event=>{
   event.preventDefault();
   if(!allowed()){results.replaceChildren();input.disabled=true;go.disabled=true;return;}
@@ -23756,33 +23846,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
   if(!typed||typed.length>180){resetLookup();draw({message:'질문은 1~180자로 적어 주세요.'});return;}
-  // Handle explicit public queries before changing the dashboard's selected site.
-  const newsPlan=rqNaverPublicPlan(typed);
-  const web=rqNaverWebIntent(input.value,newsPlan);
-  if(web&&newsPlan?.kind!=='news'){
-   resetLookup();
-   const {term}=web;
-   if(!term){draw({message:'“네이버 양천구 맛집”처럼 검색할 말을 함께 적어 주세요.'});return;}
-   const permitted=()=>{
-    try{return !rqNaverPrivateTerm(term,router?.available||pickerSite())&&maskRecord(term)===term;}
-    catch{return false;}
-   };
-   const blocked=()=>draw({message:'개인정보나 내부 기록이 포함될 수 있어 네이버로 보내지 않았어요. 공개 검색어만 입력해 주세요.'});
-   if(!permitted()){blocked();return;}
-   const open=button('네이버에서 검색 ↗','rq-suggest');
-   open.onclick=()=>{
-    if(request!==turn||!live(identity)||!results.contains(open))return;
-    if(!permitted()){blocked();return;}
-    const url=new URL('https://search.naver.com/search.naver');
-    url.searchParams.set('query',term);
-    window.open(url.href,'_blank','noopener,noreferrer');
-   };
-   const actions=h('div','rq-buttons');
-   actions.append(open);
-   results.replaceChildren(title('네이버 통합검색'),paragraph(term),actions,h('small','rq-source','버튼을 누르면 위 검색어만 네이버에 전달돼요.'));
-   return;
-  }
-  const route=router&&!(web&&newsPlan?.kind==='news')?rcNureongiRoute(typed,router.available):null;
+  const publicSearch=rqNaverInlinePlan(input.value,typed);
+  if(publicSearch){resetLookup();await showNaverResults(publicSearch,request,identity);return;}
+  const route=router?rcNureongiRoute(typed,router.available):null;
   if(route?.error){resetLookup();draw({message:route.error});return;}
   const narrowSite=route?.site&&rqContext?.identity===identity&&rqNarrowWord.test(route.question);
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
@@ -23795,37 +23861,6 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(rqActionWords.test(raw)){draw({message:'누렁이는 조회만 할 수 있어요. 추가·수정·삭제는 해당 화면에서 해 주세요.'});return;}
   if(/주소|어디\s*(?:살아|살지|사시|사나)/.test(raw)&&!rqReportWord.test(raw)){draw({message:'개인 주소는 검색하지 않아요. 현장 명부의 동·호수는 이름과 함께 “동호수”라고 물어보세요.'});return;}
   if(rqSensitiveWords.test(raw)){draw({message:'전화번호나 개인 식별 정보는 검색하지 않아요. 이름이나 동·호수로 찾아 주세요.'});return;}
-  if(newsPlan?.kind==='news'){
-   lastFilter='';lastSchedule=null;lastWeather=null;
-   results.replaceChildren(title('네이버 검색결과 · 뉴스'),paragraph('공개 뉴스를 찾는 중이에요.'));
-   let data;
-   try{data=await rqNaverNewsLookup(newsPlan);}catch{}
-   if(request!==turn||!live(identity))return;
-   if(!data){
-    plain({title:'네이버 검색결과 · 뉴스',answer:'지금 누렁이에서 뉴스 검색 결과를 불러오지 못했어요.',source:'네이버 뉴스에서 직접 확인 ↗',url:rqNaverNewsLink(newsPlan)});
-    return;
-   }
-   results.replaceChildren(title('네이버 검색결과 · 뉴스'));
-   const banner=h('a','rq-source','NAVER 오픈 API');banner.href='https://developers.naver.com/';banner.target='_blank';banner.rel='noopener noreferrer';
-   results.append(banner);
-   if(newsPlan.period)results.append(paragraph('최신순 검색결과예요. 요청하신 기간에 해당하는지는 각 기사 날짜를 확인해 주세요.'));
-   const list=h('ol','rq-line');list.setAttribute('aria-label','네이버 뉴스 검색결과');
-   if(!data.items.length){results.append(paragraph('네이버에서 일치하는 뉴스를 찾지 못했어요.'));return;}
-   const rows=data.items.map(item=>{
-    const original=rqNaverNewsOriginal(item.originallink)||rqNaverNewsOriginal(item.link);
-    if(!original||typeof item.title!=='string'||!item.title)return null;
-    const itemRow=h('li','rq-line'),link=h('a','rq-source');
-    rqNaverNewsText(link,item.title);link.href=original;link.target='_blank';link.rel='noopener noreferrer';itemRow.append(link);
-    itemRow.append(h('small','rq-line',[new URL(original).hostname,typeof item.pubDate==='string'?item.pubDate:''].filter(Boolean).join(' · ')));
-    if(typeof item.description==='string'&&item.description){const desc=paragraph('');rqNaverNewsText(desc,item.description);itemRow.append(desc);}
-    return itemRow;
-   });
-   if(rows.some(row=>!row)){
-    plain({title:'네이버 검색결과 · 뉴스',answer:'일부 원문 주소를 확인할 수 없어 검색 페이지에서 직접 볼 수 있게 안내할게요.',source:'네이버 뉴스에서 직접 확인 ↗',url:rqNaverNewsLink(newsPlan)});
-    return;
-   }
-   list.append(...rows);results.append(list);return;
-  }
   const procedure=rqDashboardProcedure(raw,site);
   if(procedure){
    lastFilter='';lastSchedule=null;lastWeather=null;
