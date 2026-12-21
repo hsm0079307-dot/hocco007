@@ -22483,6 +22483,26 @@ function rqSearchPeriod(raw,today){
  if(!last?.to||first.from>last.to||rcAssistShift(first.from,180)<last.to)return {error:'날짜 순서와 범위를 확인해 주세요. 한 번에 최대 181일을 볼 수 있어요.'};
  return {from:first.from,to:last.to,text:raw.slice(hits[0].index,h.index+h[0].length)+(raw.slice(h.index+h[0].length).match(/^\s*까지/)?.[0]||'')};
 }
+// User punctuation isn't an extra search condition. An expected headcount never supplies names.
+function rqCalendarLookupBoundary(raw, prior){
+ const q=rcAssistText(raw), named=/(?:이름|성함|명단|누구|누가|목록)/.test(q);
+ const kind=/라운지|갤러리|투어|캘린더|일정표/.test(q);
+ const status=/예정자|예약자|실제\s*참석|참석\s*(?:자|한|하신|미확인)|불참자|노쇼/.test(q);
+ const qCount=/(?:몇|총)\s*(?:명|팀|건)|인원\s*수/.test(q);
+ if(/일지|명부|비고|관계도|무엇부터|뭐부터|챙길|챙겨|준비|추천|분석|판단|요약|어떻게|대조|왜/.test(q))return null;
+ const reference=/그\s*(?:중|\d+\s*[명분]|몇\s*분|사람들|분들)|방금|아까/.test(q);
+ if(!((kind||prior&&reference)&&((named||qCount)||status)||(reference&&named&&/\d+\s*명/.test(q))))return null;
+ let query=q.replace(/\s*[?？!！。.…,]+\s*/g,' ').trim()
+  .replace(/(?:실제로\s*)?(?:방문|참석)(?:하신|한)\s*(?:분들|분|사람들|사람)/g,'참석자');
+ if(named){
+  query=query.replace(/(?:이름|성함)(?:이|은|을|만)?(?=\s|$)/g,'명단');
+  // Do not remove unsupported constraints like “3명만”, “3명 동반” or “3명 제외”.
+  query=query.replace(/(?:^|\s)(?:그\s*)?\d{1,4}\s*명(?=\s+(?:명단|누구|누가)(?:\s|$))/g,' ');
+  query=query.replace(/명단\s*(?:누구(?:야)?|누가)(?=\s|$)/g,'명단');
+ }
+ query=query.replace(/\s+/g,' ').trim();
+ return {query,reference,kind,named};
+}
 function rqSearchIntent(raw, prior, today, person=null){
  const text=rcAssistText(raw).replace(/[?!？。.…,]+$/g,'').trim()
   .replace(/있(?:냐|음)(?=$|\s)/g,'있나').replace(/뭐임(?=$|\s)/g,'뭐야').replace(/(?:^|\s)나\s+(?=오늘|내일|모레|어제)/,' ');
@@ -25012,6 +25032,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const value=await rqDevice.call({task:'answer',system,prompt:JSON.stringify(prior?.turns?.length?{question,conversation:prior.turns}:{question}),schema},ctl.signal);
    if(!active())return true;
    const reply=typeof value?.data?.answer==='string'?value.data.answer.trim():'';
+   if(/\[\s*(?:이름|성함|참석자|성명|날짜|현장명)\s*[0-9가-힣]*\s*\]/.test(reply)&&/이름|성함|명단|참석/.test(question)&&!/초안|양식|템플릿|예시/.test(question)){
+    draw({message:'실제 이름은 확인하지 못했어요. 날짜와 현장을 적어 일정표에서 조회해 주세요.'});return true;
+   }
    if(!reply||reply.length>1600||!/[가-힣]/.test(reply))throw Error('Invalid answer');
    rqCounselTurn={identity,turns:[...(prior?.turns||[]),{question,answer:maskRecord(reply).slice(0,650)}].slice(-4)};
    results.replaceChildren(title('누렁이 · PC AI 상담'),h('div','rq-summary',maskRecord(reply)),h('small','rq-fine','외부 자료는 확인하지 않았어요.'));
@@ -25034,7 +25057,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
   if(!typed||typed.length>180){resetLookup();draw({message:'질문은 1~180자로 적어 주세요.'});return;}
-  const publicSearch=rqNaverInlinePlan(input.value,typed);
+  const publicSearch=rqCalendarLookupBoundary(typed,lastSearch)?null:rqNaverInlinePlan(input.value,typed);
   if(publicSearch){resetLookup();await showNaverResults(publicSearch,request,identity);return;}
   const route=router?rcNureongiRoute(typed,router.available):null;
   if(route?.error){resetLookup();draw({message:route.error});return;}
@@ -25042,6 +25065,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
   if(!route?.site&&priorDesk?.identity===identity&&priorDesk.today===rcAssistToday()&&priorDesk.report&&rqNarrowWord.test(typed)&&priorDesk.scope.every(s=>(router?.available||pickerSite()).includes(s)))rqContext=priorDesk.report;
   const raw=rqSessionRefinement(rqWorkSpoken(rqSpoken(route?.question||typed)),rqContext),previousJournal=lastJournal,previousSearch=lastSearch,previousUrban=route?null:lastUrban;
+  const calendarBoundary=rqCalendarLookupBoundary(raw,previousSearch);
   lastJournal=null;lastSearch=null;lastUrban=null;
 
   const history=rqContext?.identity===identity?rqContext:null;
@@ -25057,13 +25081,13 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const plain=rcAssistCompact(workQuestion);
    if(!route?.site&&rqBackToReports(history||priorDesk?.report,plain,identity,todaySmart,request))return;
    if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
-   if(await rqLoungePlanAnswer(workQuestion,deskScope,identity,todaySmart,request))return;
+   if(!calendarBoundary&&await rqLoungePlanAnswer(workQuestion,deskScope,identity,todaySmart,request))return;
    if(await rqBriefAnswer(workQuestion,plain,deskScope,identity,todaySmart,request,route?.site?null:history,route?.site?null:priorDesk))return;
    if(request!==turn||!live(identity))return;
    const activeLookup=!!(history||priorDesk||previousJournal||previousSearch);
-   if(!rqDashboardIntent(utterance,route,activeLookup,previousUrban)&&await rqCounselAnswer(utterance,request,identity,counselMemory))return;
+   if(!calendarBoundary&&!rqDashboardIntent(utterance,route,activeLookup,previousUrban)&&await rqCounselAnswer(utterance,request,identity,counselMemory))return;
    if(request!==turn||!live(identity))return;
-   if(await deskAnswer(workQuestion,history&&priorDesk?.report?null:priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
+   if(!calendarBoundary&&await deskAnswer(workQuestion,history&&priorDesk?.report?null:priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
    if(request!==turn||!live(identity))return;
   }catch{if(request===turn&&live(identity))draw({message:'일지와 일정을 확인하지 못했어요. 현장과 기간을 확인해 주세요.'});return;}
   const procedure=rqDashboardProcedure(raw,site);
@@ -25284,7 +25308,8 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    }catch{draw({message:'명부 데이터를 읽지 못했어요.'});}
    return;
   }
-  const calendarQ=previousSearch?raw.replace(/^(?:명단|목록)(?:\s*보여줘)?$/,'그중 명단').replace(/^그중\s*참석자만$/,'그중 참석한 사람만'):raw;
+  const calendarRaw=calendarBoundary?.query||raw;
+  const calendarQ=previousSearch?calendarRaw.replace(/^(?:명단|목록)(?:\s*보여줘)?$/,'그중 명단').replace(/^그중\s*참석자만$/,'그중 참석한 사람만'):calendarRaw;
   const search=rqSearchIntent(calendarQ,calendarPerson?null:previousSearch,rcAssistToday(),calendarPerson);
   if(search){
    lastFilter='';lastSchedule=null;lastWeather=null;
@@ -25342,6 +25367,10 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    }
    const totals=a=>{const r=a.filter(i=>i.kind!=='site'),other=a.length-r.length;return [r.length?r.length+'팀 · 등록 인원 '+r.reduce((n,x)=>n+x.people,0)+'명':'',other?'현장 일정 '+other+'건':''].filter(Boolean).join(' / ');};
    results.append(paragraph((search.askExists?'등록된 일정이 있어요. ':'')+totals(items)));
+   if(calendarBoundary?.named&&bookings.length&&!search.count){
+    const named=bookings.filter(x=>x.name).length,total=bookings.reduce((n,x)=>n+x.people,0);
+    if(named<total)results.append(h('small','rq-assist-warning','일정표에 이름이 적힌 예약자는 '+named+'명이고, 나머지 '+(total-named)+'명의 이름은 확인되지 않아요.'));
+   }
    if(search.status==='pending')results.append(h('small','rq-assist-warning','참석 여부가 아직 기록되지 않았다는 뜻이에요. 불참으로 보지 않아요.'));
    if(search.group||(search.count&&search.kinds.length>1)){
     const groups=new Map();
@@ -25359,6 +25388,10 @@ function rcInstallQuestionView(body,site,chartProvider,router){
     btn.onclick=()=>showScheduleRecord(i);return btn;
    }));
    return;
+  }
+  if(calendarBoundary){
+   if(previousSearch)lastSearch=previousSearch;
+   draw({message:'일정표에서 이 명단을 확인하지 못했어요. 현장·날짜와 예정자 또는 실제 참석자 중 어느 쪽인지 적어 주세요. 확인하지 않은 이름이나 날짜는 답하지 않아요.'});return;
   }
   if(calendarPerson){draw({message:'이 사람의 일정 조건을 확인하지 못했어요. 일정 종류와 날짜를 다시 적어 주세요.'});return;}
   const directory=rqDirectoryIntent(raw);
