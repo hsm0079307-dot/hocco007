@@ -21305,6 +21305,51 @@ function rcPlanNativeRelations(data,bank){
 }
 
 
+const rqRelModes=['목록','그림','근거','연결고리'],rqRelTypes=['전체','친분','소개','가족'];
+function rqRelationIntent(q,prior){
+ const t=String(q||'').normalize('NFKC').trim();
+ if(!t||/라운지|갤러리|투어|설명회|참석|예약|우호|거주|이번\s*(?:달|주)|최근\s*\d|개월|제외|빼고|말고|부터|모임|회원|멤버|날씨|주가/.test(t))return null;
+ const follow=!!prior&&t.length<=65&&/^(?:그중|그럼|그건|앞에서|방금|왜|근거|출처|그걸|그거|그림|목록|소개만|가족만|친분만|연결고리|중심)/.test(t)&&/왜|근거|출처|친분|가족|소개|그림|목록|관계|연결|그걸|그거/.test(t)&&!/\d{1,2}\s*단지/.test(t);
+ if(!follow&&(!/친분|인맥|관계\s*(?:도|망)|계보도|연결(?:된|관계)|누가\s*누구(?:랑|와|하고)|서로.{0,7}(?:친하|아는|이어)|소개(?:한|했|해준)\s*(?:사람|관계)/.test(t)||/[가-힣]{2,4}(?:님|씨)(?:은|는|의|이랑|랑|과|와|하고|에게)|\d{2,4}\s*(?:동\s*|-\s*)\d{2,5}/.test(t)))return null;
+ const hits=rqRelTypes.slice(1).filter(x=>t.includes(x));
+ const type=hits.length===1?hits[0]:hits.length>1?'전체':null;
+ const mode=/왜|근거|출처/.test(t)?'근거':/연결고리|중심/.test(t)?'연결고리':/나열|목록/.test(t)?'목록':/계보|관계도|그림/.test(t)?'그림':null;
+ return {follow,strong:follow||/나열|목록|정리|그림|형식|전체|전반|계보도|관계\s*(?:도|망)|누가\s*누구|서로|한눈에|중심|연결고리|구조/.test(t),
+  type,mode,defaultType:type||(follow?prior.plan.type:'전체'),defaultMode:mode||(follow?prior.plan.mode:'목록')};
+}
+async function rqRelationPlan(intent,question,prior,device,signal,mask){
+ const fallback={type:intent.defaultType,mode:intent.defaultMode,ai:false};
+ if(!device.available)return fallback;
+ const schema={type:'object',properties:{view:{type:'string',enum:['현장 관계','개인 관계','불명확']},type:{type:'string',enum:rqRelTypes},mode:{type:'string',enum:rqRelModes}},required:['view','type','mode'],additionalProperties:false};
+ const system='너는 누렁이의 한국어 관계 질문 분류기다. 단지 인맥, 친분관계 목록이나 관계도를 요청하면 현장 관계. 특정 개인의 지인이나 두 이름 사이면 개인 관계. 짧은 후속은 앞 질문 범위를 이어간다. 유형과 형식을 고른다. 여러 유형이면 전체. 왜 또는 출처 요청은 근거. 사람 이름이나 답을 만들지 않는다.';
+ try{
+  await device.call(null,signal);
+  if(signal.aborted)return fallback;
+  const prompt=JSON.stringify({질문:mask(question).slice(0,180),앞질문:intent.follow?mask(prior?.question).slice(0,180):'',앞보기:intent.follow?prior?.plan.mode:undefined});
+  const d=(await device.call({task:'route',system,prompt,schema},signal))?.data;
+  if(!d||!schema.properties.view.enum.includes(d.view)||!rqRelTypes.includes(d.type)||!rqRelModes.includes(d.mode))return fallback;
+  if(d.view!=='현장 관계')return intent.strong?fallback:{...fallback,declined:true};
+  return {type:intent.type||(intent.follow&&d.type==='전체'?fallback.type:d.type),mode:intent.mode||d.mode,ai:true};
+ }catch{return fallback;}
+}
+function rqRelJournal(rows,type,today,mask){
+ const cues=type==='가족'?/부부|배우자|가족\s*관계|친인척|형제|자매/:type==='소개'?/소개(?:했|해|받|한|로)|연결해\s*(?:줬|주셨)/:
+  type==='친분'?/친분|친한|오랜\s*지인|가까운\s*사이|서로\s*(?:알|아는)|동창|친구/:
+  /친분|친한|오랜\s*지인|서로\s*(?:알|아는)|동창|친구|소개(?:했|해|받|한|로)|부부|배우자|친인척|형제|자매/;
+ const seen=new Set(),out=[];let total=0;
+ for(const row of rows){
+  const date=String(row.date||'').slice(0,10);
+  if(!/^20\d\d-\d\d-\d\d$/.test(date)||date>today)continue;
+  const line=String(row.text||row.note||row.content||row.summary||'').split(/[\n!?。;]/).find(t=>cues.test(t));
+  if(!line)continue;
+  const i=line.search(cues),quote=mask(line.slice(Math.max(0,i-65),i+125)).replace(/\s+/g,' ');
+  if(!quote||seen.has(date+'|'+quote))continue;
+  seen.add(date+'|'+quote);total++;
+  if(out.length<10)out.push({date,quote,author:mask(row.author||row.manager).slice(0,35)});
+ }
+ return {out,total};
+}
+
 /* Question view: read-only. */
 function rcQuestionEngine(input, context){
  const s=v=>String(v??'').normalize('NFKC').trim(), compact=v=>s(v).replace(/\s+/g,'').toLowerCase();
@@ -21360,8 +21405,8 @@ function rcQuestionEngine(input, context){
  const isFilter=Boolean(lounge||briefing||internal||stance||group);
  const membershipOnly=Boolean(group&&!/(?:관계|연결|친분|가족)/.test(q));
  const relTypes=['가족','친분','소개'];
- const type=relTypes.find(t=>q.includes(t))||(/친구|지인/.test(q)?'친분':'');
- if(relTypes.filter(t=>q.includes(t)).length>1)return fail('가족·친분·소개 중 한 가지씩 물어봐 주세요.');
+ const type=context.overview?'':relTypes.find(t=>q.includes(t))||(/친구|지인/.test(q)?'친분':'');
+ if(!context.overview&&relTypes.filter(t=>q.includes(t)).length>1)return fail('가족·친분·소개 중 한 가지씩 물어봐 주세요.');
  const ns=arr(chart.nodes).filter(n=>n.kind==='person'&&!n.hidden&&!n.contextOnly);
  const byName=new Map(), byId=new Map(), people=[];
  const nameOf=r=>name(r.contactName||r.name||r.owner||'');
@@ -21507,6 +21552,7 @@ function rcQuestionEngine(input, context){
   }
   return {mode:'filter',calendarYear:lounge?Number((targetDay||today).slice(0,4)):0,people:candidates,edges,partial:partial.length,missing,required,criteria,checkState};
  }
+ if(context.overview&&!picked.length&&!units.length)return {mode:'overview',edges:graph};
  if(!picked.length)return people.length?fail('명부나 관계도에서 이름을 찾지 못했어요. 이름과 동·호수를 넣어 보세요.'):{message:'이 현장에서 연결된 명부·관계도 자료가 없어 이름을 확인하지 못했어요.',checkState:'unavailable'};
  if(picked.length>2)return fail('한 사람의 관계 또는 두 사람 사이의 연결을 물어봐 주세요.');
  const depthRaw=q.match(/([1-9]|한|두|세|네)\s*단계/), ko={한:1,두:2,세:3,네:4};
@@ -23856,7 +23902,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  });
  clearSuggestions();form.append(controls);
  function clearContext(){
-  ++turn;rqController?.abort();rqCounselTurn=rqReasonTurn=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
+  ++turn;rqController?.abort();rqCounselTurn=rqReasonTurn=rqRelationMemory=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
   results.replaceChildren();input.value='';clearSuggestions();input.focus();
  }
  function addContextButtons(labels){
@@ -25497,6 +25543,70 @@ function rqJudgeCandidate(records,ledger,today){
 
 
  // Conversation is the default. Only explicit searches/known dashboard workflows need their original handlers.
+ let rqRelationMemory=null;
+ async function rqRelationTurn(q,identity,request,prior,permitWeak=false){
+  if(!site||!live(identity))return false;
+  const recent=prior?.site===site&&prior.identity===identity&&Date.now()-prior.when<600000?prior:null;
+  const intent=rqRelationIntent(q,recent);
+  if(!intent||(!intent.strong&&!permitWeak))return false;
+  const today=rcAssistToday(),query=intent.follow?recent.question:q;
+  const probe=rcQuestionEngine(query,{siteName:site.name,today,chart:chartProvider(),stats:smExcel(site)||{},roster:site.ownerRoster,rows:[],name:rcJournalName,match:rcJournalMatcher,nodeId:rcIdentityId,overview:true});
+  if(probe.mode!=='overview')return false;
+  const ctl=new AbortController();rqController=ctl;
+  const active=()=>request===turn&&live(identity)&&!ctl.signal.aborted&&!section.hidden;
+  let plan={type:intent.defaultType,mode:intent.defaultMode,ai:false};
+  function render(waiting){
+   if(!active())return;
+   const subset=plan.type==='전체'?probe.edges:probe.edges.filter(e=>e.type===plan.type);
+   const info=plan.type==='전체'?'전체 관계':plan.type+' 관계';
+   results.replaceChildren(title(site.name+' · '+info));
+   results.append(h('small','rq-fine',waiting?'등록된 관계를 먼저 보여드려요. PC AI가 질문 의도를 확인 중이에요.':
+     plan.ai?'PC AI가 질문을 '+(plan.mode==='그림'?'관계도':plan.mode==='근거'?'근거 확인':plan.mode==='연결고리'?'연결고리 확인':'관계 목록')+' 요청으로 이해했어요.':'PC AI 확인 없이 등록 자료에서 확인한 결과예요.'));
+   if(!subset.length)results.append(paragraph('확인된 '+info+' 기록을 찾지 못했어요. 관계가 없다는 뜻은 아니에요.'));
+   if(subset.length){
+    const people=new Map(),neighbors=new Map();
+    for(const {a,b} of subset)for(const [p,z] of [[a,b],[b,a]]){
+     people.set(p.key,p);if(!neighbors.has(p.key))neighbors.set(p.key,new Set());neighbors.get(p.key).add(z.key);
+    }
+    results.append(paragraph('관계도 등록 기준 · '+people.size+'명, 연결 '+subset.length+'건'));
+    if(plan.mode==='연결고리'){
+     for(const [key,peers] of [...neighbors].sort((a,b)=>b[1].size-a[1].size).slice(0,3))results.append(paragraph(who(people.get(key))+' · 등록된 연결 '+peers.size+'명'));
+     results.append(h('small','rq-fine','등록된 연결 수 기준이며, 영향력이나 친밀도를 뜻하지 않아요.'));
+    }
+    if(plan.mode==='그림'){
+     const shown=subset.slice(0,18);
+     results.append(visual([...new Map(shown.flatMap(e=>[[e.a.key,e.a],[e.b.key,e.b]])).values()],shown,false));
+     if(subset.length>shown.length)results.append(h('small','rq-fine','그림은 처음 '+shown.length+'건만 표시했어요. 아래 목록에서 전체를 볼 수 있어요.'));
+    }
+    const list=h('ul','rq-people');results.append(list);
+    let at=0;
+    const add=()=>{
+     if(!active())return;
+     list.querySelector('.rq-relation-more')?.remove();
+     for(const e of subset.slice(at,at+12)){
+      const row=h('li');row.append(h('strong','',evidenceText(e)),h('small','',safeQuote(e.evidence.text)||'연결된 일지 인용 없음'));list.append(row);
+     }
+     at+=12;
+     if(at<subset.length){const row=h('li','rq-relation-more'),b=button('다음 연결 보기 · '+(subset.length-at)+'건 남음','rq-suggest');b.onclick=add;row.append(b);list.append(row);}
+    };add();
+   }
+   if(!waiting&&(!subset.length||plan.mode==='근거'||/일지|근거|기록/.test(q))){
+    const {out,total}=rqRelJournal(rcReportRows(site),plan.type,today,maskRecord);
+    if(total)results.append(fold('상담일지 관련 문구 '+total+'건 · 관계 미확정'+(total>out.length?' (최근 '+out.length+'건 표시)':''),out.map(r=>paragraph([r.date,r.author,r.quote].filter(Boolean).join(' · ')))));
+    else results.append(h('small','rq-fine','상담일지에서도 관련 표현을 확인하지 못했어요.'));
+   }
+  }
+  try{
+   // Do not expose speculative matches for a weak, ambiguous question before the model replies.
+   if(intent.strong)render(rqDevice.available);
+   plan=await rqRelationPlan(intent,q,recent,rqDevice,ctl.signal,maskRecord);
+   if(!active())return true;
+   if(plan.declined||!intent.strong&&!plan.ai)return false;
+   rqRelationMemory={site,identity,when:Date.now(),question:query,plan};
+   render(false);return true;
+  }finally{if(rqController===ctl)rqController=null;}
+ }
+
  let rqCounselTurn=null;
  const rqCounselCan=q=>!rqSensitiveWords.test(q)&&!/https?:|@|\d{1,4}[-‐‑–—]\d{1,5}|\d{2,4}\s*동\s*\d/.test(q)&&maskRecord(q)===q;
  function rqDashboardIntent(q,route,hasLookup,priorUrban){
@@ -25548,6 +25658,7 @@ function rqJudgeCandidate(records,ledger,today){
   const priorDesk=deskMemory;deskMemory=null;
   const lastCounsel=rqCounselTurn;rqCounselTurn=null;
   const priorReason=rqReasonTurn;rqReasonTurn=null;
+  const priorRelation=rqRelationMemory;rqRelationMemory=null;
   const utterance=input.value.trim(),request=++turn,typed=rqSpoken(utterance),identity=window.dashboardPasswordAccess?.identity();
   const resetLookup=()=>{lastJournal=lastSearch=lastSchedule=lastWeather=lastUrban=rqContext=null;lastFilter='';clearSuggestions();};
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
@@ -25575,6 +25686,8 @@ function rqJudgeCandidate(records,ledger,today){
    const workQuestion=rqSpoken(route?.question||typed);
    const deskScope=route?.site?[route.site]:rqWideWord.test(raw)||!site?(router?.available||pickerSite()):[site];
    const plain=rcAssistCompact(workQuestion);
+   if(!calendarBoundary&&await rqRelationTurn(workQuestion,identity,request,route?.site?null:priorRelation))return;
+   if(request!==turn||!live(identity))return;
    if(!route?.site&&rqBackToReports(history||priorDesk?.report,plain,identity,todaySmart,request))return;
    if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
    if(!calendarBoundary&&await rqReason({q:workQuestion,scope:deskScope,identity,today:todaySmart,request,prior:route?.site||rqWideWord.test(raw)?null:priorReason,history:route?.site?null:history,prev:route?.site?null:priorDesk,calendar:route?.site?null:previousSearch,journal:route?.site?null:previousJournal}))return;
@@ -26084,6 +26197,9 @@ function rqJudgeCandidate(records,ledger,today){
    const rows=/라운지|설명회|멤버|회원|모임|오드리/.test(question)?rcReportRows(site):[];
    const source={siteName:site.name,today,chart:chartProvider(),stats,roster:site.ownerRoster,rows,name:rcJournalName,match:rcJournalMatcher,nodeId:rcIdentityId};
    const first=rcQuestionEngine(question,source);
+   if(!step.follow&&first.message&&/명부나 관계도에서 이름을 찾지 못했어요|연결된 명부·관계도 자료가 없어/.test(first.message)
+      &&await rqRelationTurn(question,identity,request,route?.site?null:priorRelation,true))return;
+   if(request!==turn||!live(identity))return;
    if(!first.calendarYear){
     if(first.message&&!step.follow&&!internal&&!rqSensitiveWords.test(raw)){
      const plan=rqPlanReport(raw,null,todaySmart);
