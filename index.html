@@ -23787,7 +23787,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
 
  let preparedRows=new WeakMap();
  let rqContext=null,rqController=null;
- section.addEventListener('rq-dispose',()=>{++turn;rqController?.abort();rqContext=deskMemory=null;preparedRows=new WeakMap();},{once:true});
+ section.addEventListener('rq-dispose',()=>{++turn;rqController?.abort();rqCounselTurn=null;rqContext=deskMemory=null;preparedRows=new WeakMap();},{once:true});
  const pickerSite=()=>site?[site]:(router?.available||[]);
  const askAgain=value=>{
   if(!allowed()||!section.isConnected)return;
@@ -23807,7 +23807,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  });
  clearSuggestions();form.append(controls);
  function clearContext(){
-  ++turn;rqController?.abort();rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
+  ++turn;rqController?.abort();rqCounselTurn=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
   results.replaceChildren();input.value='';clearSuggestions();input.focus();
  }
  function addContextButtons(labels){
@@ -24907,13 +24907,48 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   return deskAnswer(label+' 업무 브리핑',null,scope,today,identity,request,null,null,true);
  }
 
+
+ // Advice uses only the words typed in this question. Never pass dashboard sources or a login identity.
+ const rqCounselRecord=/일지|명부|보고서|동[·ㆍ\s]*호수|담당자|참석|출석|라운지|설명회|투어|갤러리|예약|캘린더|관계도|실제\s*(?:일정|스케줄)|일정표|공식\s*단계|몇\s*단지|누가왔|연락처|전화번호|몇명|몇건|공고|최신\s*(?:뉴스|자료)|공식\s*(?:자료|원문)|검색해|기록\s*(?:보여|찾아|조회)|우리\s*현장\s*자료/;
+ const rqCounselIntent=q=>/(?:어떻게\s*(?:풀|해야|해볼|해결|정리|전달|말|하면|할|접근|설명|시작|대응)|어찌\s*(?:해야|하면|해|할)|뭐\s*부터|무엇\s*부터|어느\s*쪽|둘\s*중|어떤\s*(?:선택|방법|방식)|(?:해도|하는게|하는 게|하면)\s*(?:좋|나아|괜찮|나을)|고민|막막|부담스러|막혔|판단해|같이\s*생각|의견(?:은|줘|말해)|장단점|추천해|도와줘|조언|깊이\s*생각|이유가\s*(?:뭐|뭘)|말을\s*꺼내|뭐라고\s*(?:말|보내)|대화\s*준비|쉽게\s*설명|차이가\s*뭐|계획\s*짜)/.test(q);
+ let rqCounselTurn=null;
+ const rqCounselRefinement=q=>/^(?:(?:그럼|그러면|그 답을|방금 답을|방금 내용을)[,\s]*)?(?:(?:좀|조금)\s*)?(?:더\s*짧게|세\s*줄(?:로|만)|한\s*줄(?:로|만)|더\s*부드럽게|더\s*정중하게|이유를?\s*더\s*(?:말해줘|설명해줘)|다른\s*(?:방법|선택지)(?:도|는)?|예시(?:도|를)?\s*(?:보여줘|줘)|두\s*번째(?:는|는\s*왜)?|첫\s*번째가\s*왜)[.?!\s]*$/.test(q);
+ const rqCounselGeneric=q=>q.length>=12&&/(?:왜|어떻게|무엇|뭐|어떤|어때|어떻|될까|할까|일까|일지\?|알려|이유|정리|방법|있을까|써줘|만들어줘|추천|비교|생각)/.test(q);
+ const rqCounselCan=q=>!rqCounselRecord.test(q)&&!rqSensitiveWords.test(q)&&!rqActionWords.test(q)&&!/https?:|@|\d{1,4}[-‐‑–—]\d{1,5}|\d{2,4}\s*동\s*\d|^\s*(?:그중|몇\s*(?:명|건))/.test(q)&&maskRecord(q)===q;
+ async function rqCounselAnswer(question,request,identity,prior=null){
+  if(!rqCounselCan(question))return false;
+  if(!rqDevice.available){
+   draw({message:'상황 상담은 누렁이 PC AI가 켜진 윈도우에서 쓸 수 있어요. 일지·일정 조회와 브리핑은 여기서 계속 이용할 수 있어요.'});return true;
+  }
+  const ctl=rqController=new AbortController();
+  const active=()=>!ctl.signal.aborted&&request===turn&&live(identity)&&rqController===ctl;
+  results.replaceChildren(paragraph('상황을 보고 어떻게 도울지 생각 중이에요.'));
+  try{
+   await rqDevice.call(null,ctl.signal);
+   if(!active())return true;
+   const system='너는 누렁이, 한국어로 대화하는 실무 비서다. 질문에 나온 상황과 제약, 이어 묻기라면 이전 질문과 답을 참고한 뒤 원론 대신 쓸 수 있는 답을 한다. 의견을 묻는 경우 첫 줄에 추천, 이유, 가장 작게 시작할 한 가지를 준다. 글이 필요하면 바로 복사할 초안을, 계획이 필요하면 실제 순서를 쓴다. 결론이 달라지는 중요한 사실이 없으면 그 사실 하나만 묻되 지금 가능한 도움도 준다. 질문에 없던 사람, 날짜, 금액, 현재 상황, 출처를 지어내지 않는다. 사이트·명부·일지·일정·인터넷을 확인한 적 없고 메일 발송 등 실행 권한도 없다. 위험하거나 중대한 판단은 단정하지 말고 공식 확인이 필요한 점을 구분한다. 키나 주민번호 등 비밀 정보를 달라고 하지 않는다. 전체 4~8문장, 꼭 필요한 만큼만 간단하게. 결과 JSON의 answer에 한국어 답을 쓴다.';
+   const schema={type:'object',properties:{answer:{type:'string'}},required:['answer']};
+   const value=await rqDevice.call({task:'answer',system,prompt:JSON.stringify(prior?{question,previousQuestion:prior.question,previousAnswer:prior.answer}:{question}),schema},ctl.signal);
+   if(!active())return true;
+   const reply=typeof value?.data?.answer==='string'?value.data.answer.trim():'';
+   if(!reply||reply.length>1600||!/[가-힣]/.test(reply))throw Error('Invalid answer');
+   rqCounselTurn={identity,question:prior?.question||question,answer:maskRecord(reply).slice(0,1200)};
+   results.replaceChildren(title('누렁이 · PC AI 상담'),h('div','rq-summary',maskRecord(reply)),h('small','rq-fine','외부 자료는 확인하지 않았어요.'));
+   const summary=results.children[1];if(summary?.style)summary.style.whiteSpace='pre-wrap';
+  }catch{
+   if(active())draw({message:'PC AI에 연결하지 못했어요. 윈도우에서 ‘누렁이 시작’을 실행한 뒤 다시 물어봐 주세요. 이 질문을 외부 AI로 보내지 않았어요.'});
+  }finally{if(rqController===ctl)rqController=null;}
+  return true;
+ }
+
  form.onsubmit=async event=>{
   event.preventDefault();
   if(!allowed()){results.replaceChildren();input.disabled=true;go.disabled=true;return;}
   if(!input.value.trim()){input.focus();return;}
   rqController?.abort();
   const priorDesk=deskMemory;deskMemory=null;
-  const request=++turn,typed=rqSpoken(input.value),identity=window.dashboardPasswordAccess?.identity();
+  const lastCounsel=rqCounselTurn;rqCounselTurn=null;
+  const utterance=input.value.trim(),request=++turn,typed=rqSpoken(utterance),identity=window.dashboardPasswordAccess?.identity();
   const resetLookup=()=>{lastJournal=lastSearch=lastSchedule=lastWeather=lastUrban=rqContext=null;lastFilter='';clearSuggestions();};
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
@@ -24942,6 +24977,11 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
    if(await rqBriefAnswer(workQuestion,plain,deskScope,identity,todaySmart,request,route?.site?null:history,route?.site?null:priorDesk))return;
    if(request!==turn||!live(identity))return;
+   if(!route?.site){
+    const prior=lastCounsel?.identity===identity&&rqCounselRefinement(utterance)?lastCounsel:null;
+    if((prior||rqCounselIntent(utterance)&&/는데|지만|고민|막막|부담|우리\s*팀|동료|직장|시간이\s*부족|의견이|같이\s*생각/.test(utterance))&&await rqCounselAnswer(utterance,request,identity,prior))return;
+    if(request!==turn||!live(identity))return;
+   }
    if(await deskAnswer(workQuestion,history&&priorDesk?.report?null:priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
    if(request!==turn||!live(identity))return;
   }catch{if(request===turn&&live(identity))draw({message:'일지와 일정을 확인하지 못했어요. 현장과 기간을 확인해 주세요.'});return;}
@@ -24961,6 +25001,8 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    results.append(h('small','rq-source','대시보드 개요 · 사업 진행현황'));
    return;
   }
+  if(!route?.site&&rqCounselIntent(utterance)&&await rqCounselAnswer(utterance,request,identity))return;
+  if(request!==turn||!live(identity))return;
   const brief=rqBriefSpec(raw,history,todaySmart);
   // Existing response elements only. Documents are searched by display name, never by URL or body.
   if(!brief&&!rqLogicPrompt(raw,history?.plan)&&!rqNarrowWord.test(raw)&&!/^그분/.test(raw)){
