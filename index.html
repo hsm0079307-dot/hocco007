@@ -21318,7 +21318,7 @@ async function rqFirstRead(q,prior,device,signal){
  try{
   await device.call(null,signal);
   if(signal.aborted)return {state:'offline'};
-  const v=(await device.call({task:'route',system,prompt:JSON.stringify({질문:q,질문의흐름:prior||''}),schema},signal))?.data;
+  const v=(await device.call({task:'route',system,prompt:JSON.stringify({질문:q,모임표현:rqGroupTarget(q)?rqGroupTarget(q)+' 멤버':'',질문의흐름:prior||''}),schema},signal))?.data;
   if(!rqFirstKinds.includes(v?.kind)||!schema.properties.view.enum.includes(v.view)||!schema.properties.focus.enum.includes(v.focus))return {state:'unconfirmed'};
   return {state:'checked',kind:v.kind,target:rqFirstTarget(v.target,q),focus:v.focus,view:v.view};
  }catch{return {state:'offline'};}
@@ -21331,10 +21331,29 @@ function rqFirstPerson(q,plan){
 }
 
 const rqGroundKinds=new Set(['명부','개인 관계','현장 관계','일지','업무 판단','후속 질문']);
+function rqGroupTarget(q){
+ return String(q||'').normalize('NFKC').match(/(?:^|\s)([가-힣A-Za-z0-9]{2,24}?)\s*(?:멤버|회원|모임)(?=들|의|은|이|는|을|를|\s|[?？.!]|(?:찾아|알려|보여|누구)|$)/)?.[1]||'';
+}
+function rqGroundAcross(query,scope,load){
+ const summaries=[],all=[];let total=0,failed=0;
+ for(const site of scope){
+  try{
+   const got=load(site);total+=got.total;
+   if(got.confirmed.length)summaries.push({site:site.name,names:got.confirmed});
+   for(const r of got.items)all.push({...r,site:site.name});
+  }catch{failed++;}
+ }
+ const rank=r=>/^소속 (?:등록|명시)$/.test(r.proof)?3:r.proof==='관계도 등록'?2:1;
+ all.sort((a,b)=>rank(b)-rank(a)||b.day.localeCompare(a.day));
+ const diverse=[...new Set(all.map(x=>x.site))].map(name=>all.find(x=>x.site===name));
+ const chosen=[...new Set([...all.filter(r=>rank(r)>1).slice(0,8),...diverse,...all])].slice(0,12);
+ return {total,failed,confirmed:summaries,items:chosen.map((r,i)=>({...r,id:'R'+(i+1)}))};
+}
+
 const rqGroundFold=v=>String(v||'').normalize('NFKC').replace(/[\s·]/g,'').toLowerCase();
 function rqGroundQuery(q,plan,previous){
- if(!rqGroundKinds.has(plan.kind)||/라운지|갤러리|투어|설명회|예약|출석|참석|노쇼|공개|뉴스|네이버|주소|연락처|전화번호|다운로드|비밀번호|제외|말고|빼고|말고는|타사\s*만|전체\s*(?:현장|단지)|모든\s*(?:현장|단지)|기간별|담당별|일자별|추이/.test(q))return null;
- const group=q.match(/(?:^|\s)([가-힣A-Za-z0-9]{2,24})\s*(?:멤버|회원|모임)(?:들|의|은|이|는|을|를|\s|[?？]|$)/)?.[1];
+ if(!rqGroundKinds.has(plan.kind)&&!rqGroupTarget(q)||/라운지|갤러리|투어|설명회|예약|출석|참석|노쇼|공개|뉴스|네이버|주소|연락처|전화번호|다운로드|비밀번호|제외|말고|빼고|말고는|타사\s*만|전체\s*(?:현장|단지)|모든\s*(?:현장|단지)|기간별|담당별|일자별|추이/.test(q))return null;
+ const group=rqGroupTarget(q);
  const follow=!!previous&&/^(그중|그럼|그분|그 사람|왜|근거|방금|그거|출처|더 자세)/.test(q);
  const target=group||plan.target||(follow?previous.target:'');
  if(!target||!rqGroundFold(target))return null;
@@ -25670,26 +25689,33 @@ function rqJudgeCandidate(records,ledger,today){
 
  // Conversation is the default. Only explicit searches/known dashboard workflows need their original handlers.
  let rqGroundMemory=null;
- async function rqGroundTurn(q,plan,identity,request,today,prior){
-  if(!site||!live(identity)||request!==turn||!['checked','offline','unconfirmed'].includes(plan.state))return false;
+ async function rqGroundTurn(q,plan,identity,request,today,prior,scope){
+  if(!scope.length||!live(identity)||request!==turn||!['checked','offline','unconfirmed'].includes(plan.state))return false;
   const previous=prior?.identity===identity&&prior.site===site&&Date.now()-prior.when<600000?prior.query:null;
   const query=rqGroundQuery(q,{...plan,kind:plan.kind||(/멤버|회원|모임/.test(q)?'명부':''),target:plan.target||rqFirstPerson(q,plan)},previous);
   if(!query)return false;
   const interval=rqQueryPeriod(q,today);
   if(interval.error)return false;
-  const stats=smExcel(site)||{};
-  const records=rqGroundCollect(query,{rows:rcReportRows(site),roster:[...(site.ownerRoster||[]),...(stats.people||[]),...(stats.nonMembers?.people||[])],
-   chart:chartProvider(),period:interval.period,today,mask:maskRecord});
+  // No selected site is normal on the floating dashboard. Keep the authorized scope and label each hit.
+  if(scope.length>1&&query.kind!=='모임'&&query.kind!=='일지')return false;
+  if(query.kind==='모임')aiStatus.textContent=(plan.state==='checked'?'PC AI와 확인한 질문 · ':'기본 조회 · ')+query.target+' 멤버 찾기';
+  const records=rqGroundAcross(query,scope,place=>{
+   const stats=smExcel(place)||{};
+   return rqGroundCollect(query,{rows:rcReportRows(place),roster:[...(place.ownerRoster||[]),...(stats.people||[]),...(stats.nonMembers?.people||[])],
+    chart:place===site?chartProvider():place.personRelationshipChart||{},period:interval.period,today,mask:maskRecord});
+  });
+  const label=scope.length===1?scope[0].name:'조회 가능한 현장 '+scope.length+'곳';
   if(!records.total&&query.kind!=='모임')return false;
   const ctl=new AbortController(),deadline=setTimeout(()=>ctl.abort(),42000);
   rqController=ctl;
   const active=()=>request===turn&&live(identity)&&!section.hidden;
   const show=(review,waiting=false)=>{
    if(!active())return;
-   results.replaceChildren(title(site.name+' · '+query.target+(query.kind==='모임'?' 멤버':' 관련 답변')));
-   if(!records.total){results.append(paragraph('이 현장의 명부·관계도·일지에서 소속이나 관련 언급을 확인하지 못했어요. 실제 멤버가 없다는 뜻은 아니에요.'));return;}
+   results.replaceChildren(title(label+' · '+query.target+(query.kind==='모임'?' 멤버':' 관련 답변')));
+   if(records.failed)results.append(h('small','rq-fine','자료를 읽지 못한 현장 '+records.failed+'곳은 이 결과에서 제외됐어요.'));
+   if(!records.total){results.append(paragraph('조회한 명부·관계도·일지에서 소속이나 관련 언급을 확인하지 못했어요. 실제 멤버가 없다는 뜻은 아니에요.'));return;}
    if(query.kind==='모임'){
-    results.append(paragraph(records.confirmed.length?'소속이 기록된 사람: '+records.confirmed.join(', '):'확인된 멤버 명단은 없지만, 관련 기록은 찾았어요. 아래 언급을 멤버로 단정하진 않았어요.'));
+    results.append(paragraph(records.confirmed.length?'소속이 기록된 사람: '+records.confirmed.map(x=>x.site+' '+x.names.join(', ')).join(' · '):'확인된 멤버 명단은 없지만, 관련 기록은 찾았어요. 아래 언급을 멤버로 단정하진 않았어요.'));
    }else if(query.kind==='개인 관계'){
     const links=records.items.filter(r=>r.proof==='관계도 등록');
     results.append(paragraph(links.length?'관계도에서 확인된 연결: '+[...new Set(links.map(r=>r.subject))].slice(0,5).join(', '):'등록된 관계는 확인하지 못했어요. 일지와 명부에 나온 내용만 아래에 따로 표시했어요.'));
@@ -25704,7 +25730,7 @@ function rqJudgeCandidate(records,ledger,today){
    const order=[...new Set([...(review?.refs||[]),...records.items.map(x=>x.id)])];
    for(const id of order){
     const r=records.items.find(x=>x.id===id);
-    const row=h('li');row.append(h('strong','',[r.kind,r.day,r.subject,r.owner,r.proof||'관련 언급'].filter(Boolean).join(' · ')),h('small','',r.text));list.append(row);
+    const row=h('li');row.append(h('strong','',[scope.length>1?r.site:'',r.kind,r.day,r.subject,r.owner,r.proof||'관련 언급'].filter(Boolean).join(' · ')),h('small','',r.text));list.append(row);
    }
    results.append(list);
    if(records.total>records.items.length)results.append(h('small','rq-fine','관련 기록 '+records.total+'건 중 '+records.items.length+'건 표시'));
@@ -25933,7 +25959,7 @@ function rqJudgeCandidate(records,ledger,today){
    const workQuestion=rqSpoken(route?.question||typed);
    const deskScope=route?.site?[route.site]:rqWideWord.test(raw)||!site?(router?.available||pickerSite()):[site];
    const plain=rcAssistCompact(workQuestion);
-   if(!calendarBoundary&&deskScope.length===1&&deskScope[0]===site&&await rqGroundTurn(workQuestion,aiPlan,identity,request,todaySmart,route?.site?null:priorGround))return;
+   if(!calendarBoundary&&deskScope.length&&await rqGroundTurn(workQuestion,aiPlan,identity,request,todaySmart,route?.site?null:priorGround,deskScope))return;
    if(request!==turn||!live(identity))return;
    if(!calendarBoundary&&rqRelatedPerson(rqFirstPerson(workQuestion,aiPlan),workQuestion,request,identity))return;
    if(!calendarBoundary&&await rqRelationTurn(workQuestion,identity,request,route?.site?null:priorRelation,false,aiPlan))return;
@@ -64416,7 +64442,7 @@ function refresh(){
 let queued=false;function queue(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;refresh();});}
 function init(){
  const observer=new MutationObserver(queue);observer.observe(document.head,{childList:true,subtree:true,characterData:true});observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-custom-colors']});
- document.addEventListener('click',queue);document.addEventListener('input',queue);document.addEventListener('transitionend',queue);window.addEventListener('resize',queue);refresh();
+ document.addEventListener('click',queue);document.addEventListener('input',event=>{if(event.target instanceof Element&&event.target.closest('.person-search-modal .person-search-query-field'))return;queue();});document.addEventListener('transitionend',queue);window.addEventListener('resize',queue);refresh();
 }
 window.CalendarTextContrast={refresh,background,ink};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
 })();
@@ -65166,7 +65192,7 @@ html body.ux383 :is(.btn,.dtab,.menu-item-btn):active{filter:brightness(.94);tra
   for(const [text,selector,phoneOnly] of specs){
    const actual=view?.querySelector(selector);
    let b=[...panel.querySelectorAll('[data-h1210-tool]')].find(el=>el.dataset.h1210Tool===selector);
-   if(!actual||actual.hidden){b?.remove();continue;}
+   if(!actual||actual.hidden||(phoneSiteNav.matches&&selector==='[data-site-action="search"]')){b?.remove();continue;}
    if(!b){
     b=document.createElement('button');b.type='button';b.className='btn btn-ghost h1210-tool-entry'+(phoneOnly?' h1210-phone-tool':'');b.dataset.h1210Tool=selector;b.textContent=text;
     b.addEventListener('click',()=>{
@@ -65206,7 +65232,7 @@ html body.ux383 :is(.btn,.dtab,.menu-item-btn):active{filter:brightness(.94);tra
    question?.classList.add('h1210-primary-insights');
    if(toMore&&analysis&&local&&analysis.parentNode!==local)local.prepend(analysis);
    question?.classList.add('site-ordered-action');
-   place([picker,tab('개요'),tab('일지'),question||(!toMore?analysis:null),find('search'),monthly,tab('동별'),tab('지역별'),tab('계보도'),tab('타사'),tab('공고'),tab('문서함'),tab('메모')]);
+   place([picker,tab('개요'),tab('일지'),isPhone?find('search'):null,question||(!toMore?analysis:null),isPhone?null:find('search'),monthly,tab('동별'),tab('지역별'),tab('계보도'),tab('타사'),tab('공고'),tab('문서함'),tab('메모')]);
    return;
   }
   const question=find('question'),analysis=find('insights'),local=strip.querySelector('.site-action-local');
@@ -70230,9 +70256,9 @@ html body.ux383 .ux-overlay .ux-modal.ui-contact-file-modal .ui-contact-file tex
   min-height:42px!important;height:auto!important;overflow:visible!important;padding:0!important;
  }
  html body.ux383 #app#app#app#app#app#app#app #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs.site-analysis-first>
-  :is(.dtab:not([data-tab="개요"]):not([data-tab="일지"]),button[data-site-action]:not([data-site-action="insights"]):not([data-site-action="question"]),.dashboard-site-picker-trigger,.site-action-strip){display:none!important}
+  :is(.dtab:not([data-tab="개요"]):not([data-tab="일지"]),button[data-site-action]:not([data-site-action="insights"]):not([data-site-action="question"]):not([data-site-action="search"]),.dashboard-site-picker-trigger,.site-action-strip){display:none!important}
  html body.ux383 #app#app#app#app#app#app#app #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs.site-analysis-first>
-  :is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights){
+  :is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights,button[data-site-action="search"]){
   display:inline-flex!important;flex:1 0 auto!important;justify-content:center!important;
   min-height:42px!important;height:42px!important;max-height:none!important;min-width:0!important;white-space:nowrap!important;
   padding:3px 5px!important;border-radius:8px!important;font-size:var(--h1210-small)!important;
@@ -70503,7 +70529,7 @@ html body.ux383 #calendarView .sooni-sch-list{min-width:0;overflow-wrap:anywhere
   html body.ux383{--q12-title:20px;--q12-control:44px;--q12-pad:12px;--q12-section-row:40px;}
   html[data-mobile-reading="large"] body.ux383{--q12-body:16px;}
   html body.ux383 #app#app#app#app#app#app#app#app #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs.site-analysis-first>
-    :is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights),
+    :is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights,button[data-site-action="search"]),
   html body.ux383 #app#app#app#app#app#app#app#app #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs>.detail-head-actions .polish-more-toggle {
     height:var(--q12-control)!important;min-height:var(--q12-control)!important;max-height:var(--q12-control)!important;
     padding-inline:clamp(4px,1.6vw,8px)!important;
@@ -72937,7 +72963,7 @@ html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#a
 }
 @media screen and (max-width:820px){
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;align-items:stretch!important;gap:3px!important;margin-block:5px!important;padding:3px!important;border:1px solid var(--pv-line,var(--line))!important;border-radius:9px!important;background:var(--pv-paper,var(--card))!important;}
-html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs>:is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights),
+html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs>:is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights,button[data-site-action="search"]),
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs>.detail-head-actions .polish-more-toggle{display:inline-flex!important;align-items:center!important;justify-content:center!important;width:100%!important;min-width:0!important;min-height:44px!important;height:auto!important;max-height:none!important;gap:3px!important;box-sizing:border-box!important;padding:2px!important;margin:0!important;border:0!important;border-radius:6px!important;background:transparent!important;box-shadow:none!important;color:var(--pv-muted,var(--text-dim))!important;font-size:12px!important;line-height:1.2!important;white-space:nowrap!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs>.detail-head-actions{position:static!important;display:flex!important;width:100%!important;min-width:0!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel .detail-tabs>.detail-head-actions>.polish-more{width:100%!important;min-width:0!important;}
@@ -73032,7 +73058,7 @@ html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#a
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-head-row .badge-row{min-height:0!important;margin:0!important;padding:0!important;gap:3px 6px!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-head-row .badge-row>.badge{min-height:0!important;max-height:none!important;padding:0!important;font-size:11px!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-head-row>.detail-tabs{padding:0!important;gap:3px!important;margin-block:4px 6px!important;border:0!important;border-bottom:1px solid var(--pv-line,var(--line))!important;border-radius:0!important;background:transparent!important;}
-html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs>:is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights),
+html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs>:is(.dtab[data-tab="개요"],.dtab[data-tab="일지"],.h1210-primary-insights,button[data-site-action="search"]),
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs .polish-more-toggle{height:38px!important;min-height:38px!important;border-radius:0!important;border-bottom:2px solid transparent!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .detail-tabs :is(.dtab.active,.polish-more-toggle[aria-expanded=true]){background:transparent!important;border-bottom-color:var(--pv-accent,var(--accent))!important;}
 html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app#app #sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar#sidebar #masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel#masterPanel .mgr-breakdown-wrap{padding:5px!important;margin-top:0!important;}
