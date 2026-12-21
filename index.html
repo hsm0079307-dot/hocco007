@@ -22493,7 +22493,7 @@ function rqCalendarLookupBoundary(raw, prior){
  const reference=/그\s*(?:중|\d+\s*[명분]|몇\s*분|사람들|분들)|방금|아까/.test(q);
  if(!((kind||prior&&reference)&&((named||qCount)||status)||(reference&&named&&/\d+\s*명/.test(q))))return null;
  let query=q.replace(/\s*[?？!！。.…,]+\s*/g,' ').trim()
-  .replace(/(?:실제로\s*)?(?:방문|참석)(?:하신|한)\s*(?:분들|분|사람들|사람)/g,'참석자');
+  .replace(/(?:실제로\s*)?(?:방문|참석)(?:하신|한)\s*(?:분들|분|사람들|사람)/g,'실제 참석자');
  if(named){
   query=query.replace(/(?:이름|성함)(?:이|은|을|만)?(?=\s|$)/g,'명단');
   // Do not remove unsupported constraints like “3명만”, “3명 동반” or “3명 제외”.
@@ -22529,7 +22529,7 @@ function rqSearchIntent(raw, prior, today, person=null){
  const no=/노쇼|불참/;
  const yes=/(?:(?:갔다\s*온|다녀\s*온|갔던|간|왔던|온|방문한|참석했던|참석한)\s*(?:사람|분|인원)(?:들|만)?|갔(?:어|나|나요)|왔(?:어|나|나요)|다녀(?:왔어|왔나|온|감))|실제\s*참석(?:자|한|했(?:어|나)|\s*확인(?:\s*된)?)?|참석\s*(?:체크|확인(?:\s*된)?|완료|했(?:어|나)|한|자)|온\s*사람|오신\s*분|다녀(?:간|온)|왔(?:어|나요)/;
  const pending=/예정\s*(?:자|인원)|예약\s*만|(?:앞으로|향후)\s*/;
- const status=neg.test(text)?'pending':no.test(text)?'noshow':yes.test(text)?'attended':pending.test(text)?'future':'';
+ let status=neg.test(text)?'pending':no.test(text)?'noshow':yes.test(text)?'attended':pending.test(text)?'future':'';
  const intersection=types.length>=2&&/(?:둘|두\s*곳|세\s*곳|전부|모두)\s*(?:다)?(?:\s*(?:갔|간|온|참석|방문|다녀))/.test(text);
  const count=/몇\s*(?:명|팀|건|개|번)|총\s*인원|인원수|몇이야/.test(text)&&!/명단|이름|누구|누가|목록/.test(text);
  const operating=/운영(?:하|해|\s*시간|\s*타임)|문\s*(?:열|여나)|열려/.test(text);
@@ -22562,6 +22562,10 @@ function rqSearchIntent(raw, prior, today, person=null){
  const subject=person?person.name:rest||(priorScope?.subject||''),subjectUnit=person?person.unit:unit||(priorScope?.subjectUnit||'');
  const named=Boolean(subject||subjectUnit);
  const inherited=priorScope&&!period?priorScope:null;
+ const dated=period||inherited;
+ // Future attendance in ordinary conversation means the people expected, not a row marked present.
+ const asksActual=/(?:실제(?:로)?|참석\s*(?:확인|체크|기록|했|했던|한\s|하신)|왔|오신|온\s*사람|다녀|방문하신)/.test(raw);
+ if(status==='attended'&&dated?.from>today&&!asksActual&&/참석\s*자/.test(text))status='future';
  const showSite=(!named&&!types.length&&!status&&!count&&!at&&(allSchedule||Boolean(priorScope?.showSite)));
  if(!rest&&!unit&&priorScope&&!period&&!status&&!count&&!at&&!types.length&&!askExists&&!group&&!/명단|목록/.test(text))return null;
  const nextLounge=!period&&!inherited&&!named&&!operating&&!askExists&&types.length===1&&types[0]==='lounge'&&
@@ -25314,6 +25318,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(search){
    lastFilter='';lastSchedule=null;lastWeather=null;
    if(search.error){draw({message:search.error});return;}
+   if(search.status==='attended'&&search.from>rcAssistToday()){draw({message:'아직 지나지 않은 날짜라 실제 참석은 확인할 수 없어요. 해당 날짜의 방문 예정자는 예약표에서 확인할 수 있어요.'});return;}
    if(calendarPerson){lastJournal=previousJournal;search.personSite=focusSite;}
    else if(previousSearch?.personSite&&search.subject===previousSearch.subject&&search.subjectUnit===previousSearch.subjectUnit)search.personSite=previousSearch.personSite;
    search.wide=!search.personSite&&(search.wide||!site);
@@ -25362,6 +25367,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
      results.append(h('small','rq-source','날짜·시간은 일정표에서 확인하지 못했어요.'));return;
     }
     if(roster?.scheduled)results.append(paragraph('대시보드 명부에는 예약·예정으로만 기록돼 있어요. 실제 참석과는 달라요.'));
+    if(search.status==='attended'&&search.from>today&&!found.incomplete){
+     results.append(paragraph('아직 지나지 않은 날짜라 실제 참석은 확인할 수 없어요. 해당 날짜의 방문 예정자는 예약표에서 확인할 수 있어요.'));return;
+    }
     results.append(paragraph(found.incomplete?'일정표를 다 읽지 못해 아직 확인할 수 없어요.':search.askExists?'해당 날짜에 등록된 예약은 없어요. 운영 여부를 뜻하는 건 아니에요.':'이 조건과 일치하는 일정표 기록이 없어요.'));
     return;
    }
