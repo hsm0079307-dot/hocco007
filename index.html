@@ -22490,7 +22490,7 @@ function rqSearchIntent(raw, prior, today, person=null){
  const ref=/^(?:그중(?:에서|에)?|그날|그분(?:은|의)?|그럼|그러면|거기서)\s*/;
  const follow=Boolean(prior&&(ref.test(text)||/^(?:(?:오늘|내일|모레|어제|이번\s*주|다음\s*주|지난\s*주|[월화수목금토일](?:요일|욜)|라운지|갤러리|투어)(?:은|는|도)?|몇\s*(?:명|팀|건)(?:이야|인가요)?|(?:참석\s*(?:확인|한|미확인)|불참|노쇼)(?:\s*(?:사람|자|분))?\s*만)$/.test(text)));
  const wide=/(?:(?:모든|전체|전)\s*(?:현장|사업지))/.test(text);
- const operational=/운영|문\s*열|열려|있(?:나|어|나요|는지|을까)|뭐|뭔|어떤|언제|몇\s*(?:명|팀|건|시|개|번)|예약|일정|누가|누구|목록|명단|참석|불참|노쇼|왔|갔|오(?:는|나요)|가(?:는|요)|방문|시간|현황|찾아|비교/;
+ const operational=/예정\s*(?:자|인원|일정)|운영|문\s*열|열려|있(?:나|어|나요|는지|을까)|뭐|뭔|어떤|언제|몇\s*(?:명|팀|건|시|개|번)|예약|일정|누가|누구|목록|명단|참석|불참|노쇼|왔|갔|오(?:는|나요)|가(?:는|요)|방문|시간|현황|찾아|비교/;
  const dateScope=rqSearchPeriod(text,today),hasDate=Boolean(dateScope);
  const allSchedule=!types.length&&(hasDate&&/(?:일정|예약|캘린더|스케줄|뭐\s*(?:있|잡)|뭔\s*일)|(?:누구|누가).*(?:와|오)/.test(text)||/^(?:오늘|내일|모레|어제|그제|이번\s*주|다음\s*주)\s*(?:일정|예약|캘린더|스케줄)$/.test(text));
  const namedAsked=!types.length&&!follow&&/^[가-힣A-Za-z0-9 .()·-]{2,42}\s+언제\s*(?:와(?:요)?|오(?:나|나요|는데)|가(?:요)?|가기로\s*했어)$/.test(text);
@@ -22544,8 +22544,10 @@ function rqSearchIntent(raw, prior, today, person=null){
  const inherited=priorScope&&!period?priorScope:null;
  const showSite=(!named&&!types.length&&!status&&!count&&!at&&(allSchedule||Boolean(priorScope?.showSite)));
  if(!rest&&!unit&&priorScope&&!period&&!status&&!count&&!at&&!types.length&&!askExists&&!group&&!/명단|목록/.test(text))return null;
- const scope=period||inherited||(named?{from:rcAssistShift(today,-90),to:rcAssistShift(today,180)}:{from:today,to:today});
- return {from:scope.from,to:scope.to,kinds:types.length?types:priorScope?.kinds||['lounge','gallery','tour'],subject,subjectUnit,days:scope.days||null,status:status||(priorScope?.status||''),
+ const nextLounge=!period&&!inherited&&!named&&!operating&&!askExists&&types.length===1&&types[0]==='lounge'&&
+   (status==='future'||(!status&&/일정|예약|예정/.test(text)));
+ const scope=period||inherited||(named?{from:rcAssistShift(today,-90),to:rcAssistShift(today,180)}:{from:today,to:nextLounge?rcAssistShift(today,6):today});
+ return {from:scope.from,to:scope.to,kinds:types.length?types:priorScope?.kinds||['lounge','gallery','tour'],subject,subjectUnit,days:scope.days||null,status:status||(nextLounge?'future':priorScope?.status||''),
   at:at||(priorScope?.at||''),count,group,askExists,operating,showSite,intersection:intersection||Boolean(!types.length&&priorScope?.intersection),wide:wide||Boolean(priorScope?.wide),named,periodSpecified:Boolean(period||inherited?.periodSpecified)};
 }
 function rqSearchRecords(req, snapshots, choices, today){
@@ -24872,6 +24874,77 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   }
   results.prepend(title(maskRecord(deskHint(s))+' 브리핑'),memo,note);
  }
+ // Plan from the signed-in calendar and recent journals. A date/name alone never joins records.
+ async function rqLoungePlanAnswer(q,scope,identity,today,request){
+  if(!/라운지/.test(q)||!/(?:뭘|무엇을|뭐|어떤\s*(?:걸|것|일))?\s*(?:먼저|챙겨|챙길|준비|놓치|주의|대비)|할\s*일|우선순위|겹치는|확인할\s*(?:일|것|점)/.test(q)||/초안|문구|멘트/.test(q))return false;
+  if(!scope.length){draw({message:'조회할 수 있는 현장이 없어요.'});return true;}
+  const explicit=rqSearchPeriod(q,today);
+  if(explicit?.error){draw({message:explicit.error});return true;}
+  const range=explicit||{from:today,to:rcAssistShift(today,6)};
+  if(range.to>rcAssistShift(range.from,30)){draw({message:'라운지 준비는 한 번에 31일까지 볼 수 있어요. 기간을 좁혀 주세요.'});return true;}
+  results.replaceChildren(paragraph('일정표와 최근 라운지 일지를 대조하고 있어요.'));
+  const years=[...new Set([range.from.slice(0,4),range.to.slice(0,4)])];
+  const snaps=await Promise.all(years.map(async y=>[y,await assistantSnapshot(y,identity).catch(()=>null)]));
+  if(request!==turn||!live(identity))return true;
+  const found=rqSearchRecords({...range,kinds:['lounge']},snaps,scope,today);
+  const readFrom=rcAssistShift(today,-29);
+  const journal=rqReportMatches({terms:['라운지'],period:{from:readFrom,to:today},people:true,localBrief:true,mode:'date'},scope,today,maskRecord,preparedRows);
+  const names=new Map();
+  const join=(site,person,unit)=>JSON.stringify([site,rqReverseName(person),rqJournalUnit(unit)]);
+  for(const note of journal.list){
+   if(!note.unit||!note.person)continue;
+   const key=join(note.site,note.person,note.unit);
+   const group=names.get(key)||[];
+   group.push(note);names.set(key,group);
+  }
+  const pending=found.items.filter(b=>b.date>=today&&b.state===rqCalendarStatusNames.pending).map(b=>{
+   const unit=rqJournalUnit(b.unit),group=b.name&&unit?(names.get(join(b.siteName,b.name,unit))||[]):[];
+   const trusted=new Set(group.map(n=>n.localPid).filter(Boolean)).size<=1
+     &&scope.filter(s=>s.name===b.siteName).length===1;
+   const latest=trusted?group.slice().sort((a,c)=>c.date.localeCompare(a.date))[0]:null;
+   // Qualify hints only from the latest relevant journal sentence, without inferring cancellation.
+   const cue=latest?rqStatementParts(latest.text).find(x=>/라운지/.test(x)&&!/취소했다|취소함|취소됨|확정함|확정됐|확인함|완료함|참석했|참석하셨|전달완료/.test(x)&&/변경|변동|취소|미정|어려울|어렵|달라질|답변\s*(?:대기|기다)|확인\s*(?:요청|필요)|미확인|동반\s*(?:미정|확인|변동)/.test(x)):null;
+   const concern=cue?'변동 가능 여부':!b.time?'예약 시간':!b.manager?'담당자':'';
+   return {b,concern,cue:cue?safeQuote(cue):'',note:cue?latest:null};
+  });
+  const flagged=pending.filter(x=>x.concern);
+  const ordered=pending.slice().sort((a,b)=>Number(b.b.date===today)-Number(a.b.date===today)
+    ||Number(Boolean(b.concern))-Number(Boolean(a.concern))||a.b.date.localeCompare(b.b.date)
+    ||rcAssistTime(a.b.time)-rcAssistTime(b.b.time));
+  const label=x=>maskRecord([x.b.date,x.b.time||'시간 미입력',x.b.siteName,x.b.name].filter(Boolean).join(' · '));
+  results.replaceChildren(title('라운지 준비 · 먼저 할 일'),
+    h('small','rq-assist-range',[scope.length===1?scope[0].name:'조회 가능한 전체 현장',spanLabel(range)].join(' · ')));
+  if(found.incomplete||journal.skipped)results.append(paragraph('일부 '+[found.incomplete?'일정표':'',journal.skipped?'일지':''].filter(Boolean).join('·')+'를 읽지 못했어요. 아래는 확인된 범위만 보여줘요.'));
+  if(!pending.length){
+   results.append(paragraph(found.incomplete?'불러온 범위에 예정 예약이 없어요. 일정표 전체를 확인하지는 못했어요.':'이 기간 일정표에 예정 예약이 없어요. 운영 여부나 예약 가능 여부까지 확인한 건 아니에요.'));
+   return true;
+  }
+  const head=ordered[0];
+  results.append(paragraph('예정 예약 '+pending.length+'팀 · 등록 인원 '+pending.reduce((n,x)=>n+x.b.people,0)+'명 · 추가 확인 '+flagged.length+'팀'));
+  results.append(paragraph('먼저 '+label(head)+' '+(head.concern?head.concern+'부터 확인해 보세요.':'예약부터 챙기세요.')));
+  const display=x=>{const node=h('div','rq-assist-item');
+   node.append(h('strong','', (ordered.indexOf(x)+1)+'. '+label(x)),paragraph(x.concern?'확인할 점: '+x.concern:'일정표에 등록된 예약'));
+   if(x.note)node.append(fold('근거 · '+x.note.date+' 일지',[paragraph(x.cue)]));
+   node.append(h('small','rq-source','일정표 · '+x.b.date+(x.b.manager?' · 담당 '+maskRecord(x.b.manager):'')));
+   return node;};
+  results.append(assistRows(ordered,'우선순위',display,5));
+  if(!rqDevice.available||!flagged.length)return true;
+  // Optional local AI drafts one question only. Facts and priority above remain source-derived.
+  const draftTarget=flagged[0],version=turn,ctl=rqController=new AbortController();
+  const active=()=>version===turn&&!ctl.signal.aborted&&rqController===ctl&&live(identity);
+  (async()=>{
+   const state=await rqDevice.call(null,ctl.signal);
+   if(!state?.ready||!active())return;
+   const system='한국어 실무 비서. 전달받은 확인 항목에 맞춰 담당자에게 물을 질문 한 문장만 써라. 다른 사실을 넣지 않는다. 이름·연락처·날짜·숫자는 쓰지 않는다. 전송하거나 취소하지 않는다. 확인할 점만 끝에 물음표로 묻는다.';
+   const schema={type:'object',properties:{ask:{type:'string'}},required:['ask']};
+   const {data}=await rqDevice.call({task:'answer',system,prompt:JSON.stringify({check:draftTarget.concern}),schema},ctl.signal);
+   const ask=typeof data?.ask==='string'?data.ask.trim():'';
+   if(active()&&/^[^\r\n\d?]{7,90}\?$/.test(ask)&&maskRecord(ask)===ask)
+    results.append(paragraph('PC AI가 제안한 확인 문구 · '+ask));
+  })().catch(()=>{}).finally(()=>{if(rqController===ctl)rqController=null;});
+  return true;
+ }
+
  async function rqBriefAnswer(q,plain,scope,identity,today,request,history,prev){
   if(prev?.briefing&&prev.index==null&&prev.identity===identity&&prev.today===today&&prev.scope.every(s=>(router?.available||pickerSite()).includes(s))){
    const more=q.replace(rqFollowWord,'').replace(/(?:일지|상담)\s*근거/g,'원문').replace(/^(?:근거|원문)(?:를|을)?\s*(?:보여줘|봐|확인|볼래)?$/,'일지');
@@ -24984,6 +25057,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const plain=rcAssistCompact(workQuestion);
    if(!route?.site&&rqBackToReports(history||priorDesk?.report,plain,identity,todaySmart,request))return;
    if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
+   if(await rqLoungePlanAnswer(workQuestion,deskScope,identity,todaySmart,request))return;
    if(await rqBriefAnswer(workQuestion,plain,deskScope,identity,todaySmart,request,route?.site?null:history,route?.site?null:priorDesk))return;
    if(request!==turn||!live(identity))return;
    const activeLookup=!!(history||priorDesk||previousJournal||previousSearch);
