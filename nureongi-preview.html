@@ -22172,8 +22172,12 @@ function rcAssistIntent(question,today,siteName){
  const kinds=[['라운지','lounge'],['갤러리','gallery'],['투어','tour']].filter(([k])=>compact.includes(k)).map(([,k])=>k);
  return {from,to,label,showSchedule:request||/챙길일|할일/.test(compact),showTasks:tasks,kinds};
 }
-function rcAssistCalendarItems(snapshots,siteName,range,keyOf){
- const seen=new Set(),items=[],wanted=keyOf(siteName);let unavailable=0;
+function rcAssistCalendarItems(snapshots,siteName,range,keyOf,sites=null){
+ const seen=new Set(),items=[],wanted=sites?'':keyOf(siteName);
+ const registered=sites?new Map():null;
+ if(sites)for(const x of sites){const k=keyOf(x.name);if(k&&!registered.has(k))registered.set(k,x.name);}
+ let unavailable=0;
+ const today=rcAssistToday(),at=range.at?rcAssistTime(range.at.replace(/시반/,'시30')):null;
  const names={lounge:'라운지 예약',gallery:'갤러리 예약',tour:'투어 예약'};
  for(const [year,snap] of snapshots){
   if(!snap||snap.schema!==1||!snap.values){unavailable++;continue;}
@@ -22194,16 +22198,16 @@ function rcAssistCalendarItems(snapshots,siteName,range,keyOf){
      if(!Array.isArray(row)||mark==='canceled'||mark==='cancelled')return;
      const gallery=kind==='gallery',s=keyOf(row[gallery?5:1]);
      const name=rcAssistText(row[gallery?2:3]),unit=rcAssistText(row[gallery?6:2]),time=rcAssistText(row[0]);
-     if(!wanted||s!==wanted||(!name&&!unit))return;
+     if((registered?!registered.has(s):!wanted||s!==wanted)||(!name&&!unit))return;
      const title=names[kind],manager=rcAssistText(row[gallery?4:5]),detail=rcAssistText(row[gallery?1:6]);
-     const attendance=mark==='attended'||mark===true?'attended':mark==='noshow'||(mark===false&&date<rcAssistToday())?'noshow':'pending';
+     const attendance=mark==='attended'||mark===true?'attended':mark==='noshow'||(mark===false&&date<today)?'noshow':'pending';
      const state=rqCalendarStatusNames[attendance];
      if(range.attendance&&attendance!==range.attendance)return;
-     if(range.at&&rcAssistTime(range.at.replace(/시반/,'시30'))!==rcAssistTime(time))return;
+     if(at!==null&&at!==rcAssistTime(time))return;
      const companion=rcAssistText(row[gallery?3:4]),match=companion.match(/^(?:동반\s*)?(\d{1,2})(?:\s*명|\s*$)/);
      const people=1+(match?+match[1]:0);
-     const id=JSON.stringify([kind,date,time,name,unit,manager,detail,attendance,companion]);
-     if(seen.has(id))return;seen.add(id);items.push({kind,date,title,time,name,unit,state,manager,detail,people});
+     const id=JSON.stringify([s,kind,date,time,name,unit,manager,detail,attendance,companion]);
+     if(seen.has(id))return;seen.add(id);items.push({kind,date,title,time,name,unit,state,manager,detail,people,...(registered?{siteName:registered.get(s)}:{})});
     });
    }
   }
@@ -22313,15 +22317,15 @@ function rqJournalIntent(raw, prior, today){
  return {subject,prior:previous,mode,day};
 }
 function rqJournalUnit(raw){
- const s=rcAssistCompact(raw).replace(/[‐‑–−]/g,'-');
- const m=s.match(/^(\d{1,4})(?:동-?|-)(\d{1,5})호?$/);
+ const s=rcAssistCompact(raw).replace(/[‐‑‒–—−]/g,'-');
+ const m=s.match(/^(\d{1,4})(?:동[-·/]?|[-·/])(\d{1,5})호?$/);
  return m?Number(m[1])+'-'+Number(m[2]):'';
 }
 function rqJournalRead(req, source){
  const norm=rcAssistText, rows=source.rows||[], pool=source.people||[], id=x=>norm(x?.personId||x?.excelPersonId),
  personName=x=>source.name(x?.name||x?.contactName||x?.owner), recordName=x=>source.name(x?.contactName||x?.name||x?.owner),
  unit=x=>rqJournalUnit(x?.unit||x?.parcel), error=message=>({message});
- const subject=norm(req.subject);
+ const subject=norm(req.subject).replace(/[‐‑‒–—−·]/g,'-').replace(/(\d{1,4}\s*동)\s*\/\s*(?=\d)/g,'$1-');
  const who=subject.match(/^(?:(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?)(?:\s+([가-힣]{2,5}[A-Za-z]?(?:님|씨)?))?|([가-힣]{2,5}[A-Za-z]?(?:님|씨)?)(?:\s+(\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?))?)$/u);
  const name=who?source.name((who[2]||who[3]||'').replace(/(?:님|씨)$/,'')):'';
  const lookupUnit=who?rqJournalUnit(who[1]||who[4]):'';
@@ -22485,6 +22489,8 @@ function rqSearchPeriod(raw,today){
 }
 function rqSearchIntent(raw, prior, today, person=null){
  const text=rcAssistText(raw).replace(/[?!？。.…,]+$/g,'').trim()
+  .replace(/(?:실제로\s*)?(?:참석|방문)(?:하신|한)\s*(?:분들|분|인원|분들의\s*성함)/g,'참석자')
+  .replace(/(?:이름|성함)(?:을|이|은|만)?\s*(?=알려|보여|누구|누가|$)/g,'명단 ')
   .replace(/있(?:냐|음)(?=$|\s)/g,'있나').replace(/뭐임(?=$|\s)/g,'뭐야').replace(/(?:^|\s)나\s+(?=오늘|내일|모레|어제)/,' ');
  const types=Object.entries({lounge:'라운지',gallery:'갤러리',tour:'투어'}).filter(([,t])=>text.includes(t)).map(([k])=>k);
  const ref=/^(?:그중(?:에서|에)?|그날|그분(?:은|의)?|그럼|그러면|거기서)\s*/;
@@ -22552,21 +22558,18 @@ function rqSearchIntent(raw, prior, today, person=null){
 }
 function rqSearchRecords(req, snapshots, choices, today){
  const items=[];let incomplete=0;
- for(const snap of snapshots){
-  let issue=false;
-  for(const site of choices){
-   const result=rcAssistCalendarItems([snap],site.name,{...req,attendance:'',at:req.at},smSiteLogicalKey);
-   issue ||= Boolean(result.unavailable);
-   for(const item of result.items){
-    if(req.days&&!req.days.includes(item.date))continue;
-    if(req.subject&&rqReverseName(req.subject)!==rqReverseName(item.name))continue;
-    if(req.subjectUnit&&req.subjectUnit!==rqJournalUnit(item.unit))continue;
-    if(req.status==='future'&&(item.date<today||item.state!==rqCalendarStatusNames.pending))continue;
-    if(req.status&&req.status!=='future'&&item.state!==rqCalendarStatusNames[req.status])continue;
-    items.push({...item,siteName:site.name});
-   }
+ const subject=rqReverseName(req.subject),days=req.days?new Set(req.days):null;
+ if(choices.length)for(const snap of snapshots){
+  const result=rcAssistCalendarItems([snap],'',{...req,attendance:''},smSiteLogicalKey,choices);
+  if(result.unavailable)incomplete++;
+  for(const item of result.items){
+   if(days&&!days.has(item.date))continue;
+   if(subject&&subject!==rqReverseName(item.name))continue;
+   if(req.subjectUnit&&req.subjectUnit!==rqJournalUnit(item.unit))continue;
+   if(req.status==='future'&&(item.date<today||item.state!==rqCalendarStatusNames.pending))continue;
+   if(req.status&&req.status!=='future'&&item.state!==rqCalendarStatusNames[req.status])continue;
+   items.push(item);
   }
-  if(issue)incomplete++;
  }
  items.sort((a,b)=>a.date.localeCompare(b.date)||rcAssistTime(a.time)-rcAssistTime(b.time)||a.siteName.localeCompare(b.siteName,'ko'));
  const ambiguity=req.named&&new Set(items.map(x=>JSON.stringify([x.siteName,rqJournalUnit(x.unit)||rcAssistCompact(x.unit)]))).size>1;
@@ -23229,7 +23232,7 @@ function rqSearchRow(log,mask,cache,siteId){
  return row;
 }
 function rqReportMatches(plan,scope,today,mask,cache){
- const list=[],seen=new Set(),period=plan.period;
+ const list=[],seen=new Set(),period=plan.period,days=period?.days?new Set(period.days):null;
  let skipped=0,read=0;
  if(plan.empty)return {list,read,skipped};
  const rules=plan.terms.filter(w=>rqIntentWords.has(w)).map(w=>rqIntentWords.get(w));
@@ -23246,10 +23249,13 @@ function rqReportMatches(plan,scope,today,mask,cache){
    rows=excel?.source==='excel-master'?window.MemberExcelReports.logs(place,excel):rcReportRows(place);
   }catch{skipped++;continue;}
   for(const log of rows||[]){
-   if(!log||isTourBookingLog(log))continue;
+   if(!log)continue;
+   const stamp=typeof log.date==='string'?log.date.slice(0,10):'';
+   if(/^20\d{2}-\d{2}-\d{2}$/.test(stamp)&&(stamp>today||period&&(stamp<period.from||stamp>period.to||days&&!days.has(stamp))))continue;
+   if(isTourBookingLog(log))continue;
    const row=rqSearchRow(log,mask,cache,place.id);
    const {date,unit,author,person,method,role,text,body,meta}=row;
-   if(!date||date>today||!text||period&&(date<period.from||date>period.to||period.days&&!period.days.includes(date)))continue;
+   if(!date||date>today||!text||period&&(date<period.from||date>period.to||days&&!days.has(date)))continue;
    if(plan.unit&&plan.unit!==unit||plan.author&&rqFoldWord(author)!==rqFoldWord(plan.author))continue;
    if(skippedAuthors.size&&skippedAuthors.has(rqFoldWord(author)))continue;
    if(plan.contact){
@@ -23318,10 +23324,11 @@ function rqReportBreakdown(rows,group){
  return [...counts].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'ko'));
 }
 function rqNameInput(text){
- const q=text.replace(rqWideWord,'').trim().replace(/^(?:명부에서|명부|인물\s*검색|이름\s*검색|이름)\s*/,'');
+ const q=rcAssistText(text.replace(rqWideWord,'')).replace(/[‐‑‒–—−]/g,'-').trim().replace(/^(?:명부에서|명부|인물\s*검색|이름\s*검색|이름)\s*/,'');
  const bare=q.replace(/\s+명부$/,'').replace(/\s*(?:누구(?:야|지|예요|인가요)?|찾아\s*(?:봐|줘)|검색|조회|알려줘|보여줘|개인\s*상세|(?:몇|어느|무슨)\s*(?:단지|현장)(?:야|이야|예요|인가요)?|동\s*호수(?:는|가\s*뭐야)?)$/,'').trim();
- const unitText=bare.match(/\d{1,4}\s*(?:동\s*-?\s*|-\s*)\d{1,5}\s*호?/)?.[0];
- const name=(unitText?bare.replace(unitText,''):bare).trim().replace(/(?:님|씨)(?:은|는|이|가|의)?$/,'').trim();
+ const unitText=bare.match(/(?<!\d)\d{1,4}\s*(?:동\s*[-·/]?\s*|[-·]\s*|\/\s*(?=\d{3,5}\s*(?:호|$)))\d{1,5}\s*호?(?!\d)/)?.[0];
+ let name=(unitText?bare.replace(unitText,''):bare).trim().replace(/(?:님|씨)(?:은|는|이|가|의)?$/,'').trim();
+ if((unitText||/명부|이름\s*검색|인물\s*검색|찾아|조회/.test(text))&&/^(?:[가-힣]\s+){1,4}[가-힣]$/.test(name))name=rcAssistCompact(name);
  if((!name&&!unitText)||name&&!/^[가-힣]{2,5}[a-zA-Z]?$|^[ㄱ-ㅎᄀ-ᄒ]{2,5}$|^[가-힣a-zA-Z0-9 ]{2,30}(?:부동산|공인중개사무소)$/.test(name))return null;
  const initials=/^[ㄱ-ㅎᄀ-ᄒ]{2,5}$/.test(name);
  return {name,initials,unit:unitText?rqJournalUnit(unitText):'',wide:rqWideWord.test(text)||/(?:몇|어느|무슨)\s*(?:현장|단지)/.test(text),explicit:initials||!!unitText||/명부|동\s*호수|누구|어느\s*현장|몇\s*단지/.test(text)};
@@ -25276,7 +25283,15 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const plain=rcAssistCompact(workQuestion);
    if(!route?.site&&rqBackToReports(history||priorDesk?.report,plain,identity,todaySmart,request))return;
    if(!route?.site&&rqFocusResults(history,workQuestion,plain,identity,todaySmart,request))return;
-   const obvious=(rqSearchIntent(workQuestion,null,todaySmart)&&!/(?:챙길|챙겨|준비|먼저|놓치|판단|비교|해석|대조|왜|함께|무엇부터|뭐부터)/.test(workQuestion))
+   const compareOrDecide=/(?:챙길|챙겨|준비|먼저|놓치|판단|비교|해석|대조|왜|함께|무엇부터|뭐부터|추천|요약|분석|정리|후속|방법|계획|해결|어떻게)/.test(workQuestion);
+   const lookupName=!/(?:일지|보고서|담당|비고|일정|예약|라운지|투어|갤러리)/.test(raw)?rqNameInput(raw):null;
+   const onlyRecord=!compareOrDecide&&(
+    Boolean(rqSearchIntent(workQuestion,previousSearch,todaySmart))||Boolean(rqLoungeReverseIntent(workQuestion))||
+    Boolean(rqRosterNo(workQuestion))||Boolean(rqDirectoryIntent(workQuestion))||
+    Boolean(lookupName?.explicit||lookupName&&rqFindRosterPerson(lookupName,deskScope).length)||
+    Boolean((rqReportWord.test(raw)||rqReportPrompt(raw,history?.plan))&&rqPlanReport(raw,history?.plan,todaySmart))||
+    Boolean(/(?:일지|상담|접촉|담당자|비고)/.test(raw)&&rqJournalIntent(raw,previousJournal,todaySmart)));
+   const obvious=onlyRecord
      ||rqRosterNo(workQuestion)||rqPublicTopic(workQuestion)||rqLocalEveryday(workQuestion)||rqBasicNumbers(workQuestion)
      ||!!(history||priorDesk)&&/^(?:그중|그분|첫\s*번째|두\s*번째|근거|원문|짧게|좀\s*더\s*짧게|목록)/.test(utterance);
    if(await rqUnifiedAgent(utterance,deskScope,identity,todaySmart,request,{explicitLookup:obvious}))return;
@@ -25285,7 +25300,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    if(await rqBriefAnswer(workQuestion,plain,deskScope,identity,todaySmart,request,route?.site?null:history,route?.site?null:priorDesk))return;
    if(request!==turn||!live(identity))return;
    const activeLookup=!!(history||priorDesk||previousJournal||previousSearch);
-   if(!rqDashboardIntent(utterance,route,activeLookup,previousUrban)&&await rqCounselAnswer(utterance,request,identity,counselMemory))return;
+   if(!onlyRecord&&!rqDashboardIntent(utterance,route,activeLookup,previousUrban)&&await rqCounselAnswer(utterance,request,identity,counselMemory))return;
    if(request!==turn||!live(identity))return;
    if(await deskAnswer(workQuestion,history&&priorDesk?.report?null:priorDesk,deskScope,todaySmart,identity,request,history,previousJournal))return;
    if(request!==turn||!live(identity))return;
