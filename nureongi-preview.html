@@ -23711,7 +23711,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  const answerBox=h('section','rq-nureongi-answer'),results=h('div','rq-results');results.setAttribute('aria-live','polite');results.setAttribute('aria-label','답변');
  answerBox.append(h('h3','rq-nureongi-label','답변'),results);
  section.append(digest,h('h3','rq-nureongi-label','질문 · 비서 업그레이드 검수판'),form,answerBox);body.replaceChildren(section);
- let contextIdentity=null,turn=0,lastFilter='',lastSchedule=null,lastWeather=null,lastJournal=null,lastSearch=null,lastUrban=null;
+ let contextIdentity=null,turn=0,lastFilter='',lastSchedule=null,lastWeather=null,lastJournal=null,lastSearch=null,lastUrban=null,lastBookingResult=null;
  const allowed=()=>!dashboardGuestReadOnly()&&!guestViewerMode&&!guestMode&&rcAdmin();
  const unitLabel=u=>String(u||'').replace(/^(\d+)[-‐–](\d+)$/,'$1동 $2호');
  const who=p=>p.name+(p.unit?' ('+unitLabel(p.unit)+')':'');
@@ -23809,7 +23809,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  });
  clearSuggestions();form.append(controls);
  function clearContext(){
-  ++turn;rqController?.abort();rqCounselTurn=null;rqAgentMemo=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
+  ++turn;rqController?.abort();rqCounselTurn=null;rqAgentMemo=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=lastBookingResult=null;
   results.replaceChildren();input.value='';clearSuggestions();input.focus();
  }
  function addContextButtons(labels){
@@ -24000,6 +24000,37 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   return promise;
  }
  const spanLabel=o=>o.from===o.to?o.from:o.from+' ~ '+o.to;
+ function rqBookingNameFollow(text,hasResult){
+  const q=rcAssistCompact(text).replace(/[?!？！.,…]+/g,'');
+  // A new date, site, time or filter is a new lookup, not a reference to old counts.
+  if(/오늘|금일|내일|모레|어제|이번|지난|다음|\d+단지|\d+(?:년|월|일|시)|\d+[:/-]\d+|전체현장|불참|노쇼|미확인|예정|예약|제외|빼고|담당|가족|전화|연락처|동호수|누구부터|검색/.test(q))return null;
+  const size=q.match(/(?<!\d)(\d{1,4})(?:명|분)(?![분류])/);
+  const kind=Object.entries({lounge:'라운지',gallery:'갤러리',tour:'투어'}).find(([,v])=>q.includes(v));
+  const att=/참석(?:자|한|확인)|오신분|온사람/.test(q);
+  const named=/이름|성함|명단|누구|누가/.test(q);
+  if(!named||!(size||/그중|그분들|그사람들|방금|아까|위에/.test(q)||kind&&att||hasResult&&/^(?:이름|성함|명단|누구|누가)/.test(q)))return null;
+  if(kind&&att&&!hasResult&&!size&&!/그중|방금|아까/.test(q))return null; // normal initial attendance lookup
+  return {size:size?+size[1]:null,kind:kind?.[0]||'',label:kind?.[1]||'',attended:att};
+ }
+ function showBookingNames(prev,size){
+  const {rows,search,choices,incomplete,label}=prev;
+  const n=rows.reduce((sum,x)=>sum+x.people,0);
+  if(size!==null&&size!==n){
+   draw({message:'직전 일정표에서 확인한 등록 인원은 '+n+'명이라 말씀하신 '+size+'명과 달라요. 어느 현장, 어느 날짜의 명단인지 알려 주세요.'});return;
+  }
+  results.replaceChildren(title(label+' · 이름'),
+   h('small','rq-assist-range',[choices.length===1?choices[0].name:'조회 가능한 전체 현장',search.days?search.days.join(' · '):spanLabel(search),search.at].filter(Boolean).join(' · ')));
+  const named=rows.filter(x=>x.name); // A record has one verified name; companion counts are not names.
+  if(incomplete)results.append(paragraph('일정표 일부를 불러오지 못해, 확인된 기록만 보여줘요.'));
+  results.append(paragraph('이름이 기록된 '+named.length+'건 / 등록 인원 '+n+'명'));
+  if(named.length!==n)results.append(paragraph('나머지 '+(n-named.length)+'명은 이 일정표에서 이름을 확인할 수 없어요. 동반 인원 숫자나 이름이 비어 있는 기록은 이름으로 추정하지 않아요.'));
+  if(named.length){
+   const people=h('ol','rq-people');
+   named.forEach(x=>{const row=h('li');row.append(h('strong','',maskRecord(x.name)),h('small','rq-source',[x.siteName,x.date,x.time,x.state].filter(Boolean).join(' · ')));people.append(row);});
+   results.append(people);
+  }
+  results.append(h('small','rq-source','근거 · 직전에 조회한 일정표'));
+ }
  function showScheduleRecord(item){
   if(!allowed()||!section.isConnected)return;
   const host=h('div','rq-record-source');
@@ -25182,6 +25213,9 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const value=await rqDevice.call({task:'answer',system,prompt:JSON.stringify(prior?.turns?.length?{question,conversation:prior.turns}:{question}),schema},ctl.signal);
    if(!active())return true;
    const reply=typeof value?.data?.answer==='string'?value.data.answer.trim():'';
+   if(/\[\s*(?:이름|성함|참석자|성명|날짜|현장명)\s*[0-9가-힣]*\s*\]/.test(reply)&&/이름|성함|명단|참석/.test(question)&&!/초안|양식|템플릿|예시/.test(question)){
+    draw({message:'확인한 이름이 없어요. 실제 명단은 현장과 날짜를 적어 주면 일정표에서 확인할 수 있어요.'});return true;
+   }
    if(!reply||reply.length>1600||!/[가-힣]/.test(reply))throw Error('Invalid answer');
    rqCounselTurn={identity,turns:[...(prior?.turns||[]),{question,answer:maskRecord(reply).slice(0,650)}].slice(-4)};
    results.replaceChildren(title('누렁이 · PC AI 상담'),h('div','rq-summary',maskRecord(reply)),h('small','rq-fine','외부 자료는 확인하지 않았어요.'));
@@ -25200,10 +25234,23 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   const priorDesk=deskMemory;deskMemory=null;
   const lastCounsel=rqCounselTurn;rqCounselTurn=null;
   const utterance=input.value.trim(),request=++turn,typed=rqSpoken(utterance),identity=window.dashboardPasswordAccess?.identity();
-  const resetLookup=()=>{lastJournal=lastSearch=lastSchedule=lastWeather=lastUrban=rqContext=null;lastFilter='';clearSuggestions();};
+  const recentBookingResult=lastBookingResult;lastBookingResult=null;
+ const resetLookup=()=>{lastJournal=lastSearch=lastSchedule=lastWeather=lastUrban=rqContext=lastBookingResult=null;lastFilter='';clearSuggestions();};
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
   if(!typed||typed.length>180){resetLookup();draw({message:'질문은 1~180자로 적어 주세요.'});return;}
+  const qNames=rqBookingNameFollow(typed,recentBookingResult?.identity===identity);
+  if(qNames){
+   const prev=recentBookingResult;
+   const rightKinds=!qNames.kind||prev?.search.kinds.length===1&&prev.search.kinds[0]===qNames.kind;
+   const eligible=prev&&prev.identity===identity&&live(identity)&&prev.choices.every(s=>pickerSite().includes(s)||router?.available?.includes(s));
+   if(!eligible||!rightKinds||qNames.attended&&prev.search.status!=='attended'){
+    draw({message:'어느 현장, 어느 날짜의 '+(qNames.label||'일정')+'인지 확인이 필요해요. 날짜와 현장을 적어 주면 일정표에서 이름을 찾아볼게요.'});return;
+   }
+   lastBookingResult=prev;lastSearch=prev.search;
+   showBookingNames(prev,qNames.size);
+   return;
+  }
   const publicSearch=rqNaverInlinePlan(input.value,typed);
   if(publicSearch){resetLookup();await showNaverResults(publicSearch,request,identity);return;}
   const route=router?rcNureongiRoute(typed,router.available):null;
@@ -25489,6 +25536,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
    const statusLabel=search.status==='future'?'예정 예약':rqCalendarStatusNames[search.status]||'예약 기록';
    const types={lounge:'라운지',gallery:'갤러리',tour:'투어',site:'현장 일정'};
    const label=search.showSite?'전체 일정':search.kinds.map(k=>types[k]).join('·')+' · '+statusLabel;
+   if(bookings.length&&!search.intersection)lastBookingResult={identity,search,choices,rows:bookings,incomplete:found.incomplete,label};
    results.replaceChildren(title((search.subject?search.subject+' · ':'')+label),
     h('small','rq-assist-range',[choices.length===1?choices[0].name:'조회 가능한 전체 현장',search.days?search.days.join(' · '):spanLabel(search),search.at].filter(Boolean).join(' · ')));
    if(roster?.attendance)results.append(paragraph(roster.person.name+' · 라운지 참석 확인 (대시보드 명부 기준)'));
@@ -63686,7 +63734,10 @@ function refresh(){
 let queued=false;function queue(){if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;refresh();});}
 function init(){
  const observer=new MutationObserver(queue);observer.observe(document.head,{childList:true,subtree:true,characterData:true});observer.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-custom-colors']});
- document.addEventListener('click',queue);document.addEventListener('input',queue);document.addEventListener('transitionend',queue);window.addEventListener('resize',queue);refresh();
+ document.addEventListener('click',queue);document.addEventListener('input',event=>{
+  if(event.target?.closest?.('.rq-search, .rq-ai-question'))return;
+  queue();
+ });document.addEventListener('transitionend',queue);window.addEventListener('resize',queue);refresh();
 }
 window.CalendarTextContrast={refresh,background,ink};if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
 })();
