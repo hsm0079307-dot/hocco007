@@ -21420,6 +21420,26 @@ function rcDiscoveryScan(site,data,legacy=[]){
   else add(name,{name:n.name,key:'chart:'+n.id,nodeId:n.id,personId:id||'',unit:n.unit||'',manager:n.manager||'',role:n.role||'',hidden:n.hidden});
  }
  const valid=n=>rcDiscoveryToken(n,known), opts=n=>known.get(norm(n))||[{name:n,key:'new:'+norm(n),newPerson:true}];
+ // Use the site's reporter/assigned-manager fields, not arbitrary names in the report, to identify staff.
+ const logs=rcReportRows(site),staff=new Set();
+ const staffTitles='본부장|실장|팀장|부장|차장|과장|대리|주임|사원|센터장|담당자|매니저';
+ const staffTitleSuffix=new RegExp('(?:'+staffTitles+')$','u');
+ const addStaff=value=>{for(const part of String(value||'').split(/[\s,，;/|·]+/)){const name=norm(part.replace(staffTitleSuffix,''));if(/^[가-힣]{2,4}$/.test(name)&&!new RegExp('^(?:'+staffTitles+'|미지정|미배정|없음|담당|관리|직원|포스코)$').test(name))staff.add(name);}};
+ for(const row of directory)addStaff(row.manager);
+ for(const log of logs)if(!log.siteId||String(log.siteId)===String(site.id)){addStaff(log.author);addStaff(log.manager);}
+ const titleMention=(name,line)=>new RegExp('(?:^|[^가-힣A-Za-z0-9])'+name+'\\s*(?:'+staffTitles+')(?=$|[^가-힣]|(?:님|과|와|은|는|이|가|께서|에게|을|를|의|도){1,3}(?=$|[^가-힣]))','u').test(line);
+ const businessDuty=/동행|동반|함께|상담|미팅|응대|안내|방문|통화|전화|접촉|연락|보고|설명|홍보|전달/;
+ const staffWork=(name,line,owner,type,source)=>{
+  if(name===owner&&opts(name).some(x=>!x.newPerson)&&!titleMention(name,line))return false;
+  const titled=titleMention(name,line),knownStaff=staff.has(name);
+  // Name + staff role in a duty-only sentence identifies a staff mention even when the author field is unavailable.
+  if(titled&&(knownStaff||!type&&businessDuty.test(line)))return true;
+  if(!knownStaff)return false;
+  // Same-name real owners can still be candidates when a specific relationship is stated without a staff role.
+  const realOwner=directory.some(r=>norm(r.name)===name&&r.unit);
+  return !realOwner||!type||businessDuty.test(line)&&/당사|담당|직원|차장|과장|대리|팀장|부장/.test(line)||source==='기존 후보 기록';
+ };
+
  const person='([가-힣]{2,4}?)', honor='(?:\\s*(?:님|씨|위원|위원장|감사|통장|동대표|소유주|대표|총무))?', p=person+honor, edge='(?:^|[\\s,·:;（(])', end='(?=$|[\\s.,。!;；）)])';
  const completed='소개\\s*(?:함|했음|했다|해\\s*(?:주심|주셨음|줌|줬음|주었다|주셨다|주셨고|주셔서))';
  const rel='(남편|부인|아내|배우자|부부|아버지|어머니|부친|모친|아들|딸|형제|자매|남매|가족|친척|사촌|친구|절친|지인|친분\\s*관계)';
@@ -21439,7 +21459,7 @@ function rcDiscoveryScan(site,data,legacy=[]){
  const category=t=>/친구|절친|지인|친분/.test(t)?'친분':'가족';
  const masked=s=>String(s).replace(/(?:\+82[-\s]?)?0?1[016789][-\s]?\d{3,4}[-\s]?\d{4}\b/g,'[연락처 생략]').slice(0,240);
  function propose(a,b,type,line,date,owner,source,uncertain=false,label=type){
-  a=norm(a);b=norm(b);if(!valid(a)||!valid(b)||a===b)return;
+  a=norm(a);b=norm(b);if(!valid(a)||!valid(b)||a===b||staffWork(a,line,owner,type,source)||staffWork(b,line,owner,type,source))return;
   const from=opts(a),to=opts(b),key=rcDiscoveryKey(a,b,type||'미확정'),block=(data.excludedSources||[]).includes(RC_DISCOVERY_PREFIX+key);
   const multiple=from.length!==1||to.length!==1||from.some(x=>x.hidden)||to.some(x=>x.hidden);
   const exact=from.length===1&&to.length===1&&from[0].nodeId&&to[0].nodeId&&data.relations.some(r=>type&&r.type===type&&rcRelationKey(r.from,r.to,r.type)===rcRelationKey(from[0].nodeId,to[0].nodeId,type));
@@ -21448,7 +21468,6 @@ function rcDiscoveryScan(site,data,legacy=[]){
   const candidate={key,a,b,type,label,date,owner,source,text:masked(line),from,to,uncertain:uncertain||multiple||!type,hidden:block||forced,forced,group:from.some(x=>!x.nodeId)||to.some(x=>!x.nodeId)?'신규 연결':'추가 연결'};
   const old=candidates.get(key);if(!old||old.uncertain&&!candidate.uncertain||old.uncertain===candidate.uncertain&&date>old.date)candidates.set(key,candidate);
  }
- const logs=rcReportRows(site);
  for(const log of logs){
   if(isTourBookingLog(log)||log.siteId&&String(log.siteId)!==String(site.id))continue;
   const date=uiPersonDate(log.date);if(!date||date>uiPersonToday())continue;
@@ -21485,8 +21504,34 @@ function rcDiscoveryScan(site,data,legacy=[]){
   else if(r.note||r.date){propose(a,b,type,'기존 후보 기록 · 현재 보고서 원문 확인 필요'+(r.note?' ('+String(r.note).slice(0,140)+')':''),r.date||'','','기존 후보 기록',true,r.label||type);}
  }
  const explicitPairs=new Set([...candidates.values()].filter(c=>c.type&&!c.uncertain).map(c=>[c.a,c.b].sort().join('|')));
- const existingPairs=new Set(data.relations.flatMap(r=>{const a=data.nodes.find(n=>n.id===r.from),b=data.nodes.find(n=>n.id===r.to);return a&&b&&r.linePattern!=='dash'?[[norm(a.name),norm(b.name)].sort().join('|')]:[];}));
- return {items:[...candidates.values()].filter(c=>c.type||!explicitPairs.has([c.a,c.b].sort().join('|'))&&!existingPairs.has([c.a,c.b].sort().join('|'))).sort((a,b)=>b.date.localeCompare(a.date)),reports:seen.size,roster:roster.stats};
+ // An existing pair should not return just because it is mentioned together again.
+ // Name-based matching is safe only when both names have a unique roster/graph identity.
+ const chartCount=new Map(),rosterCount=new Map(),nodeById=new Map(data.nodes.map(n=>[n.id,n]));
+ for(const n of data.nodes)if(n.kind==='person'){const name=norm(n.name);chartCount.set(name,(chartCount.get(name)||0)+1);}
+ for(const r of directory){const name=norm(r.name);rosterCount.set(name,(rosterCount.get(name)||0)+1);}
+ const unique=name=>(chartCount.get(name)||0)<=1&&(rosterCount.get(name)||0)<=1;
+ // A spouse/child explicitly recorded inside the owner's roster-name cell is already household information.
+ // Suppress only that exact owner-relative pair, never other relationships involving the relative.
+ const householdPairs=new Set(),householdRole='남편|부인|아내|배우자|아버지|어머니|부친|모친|아들|장남|차남|딸|장녀|차녀|형제|자매|남매|형|누나|언니|동생|사위|며느리';
+ const householdEntry=new RegExp('^(?:'+householdRole+')\\s*[:：]?\\s*([가-힣]{2,4}[A-Za-z]?)\\s*(?:님|씨)?$','u');
+ for(const row of directory){
+  const own=norm(row.name);if(!own||!unique(own)||!row.unit||row.source?.date)continue;
+  for(const raw of new Set([row.name,row.source?.name].filter(Boolean))){
+   for(const bracket of String(raw).normalize('NFKC').matchAll(/[\[（(]([^\]）)]+)[\]）)]/gu)){
+    for(const part of bracket[1].split(/[,，;/·\n]+/u)){const m=householdEntry.exec(part.trim()),other=norm(m?.[1]);if(other&&other!==own&&unique(other))householdPairs.add([own,other].sort().join('|'));}
+   }
+  }
+ }
+ const existingPairs=new Map();
+ for(const r of data.relations){const a=norm(nodeById.get(r.from)?.name),b=norm(nodeById.get(r.to)?.name);if(!a||!b||!unique(a)||!unique(b))continue;const key=[a,b].sort().join('|'),types=existingPairs.get(key)||[];types.push({type:r.type,a,b});existingPairs.set(key,types);}
+ const already=c=>{const pair=[c.a,c.b].sort().join('|'),existing=existingPairs.get(pair)||[];
+  if(householdPairs.has(pair)&&(!c.type||c.type==='가족'))return true;
+  if(!existing.length)return false;
+  // No new relationship evidence: existing solid or planned edge is sufficient.
+  if(!c.type||c.uncertain)return true;
+  return existing.some(r=>r.type===c.type&&(c.type!=='소개'||r.a===c.a&&r.b===c.b));
+ };
+ return {items:[...candidates.values()].filter(c=>!already(c)&&(c.type||!explicitPairs.has([c.a,c.b].sort().join('|')))).sort((a,b)=>b.date.localeCompare(a.date)),reports:seen.size,roster:roster.stats};
 }
 
 function rcApplyNamedReview(data,candidate,from,to){
@@ -27776,7 +27821,7 @@ function renderRelationshipChart(site,free=false){
     nativeOpen=true;nativeOn=false;nativePanel.querySelector('[data-native-proof]').hidden=true;
     try{
       const live=rcRelationSiteNow(site);nativeRepaint(true);
-      const result=rcDiscoveryScan(live,data,nativeBank||[]);nativeReview={items:result.items,stamp:JSON.stringify(data)};
+      const result=rcDiscoveryScan(live,ffIdentityGraph(live,data),nativeBank||[]);nativeReview={items:result.items,stamp:JSON.stringify(data)};
       const active=result.items.filter(c=>!c.hidden),newN=active.filter(c=>!c.uncertain&&c.group==='신규 연결').length,addN=active.filter(c=>!c.uncertain&&c.group==='추가 연결').length,reviewN=active.filter(c=>c.uncertain).length;
       nativeReviewStatus='신규 '+newN+'건 · 추가 '+addN+'건 · 확인 필요 '+reviewN+'건 · 보고서 '+result.reports+'건 확인';
       const scan=nativePanel.querySelector('[data-native-scan-info]');scan.querySelector('p').textContent='보고서 '+result.reports+'건 확인 · 명부 비고 '+(result.roster?.rows||0)+'명';scan.hidden=false;
