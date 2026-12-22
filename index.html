@@ -69860,32 +69860,126 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
   const pattern=/(?:20\d{2}년\s*)?\d{1,2}(?:\s*[~～∼–-]\s*\d{1,2})?월|\b\d{1,2}\/\d{1,2}\b|[가-힣A-Za-z0-9·]+(?:으로|로)\s*결정|\S{2,8}\s*(?:제공|열람)\s*불가|(?:자제|보류|중단)\s*요청|입찰공고|미정|불가|연기|중단|취소|우려/g;
   let at=0,count=0;for(const match of text.matchAll(pattern)){if(count>=4)break;host.append(document.createTextNode(text.slice(at,match.index)));const strong=document.createElement('strong');strong.className='scan-issue-key';strong.textContent=match[0];host.append(strong);at=match.index+match[0].length;count++;}host.append(document.createTextNode(text.slice(at)));
  }
+ function monthlySourceNames(raw){
+  const clean=raw.trim().replace(/\s*(?:명부|공동)$/,'').trim();
+  const anonymous=/^(?:당사|일부|해당|기존|신규|추가|실권자|소유주|조합원|주민|참석자|위원장|사무장|총무|위원|대표|주안건|정비사업|서면결의|대상자|여동생|남동생|배우자|부인|남편|실거주|부동산|경로당|관리소|당일|포스코|시공사|같은|이번|이전|전날|관련)(?:\s|$)/;
+  const names=formatBriefActorLabel(clean,true);
+  if(names.length&&!names.some(n=>anonymous.test(n)))return names;
+  if(clean.includes('·')){const group=clean.split(/\s*·\s*/).map(part=>monthlySourceNames(part).join('·')||(/^[가-힣]\s+(?:부위원장|위원장|위원|대표)$/.test(part)?part:''));if(group.every(Boolean))return group;}
+  if(!anonymous.test(clean)&&barePerson.test(clean)&&!/(?:안건|사업|계획|일정|현황|명단|가능|확정|제안|설명|공고|접수|동의|내용|검토|활동|입장|소식|분위기|자료|금액|비용|대상|대책|설문|방침|목표|방문|참석|연락|통화|상담|요청|문의|선호|확인|시점|결과|동향|여의|동의율)$/.test(clean))return [clean];
+  // Do not strip a real title or ambiguous household identity from its source.
+  return [];
+ }
+ function monthlyAttribution(text){
+  // A named consultation is an explicit source, not a generic consultation label.
+  const datePrefix=/^(?:(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}\/\d{1,2})\s+/.exec(text);
+  const offset=datePrefix?.[0].length||0, phrase=text.slice(offset);
+  const context=phrase.match(/^([^,，.。\r\n;；]{2,48}?)\s+(?:상담|면담|접촉)\s*(?:에서는|에서|에는|에|중|당시|기록에|보고에|내용에|시|때)(?=\s)\s+/);
+  if(context){
+   const raw=context[1].trim();
+   const family=/\s*(가구|일가)$/.exec(raw);
+   const who=family?raw.slice(0,family.index).trim():raw;
+   let names=monthlySourceNames(who);
+   // Preserve the exact explicit consultation source even for an unfamiliar shop
+   // or a household; don't guess that a spouse personally made the statement.
+   if(!names.length&&/^[가-힣A-Za-z0-9·ㆍ/]{2,16}$/.test(who)&&!(/^(?:전화|추가|최근|공동|개별|현장|당일|당사|일부|전체|여러|대면|직접|방문|유선|이번|정기|일반|위원장|총무|위원|소유주|조합원|경로당|부동산|실권자)$/.test(who)))names=[who];
+   if(names.length){
+    return {label:names.join('·')+(family?' '+family[1]:''),prefix:offset?0:context[0].length,kind:'context'};
+   }
+  }
+  // Keep date-prefixed narrative intact unless its source is explicitly marked.
+
+  const comma=phrase.match(/^([^,，\r\n;；]{2,48})[,，][ \t]*/);
+  if(comma){
+   const names=monthlySourceNames(comma[1]);
+   if(names.length)return {label:names.join('·'),prefix:offset?0:comma[0].length,kind:'comma'};
+  }
+  const subject=phrase.match(/^([^,，.。\r\n;；]{2,38}?)(?:은|는|도|이|가)[ \t]+(.+)$/s);
+  if(subject){
+   const raw=subject[1].trim();
+   const names=monthlySourceNames(raw);
+   // Corporate actions can be part of the preceding person's consultation;
+   // only independently stated corporate opinions or an explicit '측' count.
+   const corporate=actorOrg.test(raw)&&!personLabel.test(raw);
+   if(names.length&&(!corporate||/측$/.test(raw)||stated.test(subject[2]))&&!/^(?:요청한|제안한|언급한|전달한|제공한|말한|밝힌\s+내용|방문한|참석한|소개한)\s/.test(subject[2]))
+    return {label:names.join('·'),prefix:offset?0:subject[0].length-subject[2].length,kind:'subject'};
+  }
+  return null;
+ }
+ function routineLounge(text){
+  if(!/(?:라운지|갤러리|투어)/.test(text))return false;
+  // Keep reactions, complaints, recruitment, introduction and operational issues,
+  // even if they mention a visit or attendance.
+  if(/요청|우려|불만|호평|평가|찬성|반대|선호|저조|부족|부담|연결|소개|의견|설명|문의|제안|협의|금지|제한|취소|거절|홍보|지적|희망|계획|예정|조율|관심|전망|의사|안내|추진|개선|반응|비교|문제|이유|원인|확인 필요/.test(text))return false;
+  return /(?:참석|방문|중도\s*퇴장|개소|개관)(?:[\s.,;；·]|$|함|했|이 보고됨|완료)/.test(text);
+ }
+ function monthlyParts(raw,isIssue){
+  const chunks=raw.match(/[^;；\n]+?(?:[.!?。](?=\s|$)|[;；](?=\s*|$)|\n|$)|[;；\n]+/g)||[raw];
+  // Match the entire original text, including internal delimiters/spacing.
+  if(chunks.join('')!==raw)return [{text:raw,actor:monthlyAttribution(raw.trim()),hide:false}];
+  const splitChunks=[];
+  for(const chunk of chunks){
+   let start=0;
+   for(const comma of chunk.matchAll(/[,，]\s+/g)){
+    const pos=comma.index+comma[0].length,rest=chunk.slice(pos),candidate=monthlyAttribution(rest);
+    if(candidate?.kind==='subject'&&/(?:했(?:고|으며)|함|했고|전함|밝힘|요청함|문의함|평가함|소개했고|있으며|없으며|관심|선호|입장)[,，]\s*$/.test(chunk.slice(start,pos))){
+     splitChunks.push(chunk.slice(start,pos));start=pos;
+    }
+   }
+   splitChunks.push(chunk.slice(start));
+  }
+  const groups=[];
+  for(const piece of splitChunks){
+   const trimmed=piece.trim(),leading=piece.length-piece.trimStart().length;
+   if(!trimmed){if(groups.length)groups.at(-1).text+=piece;else groups.push({text:piece,actor:null,hide:false});continue;}
+   const actor=monthlyAttribution(trimmed);
+   if(actor)actor.prefix+=leading;
+   const hide=isIssue&&routineLounge(trimmed);
+   const dateEvent=/^(?:(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}\/\d{1,2})\s+/.test(trimmed);
+   const prev=groups.at(-1);
+   // Each separately attributed statement gets its own row. Never attach an
+   // explicitly dated independent event to the previous person.
+   if(!prev||actor||hide!==prev.hide||dateEvent||(!/^(?:포스코(?:이앤씨)?|당사)(?:은|는|이|가)\s/.test(trimmed)&&separateBriefParts('기록; '+trimmed,prev.actor?[prev.actor.label]:[])))groups.push({text:piece,actor,hide});
+   else prev.text+=piece;
+  }
+  return groups;
+ }
+ function renderMonthlyIssue(li,raw){
+  const isIssue=!!li.closest('.bf-section-issue');
+  let parts=monthlyParts(raw,isIssue);
+  // A visit-opening line can introduce a following bare attendance list.
+  if(isIssue&&parts.length>1&&parts[0].hide){
+   for(let i=1;i<parts.length;i++){
+    const part=parts[i];
+    if(!part.actor&&!/(?:라운지|갤러리|투어)/.test(part.text)&&/^(?:[^.!?。]{1,160})(?:방문|참석|중도\s*퇴장)[.!?。\s]*$/.test(part.text.trim())&&!/요청|우려|의견|소개|연결|평가|문의|제안|홍보|관심|계획|예정/.test(part.text))part.hide=true;
+    else break;
+   }
+  }
+  const rows=[];
+  for(const part of parts){
+   const row=document.createElement('span');row.className='monthly-source-row';
+   if(part.hide){row.classList.add('monthly-routine-visit');row.setAttribute('style','display:none!important');}
+   const label=document.createElement('strong');label.className='monthly-source-label';label.setAttribute('aria-hidden','true');
+   if(part.actor)label.dataset.monthlySource=part.actor.label;
+   const copy=document.createElement('span');copy.className='monthly-source-copy';
+   if(part.actor?.prefix){
+    const prefix=document.createElement('span');prefix.className='monthly-source-prefix';prefix.textContent=part.text.slice(0,part.actor.prefix);copy.append(prefix);
+    copy.append(document.createTextNode(part.text.slice(part.actor.prefix)));
+   }else copy.textContent=part.text;
+   row.append(label,copy);rows.push(row);
+  }
+  li.replaceChildren(...rows);li.classList.add('scan-issue-text','monthly-source-item');
+  if(parts.every(part=>part.hide)){li.classList.add('monthly-routine-visit');li.setAttribute('style','display:none!important');}
+ }
  function issue(li){
   if(li.querySelector('a,button,input,select,textarea,details,small,[contenteditable=true]'))return;
   const raw=li.textContent;if(processed.get(li)===raw)return;
   const monthly=!!li.closest('.report-brief[data-mark-month]:not([data-mark-month=""])');
+  if(monthly){renderMonthlyIssue(li,raw);processed.set(li,raw);return;}
   // A comma inside a sentence (especially between rates or dates) is not an actor delimiter.
   const match=raw.match(/^([^,，\r\n]{2,48})([,，][ \t]*)([\s\S]+)$/);
-  const names=monthly&&match?formatBriefActorLabel(match[1],true):[];
-  if(monthly){
-   if(separateBriefParts(raw,names)){
-    // Keep every original name in the clause it belongs to. Never display a
-    // multi-subject paragraph under a single person's name.
-    const kind=/^(?:(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}\/\d{1,2})\s+.{0,90}?(라운지|갤러리|투어)/.exec(raw)?.[1];
-    renderBriefSpeakerStack(li,raw,[kind?kind+' 기록':'여러 기록']);processed.set(li,raw);return;
-   }
-   const speakers=[...new Set([...names,...briefAttributedNames(raw)])];
-   if(speakers.length>1||(!names.length&&speakers.length)){
-    renderBriefSpeakerStack(li,raw,speakers);processed.set(li,raw);return;
-   }
-  }
+  const names=[];
   if(!match||(!names.length&&!isBriefActorLabel(match[1]))){
-   if(monthly){
-    const visit=/^(?:(?:20\d{2}년\s*)?\d{1,2}월\s*\d{1,2}일|\d{1,2}\/\d{1,2})\s+.{0,90}?(라운지|갤러리|투어)/.exec(raw);
-    const label=visit?visit[1]+' 기록':/^[^,，.。\r\n]{1,36}\s+(?:상담|면담|접촉)\s*(?:에서|에는|당시|기록에)(?=\s)/.test(raw)?'상담 기록':'별도 기록';
-    // A neutral label is visual only. Keep the copied statement intact; never inherit a prior speaker.
-    renderBriefSpeakerStack(li,raw,[label]);processed.set(li,raw);return;
-   }
    processed.set(li,raw);li.classList.add('scan-issue-text');return;
   }
   const actor=document.createElement('strong');actor.className='scan-issue-actor';
@@ -69922,6 +70016,21 @@ html body.ux383 #masterPanel .detail-head-top>.nav-overflow-button[hidden]{displ
  new MutationObserver(schedule).observe(app,{childList:true,subtree:true});window.addEventListener('resize',schedule,{passive:true});schedule();
 })();
 </script>
+<style id="monthly-source-rows-1222">
+html body.ux383 #app#app#app #sidebar#sidebar #masterPanel #detailBody#detailBody .overview-brief-slot .report-brief[data-mark-month]:not([data-mark-month=""]) .bf-grid .bf-section .bf-manual.bf-manual-aligned .bf-report-list>li.monthly-routine-visit,html body #app .overview-brief-slot .monthly-routine-visit{display:none!important;}
+@media screen{
+ html body.ux383 #app#app#app #sidebar#sidebar #masterPanel #detailBody#detailBody .overview-brief-slot .report-brief[data-mark-month]:not([data-mark-month=""]) .bf-grid .bf-section .bf-manual.bf-manual-aligned .bf-report-list>li.monthly-source-item:not(.monthly-routine-visit){display:block!important;}
+ .monthly-source-row{display:grid;grid-template-columns:140px minmax(0,1fr);gap:20px;align-items:start;min-width:0;}
+ .monthly-source-row+.monthly-source-row{margin-top:12px;}
+ .monthly-source-label{font-weight:700;color:var(--text-main);overflow-wrap:anywhere;}
+ .monthly-source-label[data-monthly-source]::before{content:attr(data-monthly-source);}
+ .monthly-source-copy{min-width:0;line-height:1.75;overflow-wrap:anywhere;}
+ .monthly-source-prefix{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important;white-space:nowrap!important;}
+ @media(max-width:820px){.monthly-source-row{grid-template-columns:minmax(0,1fr);gap:4px;}.monthly-source-label:not([data-monthly-source]){display:none;}}
+}
+@media print{.monthly-source-row{display:block}.monthly-source-label{display:none}.monthly-source-prefix{position:static}}
+</style>
+
 
 <style id=report-mode-text-tabs-1203>
 @media screen{
