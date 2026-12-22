@@ -21512,15 +21512,30 @@ function rcDiscoveryScan(site,data,legacy=[]){
  const unique=name=>(chartCount.get(name)||0)<=1&&(rosterCount.get(name)||0)<=1;
  // A spouse/child explicitly recorded inside the owner's roster-name cell is already household information.
  // Suppress only that exact owner-relative pair, never other relationships involving the relative.
- const householdPairs=new Set(),householdRole='남편|부인|아내|배우자|아버지|어머니|부친|모친|아들|장남|차남|딸|장녀|차녀|형제|자매|남매|형|누나|언니|동생|사위|며느리';
+ const householdPairs=new Set(),householdRows=[],householdMembership=new Map(),householdRole='남편|부인|아내|배우자|아버지|어머니|부친|모친|아들|장남|차남|딸|장녀|차녀|형제|자매|남매|형|누나|언니|동생|사위|며느리';
  const householdEntry=new RegExp('^(?:'+householdRole+')\\s*[:：]?\\s*([가-힣]{2,4}[A-Za-z]?)\\s*(?:님|씨)?$','u');
+ const personal=/^[가-힣]{2,4}[A-Za-z]?$/u;
+ const registered=(name,unit)=>{if(!householdMembership.has(name))householdMembership.set(name,new Set());householdMembership.get(name).add(unit);};
  for(const row of directory){
-  const own=norm(row.name);if(!own||!unique(own)||!row.unit||row.source?.date)continue;
+  if(!row.unit||row.source?.date)continue;
+  const unit=String(row.unit).normalize('NFKC').replace(/[\s동호]/g,'').replace(/[–—−]/g,'-');
   for(const raw of new Set([row.name,row.source?.name].filter(Boolean))){
-   for(const bracket of String(raw).normalize('NFKC').matchAll(/[\[（(]([^\]）)]+)[\]）)]/gu)){
-    for(const part of bracket[1].split(/[,，;/·\n]+/u)){const m=householdEntry.exec(part.trim()),other=norm(m?.[1]);if(other&&other!==own&&unique(other))householdPairs.add([own,other].sort().join('|'));}
+   const cell=String(raw).normalize('NFKC');
+   // Preserve each name in the Excel cell. The ordinary one-name normalizer joins whitespace and loses co-owners.
+   const prefix=cell.split(/[\[（(]/)[0].trim(),parts=prefix.split(/[\s,，;/·]+/u).filter(Boolean);
+   const owners=parts.length&&parts.every(n=>personal.test(n))?parts.map(norm).filter(Boolean):[norm(prefix)].filter(n=>personal.test(n));
+   if(!owners.length)continue;
+   const relatives=new Set();
+   for(const bracket of cell.matchAll(/[\[（(]([^\]）)]+)[\]）)]/gu)){
+    for(const part of bracket[1].split(/[,，;/·\n]+/u)){const m=householdEntry.exec(part.trim()),other=norm(m?.[1]);if(other&&!owners.includes(other))relatives.add(other);}
    }
+   for(const name of [...owners,...relatives])registered(name,unit);
+   if(relatives.size)householdRows.push({owners,relatives:[...relatives],unit});
   }
+ }
+ for(const row of householdRows)for(const own of row.owners)for(const other of row.relatives){
+  // A shared property is evidence of a previously registered household, not evidence of which co-owner is the parent/spouse.
+  if(unique(own)&&unique(other)&&householdMembership.get(own)?.size===1&&householdMembership.get(other)?.size===1)householdPairs.add([own,other].sort().join('|'));
  }
  const existingPairs=new Map();
  for(const r of data.relations){const a=norm(nodeById.get(r.from)?.name),b=norm(nodeById.get(r.to)?.name);if(!a||!b||!unique(a)||!unique(b))continue;const key=[a,b].sort().join('|'),types=existingPairs.get(key)||[];types.push({type:r.type,a,b});existingPairs.set(key,types);}
@@ -75534,7 +75549,7 @@ html[data-review-1210] body.ux383 #app#app#app#app#app#app#app#app#app#app#app#a
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-manager-title{display:flex!important;justify-content:space-between;min-height:36px!important;padding:6px 13px!important;font-size:14px!important;line-height:1.4!important;color:var(--text-main)!important}
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-manager-title span{font-size:12px!important;font-weight:500!important;color:var(--text-dim)!important}
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .mi-compact-fields{font-size:12px!important;line-height:1.55!important;gap:4px 16px!important}
- html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .mi-compact-note>summary{min-height:31px;padding:3px 0!important;font-size:13px!important;line-height:1.45!important;border-top:1px solid var(--line)!important;border-bottom:1px solid var(--line)!important}
+ html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .mi-compact-note>summary{min-height:31px;padding:3px 0!important;font-size:13px!important;line-height:1.45!important;border-top:0!important;border-bottom:0!important}
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .d1050-note-label{padding:3px 6px;border-radius:5px;font-weight:650}
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .mi-compact-note[open] .d1050-note-label{background:var(--accent-soft);color:var(--accent)}
  html body.ux383 :is(#detailBody,#contactReportBody,.ux-modal) .report-log-card.mi-compact-report .mi-compact-note>div,
