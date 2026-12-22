@@ -21110,6 +21110,30 @@ function rcContentPlacement(original,bank,pilot=false){
   return {data,added:data.nodes.filter(n=>!old.has(n.id)).length,links:addedLinks.length,missing:plan.missing};
 }
 
+// Review and apply the exact relationship(s) chosen by the operator, not the entire generated graph.
+function rcNativeReviewItems(original,result){
+ const before=new Map((original.relations||[]).map(r=>[r.id,r])),oldNodes=new Set(original.nodes.map(n=>n.id)),nodes=new Map(result.data.nodes.map(n=>[n.id,n]));
+ return result.data.relations.flatMap(r=>{
+  if(before.has(r.id)&&JSON.stringify(before.get(r.id))===JSON.stringify(r))return [];
+  const from=nodes.get(r.from),to=nodes.get(r.to);if(!from||!to)return [];
+  const fresh=[from,to].filter(n=>!oldNodes.has(n.id)),q=(r.quotes||[])[0]||{};
+  const source=[q.date,q.source].filter(Boolean).join(' · '),reason=String(q.text||'').replace(/\s+/g,' ').trim();
+  const specific=!!reason&&reason!==r.label&&reason!==r.type;
+  return [{id:r.id,relation:r,from,to,fresh,group:fresh.length?'신규 연결':'추가 연결',title:from.name+(r.type==='소개'?' → ':' ↔ ')+to.name+' · '+r.type,source,reason:specific?reason:'구체적인 근거 내용 없음 · 원문 확인 필요',specific,planned:r.linePattern==='dash',upgrade:before.has(r.id)}];
+ });
+}
+function rcApplyNativeReviewSelection(original,result,ids){
+ const items=rcNativeReviewItems(original,result).filter(x=>ids.has(x.id)&&x.specific);
+ const data=rcClone(original),previous=new Set(data.nodes.map(n=>n.id)),add=new Map(),replace=new Set(items.map(x=>x.id));
+ for(const item of items)for(const n of item.fresh)if(!previous.has(n.id))add.set(n.id,n);
+ data.nodes.push(...[...add.values()].map(n=>rcClone(n)));
+ data.relations=[...data.relations.filter(r=>!replace.has(r.id)),...items.map(x=>rcClone(x.relation))];
+ const completed=new Set(items.flatMap(x=>[x.from,x.to]).map(n=>RC_REPORT_RESTORE_PREFIX+rcNativeKeyString(n.name)));
+ data.excludedSources=(data.excludedSources||[]).filter(k=>!completed.has(k));
+ rcValidate(data);
+ return {data,added:add.size,links:items.length,addedIds:[...add.keys()]};
+}
+
 let rcNativeRequestedSite='';
 function rcNativeRelSite(site){return site?.id!=null&&String(site.id).trim()!==''&&!!String(site.name||'').trim();}
 function rcNativePilotSite(site){return String(site?.name||'').replace(/\s+/g,'')==='목동1단지';}
@@ -27301,9 +27325,9 @@ function renderRelationshipChart(site,free=false){
   }
   function syncPaperPresets(){chartTools.querySelectorAll('[data-rc-paper-preset]').forEach(b=>{const p=RC_PAPER_PRESETS[Number(b.dataset.rcPaperPreset)];b.setAttribute('aria-pressed',String(data.paperColor===p.color&&data.paperStyle===p.style));});}
   findButton.onclick=()=>toggleChartPanel('search');paperButton.onclick=()=>toggleChartPanel('paper');
-  chartTools.querySelectorAll('[data-rc-panel-close]').forEach(b=>b.onclick=()=>{const search=b.dataset.rcPanelClose==='search';closeChartPanels();if(!desktopSearch||!search)(search?findButton:paperButton).focus({preventScroll:true});});
+  chartTools.querySelectorAll('[data-rc-panel-close]').forEach(b=>b.onclick=()=>{const search=b.dataset.rcPanelClose==='search';closeChartPanels();if(!desktopSearch||!search)(search?findButton:root.querySelector('.rc-icon-tool[data-icon-tool="bg"]')||paperButton).focus({preventScroll:true});});
   {
-    const outside=e=>{if(!desktopSearch)return;if(!root.isConnected){document.removeEventListener('pointerdown',outside,true);return;}if(!chartTools.contains(e.target)&&!desktopBar.contains(e.target))closeChartPanels();};document.addEventListener('pointerdown',outside,true);
+    const outside=e=>{if(!desktopSearch)return;if(!root.isConnected){document.removeEventListener('pointerdown',outside,true);return;}if(!chartTools.contains(e.target)&&!desktopBar.contains(e.target)&&!e.target.closest('.rc-icon-tool[data-icon-tool="bg"]'))closeChartPanels();};document.addEventListener('pointerdown',outside,true);
     const reposition=()=>{if(!root.isConnected){document.removeEventListener('scroll',reposition,true);window.removeEventListener('resize',reposition);return;}positionChartPopup();};document.addEventListener('scroll',reposition,true);window.addEventListener('resize',reposition);
     queryField.onfocus=()=>{if(desktopSearch&&queryField.value.trim()){findPanel.hidden=false;paperPanel.hidden=true;queryField.setAttribute('aria-expanded','true');positionChartPopup();}};
   }
@@ -27415,6 +27439,7 @@ function renderRelationshipChart(site,free=false){
   if(nativeOn)rcNativeRequestedSite='';
   let nativeBank=null,nativePlan={proposals:[],missing:[]},nativePanel=null,nativeButton=null,reportSignature='',nativeTimer=0;
   let nativeReview=null,nativeReviewStatus='';
+  const nativeDeferredLinks=new Set(),nativeSelectedLinks=new Set();
   const nativeRestoredCards=new Map(),nativeRestoreFeedback=new Map();
   function showNativeHomonyms(candidates){
     const section=nativePanel.querySelector('[data-native-homonyms]'),list=section.querySelector('[data-homonym-list]');
@@ -27455,53 +27480,42 @@ function renderRelationshipChart(site,free=false){
       card.append(subject,proof,from.wrap,to.wrap,button,statusLine);list.append(card);
     }
   }
-  // Restore the exclusion preference, then show what the current records
-  // actually support. Never turn an unmatched name into a confirmed relation.
-  function nativeRestoreOutcome(key,result){
-    const name=key.slice(RC_REPORT_CARD_PREFIX.length),same=n=>n.kind==='person'&&rcNativeKeyString(n.name)===name;
-    const current=(data.nodes||[]).filter(n=>same(n)||(n.kind==='person'&&rcNativeNameParts(n.name).includes(name)));
-    if(current.length>1)return '동명이인 확인 필요';
-    if(current.length===1)return current[0].hidden?'기존 숨김 카드 확인 필요':'이미 관계도에 있음';
-    if(result?.restoreFailed)return '조회 실패 · 다시 찾기';
-    const proposed=(result?.data?.nodes||[]).filter(same);
-    if(proposed.length>1)return '동명이인 확인 필요';
-    if(proposed.length===1&&!proposed[0].hidden)return '새 카드 후보 · 반영 가능';
-    if((result?.missing||[]).some(n=>rcNativeKeyString(n)===name))return '배치 확인 필요';
-    return '카드만 반영 가능 · 확인된 새 관계 없음';
-  }
-  function applyHiddenReportCards(keys){
-    if(!rcAdmin()||busy||!keys.length)return;
-    if(!confirm(keys.length+'명 중 기존에 없는 카드를 관계도에 반영할까요? 확인되지 않은 관계선은 추가하지 않습니다.'))return;
-    let restored;try{restored=rcRestoreHiddenReportCards(data,keys);}catch(error){status.textContent=error.message;return;}
-    for(const item of restored.added){const k=rcReportCardKey(item.name);nativeRestoredCards.set(k,item.name);nativeRestoreFeedback.set(k,'카드 반영 완료 · 저장 전');}
-    for(const item of restored.existing){const k=rcReportCardKey(item.name);nativeRestoredCards.set(k,item.name);nativeRestoreFeedback.set(k,'이미 관계도에 있음');}
-    for(const item of restored.skipped){const k=rcReportCardKey(item.name);nativeRestoredCards.set(k,item.name);nativeRestoreFeedback.set(k,item.reason);}
-    if(restored.added.length||restored.existing.length){
-      nativeOn=false;rcFocusEnabled=false;rcFocusId=null;highlightNativeCards(restored.added.map(n=>n.id));
-      change(()=>{data=restored.data;nativeRepaint();});
+  function nativeCardEvidence(name){
+    const key=rcNativeKeyString(name),seen=new Set(),out=[];
+    for(const e of nativeBank||[]){
+      const type=rcNativeRelationKind(e);if(!type||![e.fromName,e.toName].some(n=>rcNativeKeyString(n)===key))continue;
+      const title=e.fromName+(type==='소개'?' → ':' ↔ ')+e.toName+' · '+type;
+      const note=String(e.note||'').replace(/\s+/g,' ').trim(),k=title+'|'+note;if(seen.has(k))continue;seen.add(k);
+      out.push(title+' / '+[e.date,note||'구체적인 근거 없음'].filter(Boolean).join(' · '));
+      if(out.length>=3)break;
     }
-    runNativeReview();
-    status.textContent='카드 '+restored.added.length+'명 반영'+(restored.existing.length?' · 기존 '+restored.existing.length+'명':'')+(restored.skipped.length?' · 확인 필요 '+restored.skipped.length+'명':'')+' · 관계도 저장 전';
+    return out;
+  }
+  function reviewHiddenCards(keys){
+    if(!rcAdmin()||busy||!keys.length)return;
+    const next=rcClone(data),remove=new Set(keys);
+    next.excludedSources=[...new Set([...next.excludedSources.filter(k=>!remove.has(k)),...keys.map(rcReportRestorePendingKey)])];
+    for(const k of keys){nativeRestoreFeedback.delete(k);nativeRestoredCards.set(k,k.slice(RC_REPORT_CARD_PREFIX.length));}
+    change(()=>{data=next;nativeRepaint();});runNativeReview();
+    status.textContent=keys.length+'명 다시 검토 · 연결과 사유를 확인해 주세요.';
   }
   function showNativeRestorations(result){
     const section=nativePanel.querySelector('[data-native-restored]'),list=section.querySelector('ul'),apply=section.querySelector('button[data-native-restored-apply]');
     const pending=(data.excludedSources||[]).filter(k=>k.startsWith(RC_REPORT_RESTORE_PREFIX)).map(k=>RC_REPORT_CARD_PREFIX+k.slice(RC_REPORT_RESTORE_PREFIX.length));
-    for(const key of pending)nativeRestoredCards.set(key,key.slice(RC_REPORT_CARD_PREFIX.length));
     list.replaceChildren();
-    for(const [key,name] of nativeRestoredCards){
-      const waiting=pending.includes(key),hidden=(data.excludedSources||[]).includes(key),feedback=nativeRestoreFeedback.get(key);
-      if(hidden&&!feedback){nativeRestoredCards.delete(key);continue;}
-      const outcome=feedback||nativeRestoreOutcome(key,result);
-      const li=document.createElement('li'),label=document.createElement('b'),detail=document.createElement('small');
-      label.textContent=name;detail.textContent=outcome;li.append(label,detail);
-      if(waiting){const b=document.createElement('button');b.type='button';b.textContent='반영하기';b.onclick=()=>applyHiddenReportCards([key]);li.append(b);}
-      list.append(li);
+    const proposed=new Set((nativeReview?.items||[]).filter(x=>x.specific).flatMap(x=>[x.from.name,x.to.name]).map(rcNativeKeyString));
+    for(const key of pending){
+      const name=key.slice(RC_REPORT_CARD_PREFIX.length);if(proposed.has(name))continue;
+      const li=document.createElement('li'),label=document.createElement('b'),detail=document.createElement('small'),hide=document.createElement('button');
+      label.textContent=name;const evidence=nativeCardEvidence(name);
+      detail.textContent=evidence.length?'연결 확인 필요: '+evidence.join(' / '):'확인된 연결 상대와 근거 없음 · 관계도 미반영';
+      hide.type='button';hide.textContent='다시 숨기기';hide.onclick=()=>{
+        if(!rcAdmin()||busy)return;
+        change(()=>{data.excludedSources=[...new Set([...data.excludedSources.filter(k=>k!==rcReportRestorePendingKey(key)),key])];nativeRepaint();});runNativeReview();
+      };
+      li.append(label,detail,hide);list.append(li);
     }
-    section.hidden=!list.childElementCount;
-    apply.hidden=!pending.length;apply.textContent='반영 대기 '+pending.length+'명 카드 반영';apply.onclick=()=>applyHiddenReportCards(pending);
-    if(pending.some(k=>nativeRestoreOutcome(k,result)==='새 카드 후보 · 반영 가능')){
-      const cardPanel=nativePanel.querySelector('[data-native-card-decisions]');if(!cardPanel.hidden)cardPanel.open=true;
-    }
+    section.hidden=!list.childElementCount;apply.hidden=true;
   }
   function showNativeCardDecisions(result){
     const panel=nativePanel.querySelector('[data-native-card-decisions]'),list=panel.querySelector('ul');
@@ -27528,7 +27542,7 @@ function renderRelationshipChart(site,free=false){
       };
       li.append(t,button);list.append(li);
     }
-    for(const n of result.data.nodes.filter(n=>!previousIds.has(n.id)&&rcReportCardIsGenerated(n)))renderItem(n,false,rcExistingSpouseCard(data,n.name));
+    // New cards are reviewed with their actual connection above, never as unexplained standalone names.
     // Candidates already placed by the report review can be corrected here,
     // but only suggest cleanup when an exact spouse note is present.
     for(const n of data.nodes.filter(n=>!n.hidden&&rcReportCardIsGenerated(n))){
@@ -27538,22 +27552,57 @@ function renderRelationshipChart(site,free=false){
     const keys=(data.excludedSources||[]).filter(k=>k.startsWith(RC_REPORT_CARD_PREFIX));
     hidden.hidden=keys.length===0;
     const hiddenApply=hidden.querySelector('button[data-native-hidden-apply]');
-    hiddenApply.hidden=!keys.length;hiddenApply.textContent='숨긴 후보 '+keys.length+'명 반영하기';
-    hiddenApply.onclick=()=>applyHiddenReportCards(keys);
+    hiddenApply.hidden=!keys.length;hiddenApply.textContent='숨긴 후보 '+keys.length+'명 다시 검토';
+    hiddenApply.onclick=()=>reviewHiddenCards(keys);
     hidden.querySelector('summary').textContent='숨긴 후보 '+keys.length+'명';
     for(const key of keys){
       const li=document.createElement('li'),t=document.createElement('span'),b=document.createElement('button');
       t.textContent=key.slice(RC_REPORT_CARD_PREFIX.length);b.type='button';b.textContent='후보 다시 보기';
       b.setAttribute('aria-label',t.textContent+' 후보 다시 보기');
-      b.onclick=()=>{if(!rcAdmin()||busy)return;
-        change(()=>{data.excludedSources=[...new Set([...data.excludedSources.filter(k=>k!==key),rcReportRestorePendingKey(key)])];nativeRepaint();});
-        nativeRestoreFeedback.delete(key);nativeRestoredCards.set(key,t.textContent);
-        runNativeReview();
-        status.textContent=t.textContent+' 반영 대기 · 반영하기를 눌러주세요.';
-      };
-      li.append(t,b);hiddenList.append(li);
+      b.onclick=()=>reviewHiddenCards([key]);
+      const proof=document.createElement('small'),evidence=nativeCardEvidence(t.textContent);
+      proof.textContent=evidence.length?evidence.join(' / '):'확인된 연결 상대·근거 없음';
+      li.append(t,b,proof);hiddenList.append(li);
     }
     showNativeRestorations(result);
+  }
+  function applyNativeLinkReview(ids){
+    if(!rcAdmin()||busy||!nativeReview||!ids.size)return;
+    if(nativeReview.stamp!==JSON.stringify(data)){runNativeReview();status.textContent='관계도가 변경되어 후보를 다시 조회했어요. 확인 후 반영해 주세요.';return;}
+    const chosen=new Set(nativeReview.items.filter(x=>ids.has(x.id)&&x.specific&&!nativeDeferredLinks.has(x.id)).map(x=>x.id));
+    if(!chosen.size)return;
+    let applied;try{applied=rcApplyNativeReviewSelection(data,nativeReview.result,chosen);}catch(error){status.textContent=error.message;return;}
+    if(!applied.links)return;
+    nativeOn=false;rcFocusEnabled=false;rcFocusId=null;highlightNativeCards(applied.addedIds);
+    change(()=>{data=applied.data;nativeRepaint();});
+    for(const id of chosen)nativeDeferredLinks.delete(id);
+    runNativeReview();
+    status.textContent='선택한 연결 '+applied.links+'건 반영 · 새 카드 '+applied.added+'명 · 저장 전';
+  }
+  function renderNativeLinkReview(){
+    const list=nativePanel.querySelector('[data-native-review-list]');
+    list.replaceChildren();
+    const items=nativeReview?.items||[];
+    for(const group of ['신규 연결','추가 연결']){
+      const rows=items.filter(x=>x.group===group);
+      if(!rows.length)continue;
+      const heading=document.createElement('li');heading.className='rc-native-link-heading';heading.textContent=group+' '+rows.length+'건';list.append(heading);
+      for(const item of rows){
+        const li=document.createElement('li'),line=document.createElement('div'),label=document.createElement('label'),tick=document.createElement('input'),title=document.createElement('b'),reason=document.createElement('small'),meta=document.createElement('small'),buttons=document.createElement('div'),apply=document.createElement('button'),defer=document.createElement('button');
+        li.className='rc-native-link-row';line.className='rc-native-link-line';buttons.className='rc-native-link-actions';
+        tick.type='checkbox';title.textContent=item.title;tick.setAttribute('aria-label',item.title+' 선택');
+        const held=nativeDeferredLinks.has(item.id);
+        tick.checked=nativeSelectedLinks.has(item.id);tick.disabled=held||!item.specific;
+        tick.onchange=()=>{if(tick.checked)nativeSelectedLinks.add(item.id);else nativeSelectedLinks.delete(item.id);nativeState();};
+        label.append(tick,title);line.append(label);
+        reason.textContent='사유: '+item.reason;
+        meta.textContent=[item.source,item.fresh.length?'신규 인물 '+item.fresh.map(n=>n.name).join(', '):item.upgrade?'기존 관계 보완':'기존 인물 간 연결',item.planned?'예정·미확정(점선)':'',held?'보류 중':''].filter(Boolean).join(' · ');
+        apply.type='button';apply.textContent='반영';apply.disabled=held||!item.specific;apply.onclick=()=>applyNativeLinkReview(new Set([item.id]));
+        defer.type='button';defer.textContent=held?'다시 검토':'보류';defer.onclick=()=>{if(held)nativeDeferredLinks.delete(item.id);else{nativeDeferredLinks.add(item.id);nativeSelectedLinks.delete(item.id);}renderNativeLinkReview();nativeState();};
+        buttons.append(apply,defer);li.append(line,reason,meta,buttons);list.append(li);
+      }
+    }
+    list.hidden=!items.length;
   }
   function runNativeReview(){
     if(!rcAdmin()||busy)return;
@@ -27580,19 +27629,14 @@ function renderRelationshipChart(site,free=false){
       needs.querySelector('summary').textContent='관계 추가 확인 '+roster.unresolved+'건'+(roster.unresolved>entries.childElementCount?' (일부 표시)':'');
 
       const scan=nativePanel.querySelector('[data-native-scan-info]');scan.querySelector('p').textContent=context;scan.hidden=false;
-      nativeReviewStatus=nativeReview?'반영 가능 · 새 카드 '+result.added+'명 · 관계 '+result.links+'건':
-       grounds?'새로 반영할 관계 없음':'확인할 일지 없음';
-      const list=nativePanel.querySelector('[data-native-review-list]'),keys=new Map(data.relations.map(r=>[r.id,r])),map=new Map(result.data.nodes.map(n=>[n.id,n]));
-      list.replaceChildren();
-      for(const r of result.data.relations.filter(r=>!keys.has(r.id)||JSON.stringify(keys.get(r.id))!==JSON.stringify(r))){
-        const li=document.createElement('li'),details=document.createElement('details'),title=document.createElement('summary'),note=document.createElement('small');
-        title.textContent=(map.get(r.from)?.name||'')+(r.type==='소개'?' → ':' · ')+(map.get(r.to)?.name||'')+' · '+r.type;
-        note.textContent=(r.quotes||[]).map(q=>[q.date,q.text].filter(Boolean).join(' · ')).join(' / ')||'등록된 관계';
-        details.append(title,note);li.append(details);list.append(li);
-      }
-      list.hidden=!list.childElementCount;
+      const items=rcNativeReviewItems(data,result);
+      nativeReview=items.length?{result,stamp:JSON.stringify(data),items}:null;
+      nativeSelectedLinks.clear();
+      const newCount=items.filter(x=>x.group==='신규 연결').length;
+      nativeReviewStatus=items.length?'신규 연결 '+newCount+'건 · 추가 연결 '+(items.length-newCount)+'건':grounds?'새로 반영할 연결 없음':'확인할 일지 없음';
+      renderNativeLinkReview();
       showNativeCardDecisions(result);
-    }catch(error){nativeReviewStatus='일지 확인 실패 · 다시 찾기';const scan=nativePanel.querySelector('[data-native-scan-info]');scan.querySelector('p').textContent=error.message;scan.hidden=false;showNativeRestorations({data,restoreFailed:true});}
+    }catch(error){nativeReview=null;nativeSelectedLinks.clear();renderNativeLinkReview();nativeReviewStatus='일지 확인 실패 · 다시 찾기';const scan=nativePanel.querySelector('[data-native-scan-info]');scan.querySelector('p').textContent=error.message;scan.hidden=false;showNativeRestorations({data,restoreFailed:true});}
     paint();
     if(narrow()){const mobile=root.querySelector('.rc-mobile-edit-menu');if(mobile)mobile.open=false;requestAnimationFrame(()=>nativePanel.scrollIntoView({block:'nearest'}));}
   }
@@ -27632,7 +27676,7 @@ function renderRelationshipChart(site,free=false){
     const n=nativePlan.proposals.length, m=nativePlan.missing.length;
     nativeButton.setAttribute('aria-expanded','true');
     nativePanel.querySelector('[data-native-count]').textContent=nativeReviewStatus||('새 연결 '+n+'건'+(m?' · 배치 확인 '+m+'명':''));
-    const applyAll=nativePanel.querySelector('[data-native-populate]');if(applyAll)applyAll.disabled=!nativeReview;
+    const applyAll=nativePanel.querySelector('[data-native-populate]');if(applyAll){applyAll.disabled=!nativeSelectedLinks.size;applyAll.textContent='선택 '+nativeSelectedLinks.size+'건 반영';}
     nativePanel.querySelector('[data-native-apply]').disabled=!n;
     const missing=nativePanel.querySelector('[data-native-missing]');missing.hidden=!m;
     missing.querySelector('summary').textContent='배치 확인 '+m+'명';missing.querySelector('p').textContent=nativePlan.missing.join(' · ');
@@ -27641,7 +27685,7 @@ function renderRelationshipChart(site,free=false){
     nativeButton=document.createElement('button');nativeButton.type='button';nativeButton.className='btn';nativeButton.dataset.rcNativeRelations='';nativeButton.setAttribute('aria-expanded','false');
     root.querySelector('.rc-toolbar .rc-actions')?.append(nativeButton);
     nativePanel=document.createElement('section');nativePanel.hidden=true;nativePanel.className='rc-native-report-panel';
-    nativePanel.innerHTML='<header><strong>일지 업데이트</strong><button type="button" data-native-close aria-label="관계선 검토 닫기">×</button></header><div class="rc-native-report-controls"><label><input type="checkbox" data-native-toggle > 새 연결 미리보기</label><button type="button" data-native-refresh>다시 찾기</button><button type="button" data-native-apply>기존 카드 연결</button></div><div data-native-count aria-live="polite"></div><details data-native-missing hidden><summary>배치 확인</summary><p></p></details><details data-native-scan-info hidden><summary>조회 내역</summary><p></p></details><div data-native-proof hidden></div>';
+    nativePanel.innerHTML='<header><strong>연결 업데이트</strong><button type="button" data-native-close aria-label="관계선 검토 닫기">×</button></header><div class="rc-native-report-controls"><label><input type="checkbox" data-native-toggle > 새 연결 미리보기</label><button type="button" data-native-refresh>다시 찾기</button><button type="button" data-native-apply>기존 카드 연결</button></div><div data-native-count aria-live="polite"></div><details data-native-missing hidden><summary>배치 확인</summary><p></p></details><details data-native-scan-info hidden><summary>조회 내역</summary><p></p></details><div data-native-proof hidden></div>';
     nativePanel.classList.add('rc-native-review-visible');
     root.querySelector('.rc-workspace').before(nativePanel);
     const reviewList=document.createElement('ul');reviewList.dataset.nativeReviewList='';reviewList.hidden=true;
@@ -27651,7 +27695,7 @@ function renderRelationshipChart(site,free=false){
     const hiddenCards=document.createElement('details');hiddenCards.dataset.nativeHiddenCards='';hiddenCards.hidden=true;
     hiddenCards.innerHTML='<summary>숨긴 후보</summary><ul></ul><button type="button" data-native-hidden-apply hidden>숨긴 후보 반영하기</button>';
     const restoredCards=document.createElement('section');restoredCards.dataset.nativeRestored='';restoredCards.hidden=true;
-    restoredCards.setAttribute('aria-live','polite');restoredCards.innerHTML='<strong>반영 대기 / 결과</strong><ul></ul><button type="button" data-native-restored-apply hidden>반영 대기 카드 반영</button>';
+    restoredCards.setAttribute('aria-live','polite');restoredCards.innerHTML='<strong>연결 근거 확인 필요</strong><ul></ul><button type="button" data-native-restored-apply hidden>반영 대기 카드 반영</button>';
     reviewList.after(restoredCards,cardDecisions,hiddenCards);
     const rosterCheck=document.createElement('details');rosterCheck.dataset.nativeRosterCheck='';rosterCheck.hidden=true;
     rosterCheck.innerHTML='<summary>관계 추가 확인</summary><p class="rc-native-review-hint">확인되지 않은 관계입니다. 자동 반영하지 않습니다.</p><ul class="rc-unresolved-note-list"></ul>';reviewList.after(rosterCheck);
@@ -27694,16 +27738,8 @@ function renderRelationshipChart(site,free=false){
     root.__dockNativePhone=dockPhone;dockPhone();
     const nativeLife=new AbortController();
     phone.addEventListener('change',()=>{if(root.isConnected)dockPhone();else nativeLife.abort();},{signal:nativeLife.signal});
-    const fill=document.createElement('button');fill.type='button';fill.dataset.nativePopulate='';fill.textContent='확인된 것 반영';
-    fill.onclick=()=>{
-      if(!rcAdmin()||busy||!nativeReview)return;
-      if(nativeReview.stamp!==JSON.stringify(data)){runNativeReview();return;}
-      const {result}=nativeReview;nativeReview=null;nativeOn=false;rcFocusEnabled=false;rcFocusId=null;
-      const previously=new Set(data.nodes.map(n=>n.id));highlightNativeCards(result.data.nodes.filter(n=>!previously.has(n.id)).map(n=>n.id));
-      nativeReviewStatus='반영 완료 · 카드 '+result.added+'명 · 관계 '+result.links+'건 (저장 전)';
-      nativePanel.querySelector('[data-native-review-list]').hidden=true;
-      change(()=>{data=result.data;nativeRepaint();});showNativeCardDecisions({data});status.textContent=nativeReviewStatus;
-    };
+    const fill=document.createElement('button');fill.type='button';fill.dataset.nativePopulate='';fill.textContent='선택 0건 반영';
+    fill.onclick=()=>applyNativeLinkReview(new Set(nativeSelectedLinks));
     nativePanel.querySelector('.rc-native-report-controls').append(fill);
     nativePanel.querySelector('[data-native-toggle]').closest('label').hidden=true;
     nativePanel.querySelector('[data-native-apply]').hidden=true;
@@ -27718,7 +27754,7 @@ function renderRelationshipChart(site,free=false){
     const fresh=()=>{
       if(!root.isConnected){window.removeEventListener('hocco-relation-source-updated',fresh);clearTimeout(nativeTimer);return;}
       if(!nativeOpen&&!nativeOn){nativeBank=null;return;}
-      clearTimeout(nativeTimer);nativeTimer=setTimeout(()=>{if(root.isConnected){nativeRepaint(true);paint();}},380);
+      clearTimeout(nativeTimer);nativeTimer=setTimeout(()=>{if(root.isConnected){if(nativeOpen)runNativeReview();else{nativeRepaint(true);paint();}}},380);
     };
     window.addEventListener('hocco-relation-source-updated',fresh);
     for(const target of [preview,root.querySelector('.rc-reader')])target?.addEventListener('click',event=>{
@@ -28664,76 +28700,137 @@ function renderRelationshipChart(site,free=false){
     root.__nativePanelVisible=()=>media.matches?options.open&&!nativePanel?.hidden:!nativePanel?.hidden;
     root.__revealNativePanel=()=>{if(media.matches){options.open=true;requestAnimationFrame(()=>{top.scrollTop=0;});}else nativePanel?.scrollIntoView({block:'nearest'});};
     const menuStyleMemory=new Map();
-    const compactHomes=new Map();
-    const compactLabels=[],createStyles=new Map();
+    let iconDock=null,iconObserver=null,iconMode='',oldSettingsOpen=false,oldHighlightsOpen=false;
+    const iconNativeDisplay=new Map();
+    function restoreIconDisplay(){
+      for(const [el,prev]of iconNativeDisplay){if(prev[0])el.style.setProperty('display',prev[0],prev[1]);else el.style.removeProperty('display');}
+      iconNativeDisplay.clear();
+    }
+    function hideIconNative(el){
+      if(!el||iconNativeDisplay.has(el))return;
+      iconNativeDisplay.set(el,[el.style.getPropertyValue('display'),el.style.getPropertyPriority('display')]);
+      el.style.setProperty('display','none','important');
+    }
     function compactTools(on){
       if(!compactChart||!admin)return;
+      const control=top.querySelector('.rc-control-panel'),quick=top.querySelector('.rc-quick-tools'),settings=top.querySelector('.rc-more-tools');
       if(!on){
-        for(const [node,marker] of compactHomes){marker.replaceWith(node);}
-        compactHomes.clear();
-        for(const [btn,prev] of createStyles)prev===null?btn.removeAttribute('style'):btn.setAttribute('style',prev);createStyles.clear();
-        compactLabels.splice(0).forEach(node=>node.remove());
+        if(iconDock){iconObserver?.disconnect();iconObserver=null;restoreIconDisplay();iconDock.remove();iconDock=null;iconMode='';
+          if(settings)settings.open=oldSettingsOpen;if(highlightsFold)highlightsFold.open=oldHighlightsOpen;}
         return;
       }
-      if(compactHomes.size)return;
-      const grid=top.querySelector('.rc-toolbar>.rc-actions');if(!grid)return;
-      const sections=[
-       ['배치','layout','<path d="M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v5H3zM14 15h7v5h-7z"/>',['[data-rc-spacing-open]','[data-rc-fit-tools]','[data-rc-select-mode]','[data-rc-select-every]','[data-rc-compact-layout]','[data-rc-align-menu]']],
-       ['추가 · 확인','actions','<path d="M12 5v14M5 12h14"/><circle cx="12" cy="12" r="10"/>',['[data-rc-add-icon]','[data-rc-add-legend]','[data-rc-duplicate-check]','[data-rc-print]']]
-      ];
-      function stash(node,host){
-        if(!node||compactHomes.has(node))return;
-        const marker=document.createComment('tool original position');node.before(marker);compactHomes.set(node,marker);host.append(node);
+      if(iconDock)return;
+      oldSettingsOpen=!!settings?.open;oldHighlightsOpen=!!highlightsFold?.open;
+      iconDock=document.createElement('div');iconDock.className='rc-icon-tool-dock';
+      const main=document.createElement('div'),advanced=document.createElement('div');main.className='rc-icon-tool-main';advanced.className='rc-icon-tool-advanced';advanced.hidden=true;
+      const proxies=[];
+      const glyphs={
+        multi:'<rect x="3" y="4" width="12" height="12" rx="2"/><rect x="9" y="10" width="12" height="12" rx="2"/>',
+        align:'<path d="M3 3v18"/><rect x="7" y="5" width="14" height="5" rx="1"/><rect x="7" y="14" width="9" height="5" rx="1"/>',
+        undo:'<path d="m10 5-6 6 6 5M4 11h11a6 6 0 0 1 0 12" transform="translate(0 -2)"/>',
+        redo:'<path d="m14 5 6 6-6 5M20 11H9a6 6 0 0 0 0 12" transform="translate(0 -2)"/>',
+        more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+        all:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 12 3 3 7-7"/>',
+        size:'<rect x="7" y="7" width="10" height="10" rx="1"/><path d="M7 7 3 3v5M17 17l4 4v-5"/>',
+        gap:'<path d="M3 3v18M21 3v18M7 12h10m-7-3-3 3 3 3m4-6 3 3-3 3"/>',
+        layout:'<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
+        title:'<path d="M3 4h18M12 4v16M7 20h10"/>',add:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',
+        legend:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 8h7M10 12h7M10 16h7M6 8h1M6 12h1M6 16h1"/>',
+        bg:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="16" cy="8" r="2"/><path d="m5 19 6-7 4 4 3-3 3 3"/>',
+        duplicate:'<rect x="3" y="3" width="12" height="15" rx="2"/><rect x="9" y="7" width="12" height="14" rx="2"/><path d="m12 14 2 3 4-5"/>',
+        people:'<circle cx="9" cy="7" r="4"/><circle cx="18" cy="8" r="3"/><path d="M2 21v-3a7 7 0 0 1 14 0v3M17 14a5 5 0 0 1 5 5v2"/>',
+        draft:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 17 1-4 7-7 3 3-7 7-4 1"/>',
+        print:'<path d="M7 8V3h10v5M7 17H3V8h18v9h-4"/><rect x="7" y="14" width="10" height="7" rx="1"/><path d="M17 11h1"/>',
+        font:'<path d="m3 21 8-18 8 18M6 14h10M19 13l3 8"/>',paper:'<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 8h8M8 12h8M8 16h8"/>',
+        fit:'<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
+        setting:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/>'
+      };
+      const src=selector=>()=>root.querySelector(selector);
+      const valid=el=>!!el&&!el.hidden&&(iconNativeDisplay.has(el)?iconNativeDisplay.get(el)[0]!=='none':el.style.getPropertyValue('display')!=='none');
+      const choose=(...resolvers)=>()=>resolvers.map(get=>get()).find(valid)||null;
+      function showNative(mode,focusEl){
+        if(mode&&mode===iconMode){mode='';focusEl=null;}
+        iconMode=mode;restoreIconDisplay();
+        const skip=el=>hideIconNative(el);
+        const alignInControl=mode==='align'&&focusEl&&control?.contains(focusEl)&&!quick?.contains(focusEl);
+        if(mode!=='details'&&mode!=='size'&&!alignInControl)skip(control);
+        if(mode!=='details'&&mode!=='align'&&mode!=='paper')skip(quick);
+        if(mode!=='highlights')skip(highlightsFold);
+        if(mode==='size'){
+          if(settings)settings.open=true;
+          for(const node of control?.children||[])if(node!==settings)skip(node);
+          for(const node of settings?.querySelector('.rc-settings-content')?.children||[])if(!node.matches('.rc-bulk-size'))skip(node);
+        }else if(mode==='align'||mode==='paper'){
+          if(settings)settings.open=!!alignInControl&&settings.contains(focusEl);
+          if(alignInControl){for(const node of control?.children||[])if(node!==focusEl&&!node.contains(focusEl))skip(node);}
+          else{
+            const show=mode==='align'?'[data-rc-align-menu]':'.rc-print-options';
+            for(const node of quick?.children||[])if(!node.matches(show)&&!node.contains(focusEl))skip(node);
+          }
+        }else if(mode==='details'){if(settings)settings.open=true;}
+        else if(mode==='highlights'){highlightsFold.open=true;}
+        if(focusEl)requestAnimationFrame(()=>requestAnimationFrame(()=>{if(iconDock?.isConnected&&focusEl.isConnected){focusEl.scrollIntoView({block:'nearest'});focusEl.focus?.({preventScroll:true});}}));
+        sync();
       }
-      function wrap(title,kind,glyph){
-        const box=document.createElement(kind==='history'?'section':'details'),label=document.createElement(kind==='history'?'h5':'summary'),buttons=document.createElement('div');
-        box.className='rc-dock-group';box.dataset.dockGroup=kind;
-        label.className='rc-compact-caption';
-        label.innerHTML='<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+glyph+'</svg><span>'+title+'</span>';
-        buttons.className='rc-dock-grid';box.append(label,buttons);compactLabels.push(box);
-        return {box,buttons};
+      const align=src('[data-rc-align-menu]'),size=src('[data-rc-size-width]'),paper=src('[data-rc-print-orientation]');
+      const globalFont=src('[data-rc-font]'),cardFont=()=>inspector.querySelector('.rc-font-toggle,[data-rc-field="fontFamily"]');
+      const fitTarget=choose(src('[data-rc-fit-tools]'),align),gapTarget=choose(src('[data-rc-spacing-open]'),align);
+      const autoTarget=choose(src('[data-rc-fit-layout]'),src('[data-rc-tidy-relations]'),src('[data-rc-compact-layout]'),src('[data-rc-arrange]'));
+      function nativeClick(el){if(!valid(el)||el.disabled||busy)return;el.click();}
+      function alignOrFit(el){if(el===align())showNative('align',el);else nativeClick(el);}
+      function openFont(el){
+        if(globalFont()===el){const toggle=el.parentElement?.querySelector('.rc-font-toggle');showNative('details',toggle||el);return;}
+        if(!root.classList.contains('rc-ws-show-inspector')){root.classList.add('rc-ws-show-inspector');syncInspector();}
+        el.closest('details')?.setAttribute('open','');
+        requestAnimationFrame(()=>{const toggle=inspector.querySelector('.rc-font-toggle');(toggle||el).scrollIntoView?.({block:'nearest'});(toggle||el).focus?.();if(toggle)toggle.click();});
       }
-      const createRow=document.createElement('div');createRow.className='rc-inline-create';grid.prepend(createRow);compactLabels.push(createRow);
-      for(const sel of ['[data-rc-heading]','[data-rc-ai-start]']){
-        const btn=grid.querySelector(sel);if(!btn||btn.hidden)continue;
-        createStyles.set(btn,btn.getAttribute('style'));stash(btn,createRow);
-        for(const [k,v] of Object.entries({width:'55px','min-width':'50px','max-width':'60px',flex:'0 0 auto',height:'23px','min-height':'23px',padding:'1px 6px'}))btn.style.setProperty(k,v,'important');
-      }
-      if(!createRow.childElementCount)createRow.hidden=true;
-      for(const [title,kind,glyph,selectors] of sections){
-        const items=selectors.map(selector=>top.querySelector(selector)).filter(Boolean);
-        if(!items.length)continue;
-        const {box,buttons}=wrap(title,kind,glyph);grid.append(box);
-        if(kind==='layout'){
-          const line=document.createElement('div');line.className='rc-dock-layout-one';
-          const keys=['[data-rc-select-mode]','[data-rc-select-every]','[data-rc-align-menu]'];
-          for(const sel of keys){const el=items.find(node=>node.matches(sel));if(el)stash(el,line);}
-          if(line.childElementCount)buttons.prepend(line);
+      function sync(){
+        for(const {button,get,mode,always,label} of proxies){
+          const native=get?.();
+          const available=always||valid(native);
+          const disabled=!!busy||!available||!!native?.disabled;
+          if(button.dataset.iconTool==='layout'&&available&&native){const labelText=native===root.querySelector('[data-rc-tidy-relations]')?'배치 정리':native===root.querySelector('[data-rc-compact-layout]')?'1번 배치':'자동 배치';if(button.lastChild.textContent!==labelText){button.lastChild.textContent=labelText;button.setAttribute('aria-label',labelText);}}
+          if(button.disabled!==disabled)button.disabled=disabled;
+          const pressed=native?.getAttribute('aria-pressed');
+          const expanded=mode?String(iconMode===mode):native?.getAttribute('aria-expanded');
+          for(const [attr,value]of [['aria-pressed',pressed],['aria-expanded',expanded]])if(value==null){if(button.hasAttribute(attr))button.removeAttribute(attr);}else if(button.getAttribute(attr)!==value)button.setAttribute(attr,value);
+          if(button.title!==(available?(native?.title||label):label+' · 현재 화면에서 사용할 수 없음'))button.title=available?(native?.title||label):label+' · 현재 화면에서 사용할 수 없음';
         }
-        for(const button of items)stash(button,buttons);
       }
-      const quick=top.querySelector('.rc-quick-tools');
-      const history=quick?.querySelector('.rc-history-bar');
-      if(history){
-        const {box,buttons}=wrap('편집 기록','history','<path d="M4 12a8 8 0 1 0 2-5M4 5v7h7M12 8v5l3 2"/>');
-        quick.before(box);stash(history,buttons);
+      function tool(host,key,label,get,action,mode='',always=false){
+        const button=document.createElement('button');button.type='button';button.className='rc-icon-tool';button.dataset.iconTool=key;button.setAttribute('aria-label',label);
+        button.innerHTML='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+glyphs[key]+'</svg><span></span>';
+        button.lastChild.textContent=label;button.onclick=()=>{if(button.disabled||busy)return;const native=get?.();if(always||valid(native))(action||nativeClick)(native);sync();};
+        host.append(button);proxies.push({button,get,mode,always,label});return button;
       }
-      const advanced=document.createElement('details'),summary=document.createElement('summary'),inner=document.createElement('div');
-      advanced.className='rc-dock-advanced';summary.textContent='보기 · 세부 설정';inner.className='rc-dock-advanced-body';advanced.append(summary,inner);
-      const oldSettings=top.querySelector('.rc-more-tools');
-      const quickChildren=quick?[...quick.children]:[];
-      top.append(advanced);compactLabels.push(advanced);
-      if(oldSettings)stash(oldSettings,inner);
-      for(const el of quickChildren)stash(el,inner);
-      const row=document.createElement('div');row.className='rc-inline-advanced-actions';
-      const print=inner.querySelector('.rc-print-options');
-      const paper=top.querySelector('[data-rc-paper-open]');
-      const fitAction=top.querySelector('[data-rc-neaten]');
-      const arrangeAction=top.querySelector('[data-rc-fit-layout]');
-      if(paper)stash(paper,row);if(fitAction)stash(fitAction,row);if(arrangeAction)stash(arrangeAction,row);
-      if(row.childElementCount)inner.insertBefore(row,print||null);
-      if(highlightsFold.isConnected)stash(highlightsFold,inner);
-
+      tool(main,'multi','여러 선택',src('[data-rc-select-mode]'));
+      tool(main,'align','박스 맞춤',fitTarget,alignOrFit);
+      tool(main,'undo','되돌리기',src('[data-rc-undo]'));
+      tool(main,'redo','다시 하기',src('[data-rc-redo]'));
+      const more=tool(main,'more','더보기',null,()=>{advanced.hidden=!advanced.hidden;if(advanced.hidden)showNative('');more.setAttribute('aria-expanded',String(!advanced.hidden));},'',true);
+      more.setAttribute('aria-expanded','false');advanced.id='rc-icon-tools-'+rcId();more.setAttribute('aria-controls',advanced.id);
+      function group(title,items){const block=document.createElement('section'),heading=document.createElement('h5'),icons=document.createElement('div');heading.textContent=title;icons.className='rc-icon-tool-grid';block.append(heading,icons);advanced.append(block);for(const item of items)tool(icons,...item);}
+      group('배치·편집',[
+        ['all','전체 선택',src('[data-rc-select-every]')],['size','박스 크기',size,el=>showNative('size',el),'size'],
+        ['gap','간격',gapTarget,alignOrFit],['layout','자동 배치',autoTarget]
+      ]);
+      group('꾸미기',[
+        ['title','제목',src('[data-rc-heading]')],['add','아이콘',src('[data-rc-add-icon]')],
+        ['legend','범례',src('[data-rc-add-legend]')],['bg','배경',src('[data-rc-paper-open]')]
+      ]);
+      group('확인·출력',[
+        ['duplicate','중복 확인',src('[data-rc-duplicate-check]')],['people','주요 인물',()=>highlights?highlightsFold:null,()=>showNative('highlights',highlightsFold.querySelector('summary')),'highlights'],
+        ['draft','초안',src('[data-rc-ai-start]')],['print','인쇄',src('[data-rc-print]')]
+      ]);
+      group('설정',[
+        ['font','글꼴',choose(globalFont,cardFont),openFont],['paper','용지',paper,el=>showNative('paper',el),'paper'],
+        ['fit','화면 맞춤',()=>fit],['setting','세부 설정',()=>settings,()=>showNative('details',settings?.querySelector('summary')),'details']
+      ]);
+      // More has independent disclosure state, not a proxy to a legacy control.
+      proxies.splice(proxies.findIndex(p=>p.button===more),1);
+      iconDock.append(main,advanced);top.prepend(iconDock);showNative('');
+      iconObserver=new MutationObserver(records=>{if(records.some(r=>!iconDock?.contains(r.target)))sync();});
+      iconObserver.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['disabled','aria-pressed','aria-expanded','hidden','style','title']});
     }
     function verticalMenu(on){
       if(!on){
@@ -75991,4 +76088,36 @@ html body .rc-app .rc-native-review-visible [data-native-review-list]>li small{p
 html body .rc-app .rc-native-review-visible>details:not([hidden]){margin:3px 0;padding:4px 6px;border:0;border-radius:5px;background:transparent}
 html body .rc-app .rc-native-review-visible>details>summary{cursor:pointer;font-size:12px;font-weight:650;line-height:1.5}
 html body .rc-app .rc-native-review-visible .rc-native-review-hint,html body .rc-app .rc-native-review-visible [data-native-scan-info]>p{font-size:11px;color:var(--text-dim,#665774);font-weight:500;line-height:1.45}
+</style>
+
+<style id="rc-native-evidence-1222">
+html body .rc-app .rc-native-review-visible [data-native-review-list]:not([hidden]){max-height:480px;overflow:auto;gap:6px;margin:5px 0}
+html body .rc-app .rc-native-review-visible [data-native-review-list]>li.rc-native-link-heading{border:0;padding:5px 2px 0;font-size:13px;font-weight:750;color:var(--text,#392750)}
+html body .rc-app .rc-native-review-visible [data-native-review-list]>li.rc-native-link-row{padding:8px;border-radius:7px}
+html body .rc-app .rc-native-review-visible .rc-native-link-line label{display:flex;gap:7px;align-items:flex-start;font-size:13px;line-height:1.5}
+html body .rc-app .rc-native-review-visible .rc-native-link-line input{margin-top:3px;flex:none}
+html body .rc-app .rc-native-review-visible [data-native-review-list]>li small{padding:3px 0 0;font-size:12px;overflow-wrap:anywhere;white-space:normal}
+html body .rc-app .rc-native-review-visible .rc-native-link-actions{display:flex;gap:6px;justify-content:flex-end;margin-top:6px}
+html body .rc-app .rc-native-review-visible .rc-native-link-actions button:first-child{font-weight:750}
+html body .rc-app .rc-native-review-visible [data-native-hidden-cards] li{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+html body .rc-app .rc-native-review-visible [data-native-hidden-cards] li small{flex:0 0 100%;font-size:11px;line-height:1.4}
+</style>
+
+<style id="rc-icon-dock-1222-approved">
+@media screen and (min-width:1000px){
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-dock{width:100%!important;min-width:0!important;box-sizing:border-box!important;padding:0!important;margin:0!important;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-main,html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-grid{display:grid!important;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px!important;align-items:stretch!important;margin:0!important;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:2px!important;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool{display:flex!important;align-items:center!important;justify-content:center!important;flex-direction:column!important;gap:5px!important;width:100%!important;min-width:0!important;min-height:47px!important;height:auto!important;padding:5px 1px!important;margin:0!important;border:0!important;border-radius:7px!important;box-shadow:none!important;background:transparent!important;color:var(--text-main,#514463)!important;cursor:pointer;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool span{display:block!important;font-size:10px!important;line-height:1.25!important;font-weight:550!important;white-space:normal!important;word-break:keep-all!important;text-align:center!important;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool svg{flex:none!important;display:block!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool:not(:disabled):is(:hover,[aria-pressed=true],[aria-expanded=true]){background:var(--bg-side-2,#f0e9f8)!important;color:var(--accent,#735691)!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool:disabled{opacity:.38!important;cursor:default!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool:focus-visible{outline:2px solid var(--accent,#735691)!important;outline-offset:-2px;}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool[data-icon-tool=undo]{border-inline-start:1px solid var(--line,#e2dbea)!important;border-radius:0 7px 7px 0!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool[data-icon-tool=more]{color:var(--accent,#735691)!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-advanced{border-top:1px solid var(--line,#e2dbea)!important;padding-top:8px!important;margin-top:6px!important;display:grid!important;gap:8px!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-advanced[hidden]{display:none!important}
+ html body #rc-compact-tools#rc-compact-tools .rc-icon-tool-advanced h5{font-size:11px!important;line-height:1.3!important;color:var(--text-dim,#796d86)!important;margin:0 3px 3px!important;padding:0!important;font-weight:650!important}
+}
 </style>
