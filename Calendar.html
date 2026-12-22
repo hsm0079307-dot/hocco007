@@ -267,7 +267,8 @@ function context(date,entry){
  const values=entry.values,doc=values.manual_schedule_data_v1||{},key=date.slice(5).split('-').map(Number).join('-'),data=values.calendar_site_availability_v1||{},checks=values.calendar_checkmarks_v1||{};
  const past=CalendarLoungeDisplay.past(date),status=(kind,k,idx)=>{const v=checks[kind+'_'+k+'_'+idx];return ['scheduled','attended','noshow','canceled'].includes(v)?v:v===true?'attended':v===false&&past?'noshow':'scheduled';};
  const rows=kind=>Array.isArray(doc[kind.toUpperCase()+'_ROWS']?.[key])?doc[kind.toUpperCase()+'_ROWS'][key]:[];
- const events=kind=>rows(kind).map((raw,idx)=>({kind,key,idx,raw,time:raw[0]||'',site:kind==='gallery'?gallerySite(raw):raw[1]||'',manager:raw[kind==='gallery'?4:5]||'',name:raw[kind==='gallery'?2:3]||''})).filter(v=>status(kind,key,v.idx)!=='canceled');
+ const events=(kind,history=false)=>rows(kind).map((raw,idx)=>({kind,key,idx,raw,time:raw[0]||'',site:kind==='gallery'?gallerySite(raw):raw[1]||'',manager:raw[kind==='gallery'?4:5]||'',name:raw[kind==='gallery'?2:3]||''})).filter(v=>history||status(kind,key,v.idx)!=='canceled');
+ const booking=(kind,k,index)=>{const row=rows(kind)[index];if(!row||k!==key)return null;const v=kind==='gallery'?{time:row[0],spot:row[1],name:row[2],plus:row[3],manager:row[4],danji:row[5]||gallerySite(row),ho:row[6]}:{time:row[0],danji:row[1],ho:row[2],name:row[3],plus:row[4],manager:row[5],spot:row[6]};return {...v,memo:typeof values.person_memos_v1?.[kind+'_'+key+'_'+index]==='string'?values.person_memos_v1[kind+'_'+key+'_'+index]:'',moved:!!row[7]?.fieldflowChanged};};
  const visible=v=>{const x=checks[v.kind+'_'+key+'_'+v.idx];return x!==false&&x!=='noshow'&&x!=='canceled';};
  const hidden=kind=>['gallery','tour'].includes(kind)&&data['view-hidden:'+date+':'+kind]?.hidden===true;
  const closure=doc.GALLERY_CLOSED?.[key];
@@ -292,7 +293,7 @@ function context(date,entry){
   const cls=label==='마감'?'lounge-full-badge':label==='불가'?'lounge-blocked-label':'lounge-seat-remaining';
   return '<div class="fd-spread-slot lounge-number-slot lounge-seat-slot" data-lounge-time="'+e(slot.start)+'"><time>'+e(slot.start)+'</time><span class="fd-spread-values">'+(manager?CalendarLoungeDisplay.quantityHtml(slot.used):label?'<span class="'+cls+'">'+e(label)+'</span>':'')+'</span></div>';
  }
- return {date,data,events,status,visible,hidden,closure,block,groups,slotHtml};
+ return {date,data,events,status,booking,visible,hidden,closure,block,groups,slotHtml};
 }
 window.CalendarNextYearRead={state,context};
 window.addEventListener('calendar-access-changed',()=>{cache.clear();window.dispatchEvent(new Event('calendar-next-year-loaded'));});
@@ -9278,14 +9279,17 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     return '<div class="day-roster-filters" role="group" aria-label="'+esc(site)+' 시간대 선택">'+all+
       slots.map(({time,count:n})=>'<button type="button" data-roster-slot="'+esc(time)+'" aria-pressed="'+(slots.length===1)+'"><time>'+esc(time)+'</time><small>'+n.primary+'팀 · '+n.total+'명</small></button>').join('')+'</div>';
   }
-  function dayScheduleMarkup(date,events){
+  function dayScheduleMarkup(date,events,ctx=null){
     if(!events.length)return '<div class="fd-summary-empty">등록된 일정이 없습니다.</div>';
     const dayKey=(date.getMonth()+1)+'-'+date.getDate(),cards=new Map();
+    const status=event=>ctx?ctx.status(event.kind,dayKey,event.idx):rowStatus(event.kind,dayKey,event.idx);
+    const counts=event=>ctx?!['noshow','canceled'].includes(status(event)):calendarCountsReservation(event,dayKey);
+    const actual=events=>{if(!ctx)return calendarActualMarkup(dayKey,events);const attended=events.filter(event=>status(event)==='attended').length,pending=events.filter(event=>status(event)==='scheduled').length;return '<small class="ff-actual">'+(attended?'실제 확인 '+attended+'명'+(pending?' · 미확인 '+pending+'팀':''):pending?'실제 참석 미확인':'실제 확인 0명')+'</small>';};
     const closures=events.filter(event=>event.kind==='closed').map(event=>`<section class="day-compact-closure"><strong>${esc(event.site)} · 휴관</strong><p>${esc(event.name)}</p></section>`).join('');
     const canceled=[];
     for(const event of events){
       if(!['gallery','lounge','tour'].includes(event.kind))continue;
-      if(rowStatus(event.kind,dayKey,event.idx)==='canceled'){canceled.push(event);continue;}
+      if(status(event)==='canceled'){canceled.push(event);continue;}
       const site=String(event.site||'현장 미입력').trim(),id=JSON.stringify([site,event.kind]);
       if(!cards.has(id))cards.set(id,{site,kind:event.kind,slots:new Map()});
       const card=cards.get(id),time=dayRosterSlot(event),normalized=time;
@@ -9294,31 +9298,41 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     const siteOrder=site=>{const group=window.CalendarLoungePolicy?.groupForSite(site);return group==='1단지'?0:group==='14단지'?1:2;};
     const kindOrder={gallery:0,lounge:1,tour:2},labels={gallery:'갤러리',lounge:'라운지',tour:'투어'};
     const ordered=items=>{
-      if(!window.CalendarVisitorOrder)return items;
+      if(ctx||!window.CalendarVisitorOrder)return items;
       const rows=items.map(event=>{const row=document.createElement('tr');row.dataset.rowkey=event.kind+'_'+dayKey+'_'+event.idx;row.__visitorEvent=event;return row;});
       CalendarVisitorOrder.sortRows(rows);return rows.map(row=>row.__visitorEvent);
     };
-    const past=isPast(dayKey);
+    const past=ctx?CalendarLoungeDisplay.past(ctx.date):isPast(dayKey);
     return closures+[...cards.values()].sort((a,b)=>siteOrder(a.site)-siteOrder(b.site)||a.site.localeCompare(b.site,'ko')||kindOrder[a.kind]-kindOrder[b.kind]).map(card=>{
-      const slots=[...card.slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(slot=>({...slot,count:calendarAttendanceSummary(dayKey,slot.events.filter(event=>calendarCountsReservation(event,dayKey)))}));
+      const slots=[...card.slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(slot=>({...slot,count:calendarAttendanceSummary(dayKey,slot.events.filter(counts))}));
       return `<section class="day-compact-site" data-site="${esc(card.site)}" data-kind="${card.kind}"><header><h3>${esc(card.site)}</h3>${dayRosterFilters(slots,card.site)}<span>${calendarServiceIcon(card.kind)} ${labels[card.kind]}</span></header>${slots.map(slot=>{
         const n=slot.count;
-        return `<section class="day-compact-time" data-roster-time="${esc(slot.time)}"><h4><time>${esc(slot.time)}</time><span>${n.primary}팀 · <b>${n.total}명</b></span></h4>${calendarActualMarkup(dayKey,slot.events)}<details class="ff-slot-roster" ${past?'':'open'}><summary>명단 ${n.primary}팀</summary><div class="day-compact-list">${ordered(slot.events).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true})).join('')}</div></details></section>`;
+        return `<section class="day-compact-time" data-roster-time="${esc(slot.time)}"><h4><time>${esc(slot.time)}</time><span>${n.primary}팀 · <b>${n.total}명</b></span></h4>${actual(slot.events)}<details class="ff-slot-roster" ${past?'':'open'}><summary>명단 ${n.primary}팀</summary><div class="day-compact-list">${ordered(slot.events).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:true,dayRoster:true,yearContext:ctx})).join('')}</div></details></section>`;
       }).join('')}</section>`;
-    }).join('')+(canceled.length?`<details class="ff-canceled"><summary>취소 기록 ${canceled.length}건</summary>${ordered(canceled).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:window.CalendarAuthentication?.current()?.role!=='admin'})).join('')}</details>`:'');
+    }).join('')+(canceled.length?`<details class="ff-canceled"><summary>취소 기록 ${canceled.length}건</summary>${ordered(canceled).map(event=>CalendarBooking.card(event,dayKey,date,{readOnly:!!ctx||window.CalendarAuthentication?.current()?.role!=='admin',dayRoster:!!ctx,yearContext:ctx})).join('')}</details>`:'');
   }
 
-  function openDaySchedule(k){
-    const date=parseKey(k,viewDate.getFullYear()),events=rawEvents(k,true);
+  function openDaySchedule(k,previewDate=''){
+    const date=previewDate?new Date(previewDate+'T00:00:00'):parseKey(k,viewDate.getFullYear());
+    const cross=!!previewDate&&date.getFullYear()!==CalendarFoundation.year;
+    const snapshot=cross?CalendarNextYearRead.state(date.getFullYear()):null;
+    const ctx=cross?CalendarNextYearRead.context(previewDate,snapshot):null;
+    let events=cross?(ctx?['gallery','lounge','tour'].filter(kind=>({gallery:showGallery,tour:showTour,lounge:showLounge}[kind])).flatMap(kind=>ctx.events(kind,true).filter(event=>!siteFilter||calendarSiteMatches(event.site,siteFilter))):[]):rawEvents(k,true);
+    if(ctx&&showGallery&&ctx.closure&&(!siteFilter||calendarSiteMatches(GALLERY_DANJI,siteFilter)))events.unshift({kind:'closed',idx:-1,site:GALLERY_DANJI||'갤러리',name:ctx.closure,time:'휴관'});
+    const status=event=>ctx?ctx.status(event.kind,k,event.idx):rowStatus(event.kind,k,event.idx);
+    const totals=ctx?['gallery','lounge','tour'].map(kind=>({kind,...calendarAttendanceSummary(k,events.filter(event=>event.kind===kind&&!['noshow','canceled'].includes(status(event))))})).filter(n=>n.primary):cross?[]:calendarServiceAttendanceSummary(k,events);
+    const unavailable=cross&&!ctx;
+    const message=snapshot?.status==='loading'?'일정 불러오는 중…':snapshot?.status==='auth'?'일정을 조회하려면 입장해 주세요.':'일정 조회 실패. 잠시 후 다시 눌러 주세요.';
     let dialog=document.getElementById('fdDaySchedulePopup');
     if(!dialog){
       dialog=document.createElement('dialog');dialog.id='fdDaySchedulePopup';dialog.className='fd-summary-dialog';
       dialog.setAttribute('aria-labelledby','fdDayScheduleTitle');
       dialog.addEventListener('click',event=>{if(event.target===dialog)dialog.close();});
-      dialog.addEventListener('close',()=>q('#fdDays .fd-day.selected')?.focus({preventScroll:true}));
+      dialog.addEventListener('close',()=>{const shown=dialog.dataset.previewDate;delete dialog.dataset.previewDate;const clicked=shown?q('#fdDays .fd-day[data-calendar-date="'+shown+'"]'):null; (clicked||q('#fdDays .fd-day.selected'))?.focus({preventScroll:true});});
       document.body.appendChild(dialog);
     }
-    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${calendarServiceAttendanceSummary(k,events).map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${events.filter(event=>event.kind!=='closed'&&rowStatus(event.kind,k,event.idx)!=='canceled').length}건</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${dayScheduleMarkup(date,events)}</div>`;
+    if(cross)dialog.dataset.previewDate=previewDate;else delete dialog.dataset.previewDate;
+    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${cross?date.getFullYear()+'년 ':''}${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${totals.map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${unavailable?'':events.filter(event=>event.kind!=='closed'&&status(event)!=='canceled').length+'건'}</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${unavailable?'<div class="fd-summary-empty" role="status">'+esc(message)+'</div>':dayScheduleMarkup(date,events,ctx)}</div>`;
     const roster=dialog.querySelector('#fdDayRosterBody');
     roster.addEventListener('click',event=>{
       const button=event.target.closest('button[data-roster-slot]');if(!button)return;
@@ -9416,7 +9430,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       if(!day||day.disabled||window.calendarDatePaintActive?.()&&day.dataset.crossYear!=='true')return;
       const k=day.dataset.availabilityKey,date=day.dataset.calendarDate;
       event.preventDefault();event.stopImmediatePropagation();
-      if(date&&Number(date.slice(0,4))!==CalendarFoundation.year){CalendarFoundation.navigateYear(date);return;}
+      if(date&&Number(date.slice(0,4))!==CalendarFoundation.year){openDaySchedule(k,date);return;}
       select(k);
       openDaySchedule(k);
     },true);
@@ -9444,7 +9458,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     render();
   }
   window.addEventListener('calendar-data-applied',refreshSharedSchedule);
-  window.addEventListener('calendar-next-year-loaded',()=>{if(app&&desktop())renderCalendar();});
+  window.addEventListener('calendar-next-year-loaded',()=>{if(app&&desktop()){renderCalendar();const dialog=q('#fdDaySchedulePopup[open]'),date=dialog?.dataset.previewDate;if(date){const [y,m,d]=date.split('-').map(Number);if(y!==CalendarFoundation.year)openDaySchedule(m+'-'+d,date);}}});
   window.addEventListener('focus',()=>{if(app&&desktop()&&viewDate?.getMonth()===11&&nextWeekPreferences[nextWeekInfo().id]?.length)renderCalendar();});
 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,50));else setTimeout(init,50);
@@ -11656,21 +11670,21 @@ html.calendar-unlocked #lockScreen{display:none!important;}
   window.addEntryFlow=kind=>show(kind,previewKey);
   window.editEntryFlow=(kind,key,index)=>show(kind,key,Number(index));
   function card(event,key,date,options={}){
-    const kind=event.kind,hasRecord=['gallery','tour','lounge'].includes(kind),editable=hasRecord&&!options.readOnly,v=hasRecord?read(kind,key,event.idx):null;
+    const kind=event.kind,hasRecord=['gallery','tour','lounge'].includes(kind),ctx=options.yearContext,editable=hasRecord&&!options.readOnly&&!ctx,v=hasRecord?(ctx?ctx.booking(kind,key,event.idx):read(kind,key,event.idx)):null;
     const label=calendarServiceLabel(kind);
     const memo=(date||options.showMemo)?v?.memo||'':'';
     const sub=v?[value(v.ho),value(v.plus)?'동반 '+v.plus:'',value(v.spot),value(v.manager)?'담당 '+v.manager:''].filter(Boolean):[event.meta||''];
     const attrs=editable?` data-booking-kind="${kind}" data-booking-key="${escape(key)}" data-booking-index="${event.idx}" title="더블클릭하여 일정 수정"`:'';
     if(options.dayRoster){
       const extra=parseCompanionCount(v?.plus),head=1+extra,companion=extra?String(value(v?.plus)).replace(/(\d)\s*명\s*\(/g,'$1명 ('):'';
-      const attendance=rowStatus(kind,key,event.idx),statusBadge=calendarBookingStatusMarkup(kind,key,event.idx);
+      const attendance=ctx?ctx.status(kind,key,event.idx):rowStatus(kind,key,event.idx),statusBadge=ctx?(['canceled','noshow'].includes(attendance)?'<span class="calendar-reservation-status" data-status="'+attendance+'">'+(attendance==='canceled'?'취소':'불참')+'</span>':v?.moved?'<span class="calendar-reservation-status" data-status="changed">변경</span>':''):calendarBookingStatusMarkup(kind,key,event.idx);
       const method=String(value(v?.spot)||'—'),manager=String(value(v?.manager)||'미지정');
       const field=(label,text)=>`<div><dt>${escape(label)}</dt><dd>${escape(value(text)||'—')}</dd></div>`;
-      const memoId=memo?window.CalendarMemoReader?.identity(kind,key,v):'';
+      const memoId=memo&&!ctx?window.CalendarMemoReader?.identity(kind,key,v):'';
       return `<details class="day-compact-visitor" data-visitor-kind="${kind}" data-visitor-index="${event.idx}" data-attendance="${attendance}">
         <summary><b class="day-compact-name">${escape(event.name)}</b><span class="day-compact-meta"><span class="day-compact-method">${escape(method)}</span> <span class="day-compact-manager">담당 ${escape(manager)}</span></span><span class="day-compact-count">${['noshow','canceled'].includes(attendance)?statusBadge:`<b>${head}명</b>${extra?`<small>동반 ${extra}명</small>`:''}${statusBadge}`}</span><span class="day-compact-chevron" aria-hidden="true">›</span></summary>
         <div class="day-compact-detail"><dl>${field('동호수',v?.ho)}${field('담당',v?.manager)}${field('방법',v?.spot)}${field('동반',companion)}</dl>
-          ${memo?`<section class="day-compact-note" data-memo-id="${escape(memoId||'')}"><h5>메모·비고</h5><div class="calendar-memo-copy">${CalendarLoungeDisplay.memoHtml(memo)}</div></section>`:''}
+          ${memo?`<section class="day-compact-note"${ctx?'':' data-memo-id="'+escape(memoId||'')+'"'}><h5>메모·비고</h5><div class="calendar-memo-copy">${CalendarLoungeDisplay.memoHtml(memo)}</div></section>`:''}
         </div>
       </details>`;
     }
