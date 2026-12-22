@@ -24066,6 +24066,44 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(list.length>max)box.append(h('small','rq-limits','그림은 '+max+'명까지 표시돼요. 나머지 연결은 아래에서 볼 수 있어요.'));
   return box;
  }
+ function relationTable(edges,root=null){
+  const box=h('section','rq-relation-table'),bar=h('header','rq-rel-head'),counts=new Map();
+  for(const edge of edges)counts.set(edge.type,(counts.get(edge.type)||0)+1);
+  const peers=new Set(edges.flatMap(e=>[e.a.key,e.b.key]));if(root)peers.delete(root.key);
+  bar.append(h('strong','',root?who(root):'등록 관계'),h('span','',peers.size+'명 · '+edges.length+'건'));box.append(bar);
+  const filters=h('div','rq-rel-filters'),rows=h('div','rq-rel-rows');let selected='전체',limit=20;
+  for(const t of ['전체','친분','가족','소개']){
+   if(t!=='전체'&&!counts.has(t))continue;
+   const b=button(t+' '+(t==='전체'?edges.length:counts.get(t)),'rq-rel-chip');b.setAttribute('aria-pressed',String(t===selected));
+   b.onclick=()=>{if(!allowed()||!section.isConnected)return;selected=t;limit=20;for(const x of filters.children)x.setAttribute('aria-pressed',String(x===b));paint();};filters.append(b);
+  }
+  box.append(filters,rows);
+  function personCell(p){const cell=h('span','rq-rel-person');cell.append(h('strong','',p.name),h('small','',p.unit?unitLabel(p.unit):'동·호수 미등록'));return cell;}
+  function paint(){
+   const list=edges.filter(e=>selected==='전체'||e.type===selected),single=!!root&&list.every(e=>e.a.key===root.key||e.b.key===root.key);
+   const table=h('table','rq-rel-grid'),head=h('thead'),header=h('tr');for(const v of [single?'연결 인물':'인물',...(single?[]:['연결 인물']),'관계','근거'])header.append(h('th','',v));head.append(header);
+   const tbody=h('tbody');table.append(head,tbody);
+   for(const e of list.slice(0,limit)){
+    const tr=h('tr'),a=single?(e.a.key===root.key?e.b:e.a):e.a,cell=h('td');cell.append(personCell(a));tr.append(cell);
+    if(!single){const c=h('td');c.append(personCell(e.b));tr.append(c);}
+    const type=h('td'),badge=h('span','rq-rel-badge',e.type);badge.dataset.type=e.type;type.append(badge);tr.append(type);
+    const proof=h('td'),detail=h('details','rq-rel-proof'),sum=h('summary','',[e.evidence?.date||'',e.evidence?.source?'근거':'등록'].filter(Boolean).join(' · '));
+    detail.append(sum,h('small','',[e.evidence?.source||'기존 관계도 등록',safeQuote(e.evidence?.text)].filter(Boolean).join(' · ')));proof.append(detail);tr.append(proof);tbody.append(tr);
+   }
+   rows.replaceChildren(table);
+   if(list.length>limit){const more=button('다음 '+Math.min(20,list.length-limit)+'건 보기 · '+(list.length-limit)+'건 남음','rq-suggest');more.onclick=()=>{if(!allowed()||!section.isConnected)return;limit+=20;paint();};rows.append(more);}
+  }
+  paint();return box;
+ }
+ function relationDisplay(edges,root=null,preferGraph=false,path=false,ordered=[]){
+  const host=h('div','rq-rel-display');if(!edges.length)return host;
+  const nodes=[...new Map(edges.flatMap(e=>[[e.a.key,e.a],[e.b.key,e.b]])).values()];
+  const people=ordered.length?ordered:root?[root,...nodes.filter(p=>p.key!==root.key)]:nodes;
+  const chart=fold('관계도 보기',[visual(people,edges,path)]);chart.open=preferGraph;
+  const table=relationTable(edges,root);
+  if(preferGraph)host.append(chart,table);else host.append(table,chart);
+  return host;
+ }
  const title=(t)=>h('h4','rq-heading',t);
  function fold(label,children){
   const details=h('details','rq-fold'),summary=h('summary','',label);
@@ -24456,7 +24494,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   if(result.mode==='membership'){drawMembership(result);return;}
   const {people,edges,mode}=result, linked=[...new Map(edges.flatMap(e=>[[e.a.key,e.a],[e.b.key,e.b]])).values()];
   if(mode==='filter'&&!people.length)results.append(paragraph(result.checkState==='unavailable'?'자료 미연결 · 이 현장에 검색할 명부·관계도 자료가 없어요.':result.calendarError?'확인 불가 · 캘린더까지 확인하지 못했어요.':'확인 0명 · 연결된 기록에서 조건을 모두 충족한 사람이 없어요.'));
-  if(edges.length)results.append(visual(mode==='path'?people:linked,edges,mode==='path'));
+  if(edges.length)results.append(relationDisplay(edges,mode==='person'?people[0]:null,mode==='path'||mode==='filter',mode==='path',mode==='path'?people:[]));
   else if(people.length)results.append(paragraph(mode==='person'?who(people[0])+'의 확인된 연결을 찾지 못했어요.':people.length+'명이 조건에 맞지만, 서로 연결된 기록은 없어요.'));
   results.append(title('왜 이렇게 나왔나요?'));
   if(mode==='filter'){
@@ -25918,7 +25956,13 @@ function rqJudgeCandidate(records,ledger,today){
     chart:place===site?chartProvider():place.personRelationshipChart||{},period:interval.period,today,mask:maskRecord});
   });
   const label=scope.length===1?scope[0].name:'조회 가능한 현장 '+scope.length+'곳';
-  if(!records.total&&query.kind!=='모임')return false;
+  let relationResult=null;
+  if(scope.length===1&&!interval.period&&query.kind==='개인 관계'&&/^[가-힣]{2,4}$/.test(query.target)){
+   const place=scope[0],type=/친분|친하|지인/.test(q)?'친분':/가족/.test(q)?'가족':/소개/.test(q)?'소개':'';
+   relationResult=rcQuestionEngine([query.target,type,'관계'].filter(Boolean).join(' '),{siteName:place.name,today,chart:place===site?chartProvider():place.personRelationshipChart||{},stats:smExcel(place)||{},roster:place.ownerRoster,rows:[],name:rcJournalName,match:rcJournalMatcher,nodeId:rcIdentityId});
+   if(relationResult.checkState==='ambiguous'){draw(relationResult);return true;}
+  }
+  if(!records.total&&query.kind!=='모임'&&!relationResult?.edges?.length)return false;
   const ctl=new AbortController(),deadline=setTimeout(()=>ctl.abort(),42000);
   rqController=ctl;
   const active=()=>request===turn&&live(identity)&&!section.hidden;
@@ -25926,12 +25970,22 @@ function rqJudgeCandidate(records,ledger,today){
    if(!active())return;
    results.replaceChildren(title(label+' · '+query.target+(query.kind==='모임'?' 멤버':' 관련 답변')));
    if(records.failed)results.append(h('small','rq-fine','자료를 읽지 못한 현장 '+records.failed+'곳은 이 결과에서 제외됐어요.'));
-   if(!records.total){results.append(paragraph('조회한 명부·관계도·일지에서 소속이나 관련 언급을 확인하지 못했어요. 실제 멤버가 없다는 뜻은 아니에요.'));return;}
+   if(!records.total&&!relationResult?.edges?.length){results.append(paragraph('조회한 명부·관계도·일지에서 소속이나 관련 언급을 확인하지 못했어요. 실제 멤버가 없다는 뜻은 아니에요.'));return;}
    if(query.kind==='모임'){
     results.append(paragraph(records.confirmed.length?'소속이 기록된 사람: '+records.confirmed.map(x=>x.site+' '+x.names.join(', ')).join(' · '):'확인된 멤버 명단은 없지만, 관련 기록은 찾았어요. 아래 언급을 멤버로 단정하진 않았어요.'));
    }else if(query.kind==='개인 관계'){
-    const links=records.items.filter(r=>r.proof==='관계도 등록');
-    results.append(paragraph(links.length?'관계도에서 확인된 연결: '+[...new Set(links.map(r=>r.subject))].slice(0,5).join(', '):'등록된 관계는 확인하지 못했어요. 일지와 명부에 나온 내용만 아래에 따로 표시했어요.'));
+    if(relationResult?.edges?.length)results.append(relationDisplay(relationResult.edges,relationResult.people[0],/그림|계보도|관계도/.test(q)));
+    else results.append(paragraph('등록된 관계를 확정하지 못했어요. 일지와 명부에 나온 내용은 아래에 별도로 표시했어요.'));
+   }
+   if(query.kind==='개인 관계'&&relationResult?.mode==='person'){
+    const note=h('ul','rq-people');
+    for(const r of records.items.filter(x=>x.kind!=='관계도')){
+     const row=h('li');row.append(h('strong','',[r.kind,r.day,r.subject,r.owner,r.proof||'관련 언급'].filter(Boolean).join(' · ')),h('small','',r.text));note.append(row);
+    }
+    if(note.childElementCount)results.append(fold('관련 상담일지·명부 보기 (친분 확정 근거와 별도)',[note]));
+    if(waiting)results.append(h('small','rq-fine','PC AI가 관련 기록을 확인 중이에요.'));
+    else if(review?.answer)results.append(fold('PC AI 참고 해석',[paragraph(review.answer)]));
+    return;
    }
    if(waiting)results.append(h('small','rq-fine','PC AI가 찾은 근거를 읽고 답을 확인 중이에요.'));
    else if(review){
@@ -25966,13 +26020,7 @@ function rqJudgeCandidate(records,ledger,today){
   if(found.checkState==='ambiguous'){draw(found);return true;}
   results.replaceChildren(title(site.name+' · '+target+' 관련 인물'));
   if(found.edges?.length){
-   results.append(paragraph('관계도에서 확인된 연결 '+found.edges.length+'건'));
-   const list=h('ul','rq-people');
-   for(const e of found.edges){
-    const line=h('li');line.append(h('strong','',evidenceText(e)));
-    if(e.evidence.text)line.append(h('small','',safeQuote(e.evidence.text)));
-    list.append(line);
-   }results.append(list);
+   results.append(relationDisplay(found.edges,found.people[0],/그림|계보도|관계도/.test(q)));
   }else results.append(paragraph('관계도에서 확인된 연결을 찾지 못했어요. 관계가 없다는 뜻은 아니에요.'));
   const seen=new Set(), rows=[];
   for(const r of rcReportRows(site)){
@@ -25989,10 +26037,9 @@ function rqJudgeCandidate(records,ledger,today){
    seen.add(key);if(rows.length<12)rows.push({day,person,excerpt,author:r.author||r.manager||''});
   }
   if(rows.length){
-   results.append(paragraph('상담일지에 이름이 나온 기록 '+seen.size+'건. 아래 일지만으로 친분이나 소개를 확정할 수는 없어요.'));
    const list=h('ul','rq-people');
    for(const r of rows){const item=h('li');item.append(h('strong','',maskRecord([r.day,r.person?'일지 대상 '+r.person:'',r.author?'작성 '+r.author:''].filter(Boolean).join(' · '))),h('small','',r.excerpt));list.append(item);}
-   results.append(list);
+   results.append(fold('상담일지 언급 '+seen.size+'건 · 관계 미확정',[list]));
    if(seen.size>rows.length)results.append(h('small','rq-fine','최근 '+rows.length+'건 표시'));
   }else results.append(h('small','rq-fine','상담일지에서 이 이름을 확인하지 못했어요.'));
   return true;
@@ -26031,22 +26078,8 @@ function rqJudgeCandidate(records,ledger,today){
      for(const [key,peers] of [...neighbors].sort((a,b)=>b[1].size-a[1].size).slice(0,3))results.append(paragraph(who(people.get(key))+' · 등록된 연결 '+peers.size+'명'));
      results.append(h('small','rq-fine','등록된 연결 수 기준이며, 영향력이나 친밀도를 뜻하지 않아요.'));
     }
-    if(plan.mode==='그림'){
-     const shown=subset.slice(0,18);
-     results.append(visual([...new Map(shown.flatMap(e=>[[e.a.key,e.a],[e.b.key,e.b]])).values()],shown,false));
-     if(subset.length>shown.length)results.append(h('small','rq-fine','그림은 처음 '+shown.length+'건만 표시했어요. 아래 목록에서 전체를 볼 수 있어요.'));
-    }
-    const list=h('ul','rq-people');results.append(list);
-    let at=0;
-    const add=()=>{
-     if(!active())return;
-     list.querySelector('.rq-relation-more')?.remove();
-     for(const e of subset.slice(at,at+12)){
-      const row=h('li');row.append(h('strong','',evidenceText(e)),h('small','',safeQuote(e.evidence.text)||'연결된 일지 인용 없음'));list.append(row);
-     }
-     at+=12;
-     if(at<subset.length){const row=h('li','rq-relation-more'),b=button('다음 연결 보기 · '+(subset.length-at)+'건 남음','rq-suggest');b.onclick=add;row.append(b);list.append(row);}
-    };add();
+    results.append(relationDisplay(subset,null,plan.mode==='그림'));
+
    }
    if(!waiting&&(!subset.length||plan.mode==='근거'||/일지|근거|기록/.test(q))){
     const {out,total}=rqRelJournal(rcReportRows(site),plan.type,today,maskRecord);
@@ -75611,4 +75644,29 @@ html body .rc-assist-dialog .rq-site-panel .rq-controls button{font-size:13px!im
  .rc-assist-dialog .rq-controls .rq-buttons .rq-suggest{padding-inline:2px;word-break:keep-all;height:100%}
 }
 
+</style>
+
+<style id="rq-relationship-table-1222">
+:is(#detailBody,.rq-scope) .rq-rel-display{display:grid;gap:10px;min-width:0;margin:8px 0}
+:is(#detailBody,.rq-scope) .rq-relation-table{min-width:0;border:1px solid #ded6e7;border-radius:12px;overflow:hidden;background:var(--card,#fff)}
+:is(#detailBody,.rq-scope) .rq-rel-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;background:#f5f1fa;color:#443354;flex-wrap:wrap}
+:is(#detailBody,.rq-scope) .rq-rel-head strong{font-size:15px;font-weight:750}
+:is(#detailBody,.rq-scope) .rq-rel-head span{font-size:12px;color:#655771;font-weight:650}
+:is(#detailBody,.rq-scope) .rq-rel-filters{display:flex;gap:6px;padding:9px 10px;flex-wrap:wrap}
+:is(#detailBody,.rq-scope) .rq-rel-chip{border:1px solid #ddd3e8;border-radius:7px;padding:6px 9px;color:#59446c;background:#fff;font-size:12px;cursor:pointer}
+:is(#detailBody,.rq-scope) .rq-rel-chip[aria-pressed=true]{background:#715195;color:white;border-color:#715195}
+:is(#detailBody,.rq-scope) .rq-rel-rows{padding:0 10px 10px;min-width:0}
+:is(#detailBody,.rq-scope) .rq-rel-grid{width:100%;border-collapse:collapse;table-layout:auto;font-size:13px;text-align:left}
+:is(#detailBody,.rq-scope) .rq-rel-grid th{font-size:12px;color:#74667c;background:#f6f4f8;font-weight:650;white-space:nowrap}
+:is(#detailBody,.rq-scope) .rq-rel-grid :is(th,td){vertical-align:top;padding:9px 6px;border-bottom:1px solid #eee9f1;overflow-wrap:anywhere;text-align:left}
+:is(#detailBody,.rq-scope) .rq-rel-person{display:grid;gap:3px;min-width:0}
+:is(#detailBody,.rq-scope) .rq-rel-person strong{font-weight:750;color:var(--text-main,#31283b);font-size:14px}
+:is(#detailBody,.rq-scope) .rq-rel-person small,:is(#detailBody,.rq-scope) .rq-rel-proof small{font-size:11px;line-height:1.45;color:#72677b}
+:is(#detailBody,.rq-scope) .rq-rel-badge{display:inline-block;padding:3px 6px;border-radius:5px;white-space:nowrap;font-weight:650;font-size:12px;background:#efebf5;color:#59446c}
+:is(#detailBody,.rq-scope) .rq-rel-badge[data-type="친분"]{background:#e7f3f0;color:#286f67}
+:is(#detailBody,.rq-scope) .rq-rel-badge[data-type="가족"]{background:#e8edf7;color:#263c60}
+:is(#detailBody,.rq-scope) .rq-rel-badge[data-type="소개"]{background:#fff0e4;color:#a74f19}
+:is(#detailBody,.rq-scope) .rq-rel-proof summary{font-size:12px;cursor:pointer;color:#695086}
+:is(#detailBody,.rq-scope) .rq-rel-proof small{display:block;padding-top:5px;white-space:normal}
+@media(max-width:600px){:is(#detailBody,.rq-scope) .rq-rel-grid :is(th,td){padding:8px 4px;font-size:11px}:is(#detailBody,.rq-scope) .rq-rel-person strong{font-size:13px}:is(#detailBody,.rq-scope) .rq-rel-rows{padding:0 6px 7px}}
 </style>
