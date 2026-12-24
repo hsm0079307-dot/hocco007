@@ -3851,6 +3851,7 @@ function openPreview(key){
 // ---- 공용 입력 폼 (prompt/confirm 대신 페이지 내 폼 사용) ----
 let formCallback = null;
 function openForm(title, fields, callback){
+  document.getElementById("formOverlay").__calendarAgendaReturn=null;
   document.getElementById("formTitle").textContent = title;
   if(typeof matchMedia==='function'&&matchMedia('(min-width:761px)').matches){
     const close=document.querySelector('#formOverlay .close');
@@ -3879,8 +3880,20 @@ function openForm(title, fields, callback){
   if(firstInput) setTimeout(()=>firstInput.focus(), 50);
 }
 function closeFormOverlay(){
-  document.getElementById("formOverlay").classList.remove("on");
+  const overlay=document.getElementById("formOverlay"),origin=overlay.__calendarAgendaReturn;
+  overlay.__calendarAgendaReturn=null;
+  overlay.classList.remove("on");
   formCallback = null;
+  if(origin){
+    // Mobile agenda is rebuilt asynchronously after save/cancel; restore its reading position.
+    setTimeout(()=>{
+      if(overlay.classList.contains('on')||Number(window.CalendarFoundation?.year)!==origin.year||currentDateKey!==origin.key)return;
+      document.body.classList.remove('pro-sheet-open');
+      const main=document.querySelector('#proCalendarApp .pro-main');
+      if(main)main.scrollTop=origin.mainScroll||0;
+      window.scrollTo(0,origin.scrollY||0);
+    },85);
+  }
 }
 // Input dialogs close only with their close or save button; dragging outside must not discard a draft.
 function submitForm(){
@@ -8713,6 +8726,22 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       return '<button type="button" class="pro-v27-slot-jump" data-slot-index="'+i+'"><time>'+esc(g.time)+'</time><span class="pro-v27-slot-site">'+esc(g.site)+'<small>'+esc(calendarServiceLabel(g.kind))+'</small></span><strong>예약 '+n.total+'명<small>'+n.primary+'팀 · 동반 '+n.companions+'명</small></strong>'+(g.stats.actualText?'<span class="pro-v27-slot-actual">'+esc(g.stats.actualText)+'</span>':'')+'</button>';
     }).join('')+'</div></section>';
   }
+  function openAgendaReservation(k,record,reference,year){
+    if(!record||!['gallery','lounge','tour'].includes(record.kind)||!Number.isInteger(record.idx)||record.idx<0)return;
+    const raw=calendarServiceStore(record.kind)[k]?.[record.idx];
+    // The agenda is sorted by session, but idx always points to the original record.
+    // A background sync may reorder records; reject stale taps rather than editing another visitor.
+    if(Number(CalendarFoundation.year)!==year||!raw||JSON.stringify(raw)!==reference||rowStatus(record.kind,k,record.idx)==='canceled'){
+      alert('일정이 변경되었습니다. 갱신된 회차별 명단에서 다시 선택해 주세요.');window.CalendarAdapter?.refresh();return;
+    }
+    document.body.classList.remove('pro-sheet-open');
+    const returnTo={key:k,year,scrollY:window.scrollY||0,mainScroll:document.querySelector('#proCalendarApp .pro-main')?.scrollTop||0};
+    if(window.CalendarAuthentication?.current()?.role==='admin'){
+      window.editEntryFlow?.(record.kind,k,record.idx,{agendaReturn:returnTo});
+    }else{
+      window.CalendarReservationSearch?.openAgenda?.(record.kind,k,record.idx,reference,year);
+    }
+  }
   function renderAgenda(){
     const box=ensureAgenda();if(!box)return;const k=selectedKey();if(!k)return;const d=selectedDate(), rows=rowsFor(k), isToday=sameDay(d,CalendarFoundation.today()), ups=rows.length?[]:upcoming(d,3);
     const closed=typeof GALLERY_CLOSED!=='undefined'?GALLERY_CLOSED[k]:'';
@@ -8733,7 +8762,13 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       const target=q('.pro-time-group[data-mobile-slot-index="'+b.dataset.slotIndex+'"]',box);
       target?.scrollIntoView({block:'start',behavior:'smooth'});
     });
-    qa('.pro-v27-agenda-row',box).forEach(b=>b.onclick=()=>window.openPreview?.(k,b.dataset.serviceKind));
+    const listed=slotGroups.flatMap(g=>g.visitors),year=Number(CalendarFoundation.year);
+    qa('.pro-v27-agenda-row',box).forEach((b,i)=>{
+      const record=listed[i];if(!record)return;
+      b.dataset.bookingIndex=String(record.idx);
+      const reference=JSON.stringify(calendarServiceStore(record.kind)[k]?.[record.idx]??null);
+      b.onclick=()=>openAgendaReservation(k,record,reference,year);
+    });
     qa('.pro-v27-up-row',box).forEach(b=>b.onclick=()=>{const key=b.dataset.key,day=q(`.pro-day[data-key="${CSS.escape(key)}"]`);if(day){day.click();window.openPreview?.(key,b.dataset.serviceKind)}else{try{const [m]=key.split('-').map(Number),base=d;let y=base.getFullYear();if(m<base.getMonth()+1)y++;const s=q('#rangeStart'),e=q('#rangeEnd');if(s)s.value=`${y}-${String(m).padStart(2,'0')}-01`;if(e)e.value=`${y}-${String(m).padStart(2,'0')}-${String(new Date(y,m,0).getDate()).padStart(2,'0')}`;if(typeof applyRange==='function')applyRange();setTimeout(()=>{q(`.pro-day[data-key="${CSS.escape(key)}"]`)?.click();window.openPreview?.(key,b.dataset.serviceKind)},100)}catch(err){}}});
   }
   function refresh(){if(!mobile()||busy)return;busy=true;try{decorateDays();renderAgenda()}finally{busy=false}}
@@ -10704,10 +10739,10 @@ html body #freshDesktopApp #fdWeekPanel .is-empty .chart-bar-wrap{visibility:hid
    const content=document.createElement('div');content.className='cbsearch-body';box.append(content);
    return {box,content,close};
  }
- function details(hit,returned){
+ function details(hit,returned,closeLabel='검색 결과로'){
    const value=verify(hit);
    const {box,content,close}=showDialog('calendarExactBooking',value?.canceled?'취소된 예약':'예약 상세');
-   close.textContent='검색 결과로';
+   close.textContent=closeLabel;
    box.addEventListener('close',returned,{once:true});
    if(!value){
      appendText(content,'p','일정이 변경됐어요. 다시 검색해 주세요.','cbsearch-empty');
@@ -10820,7 +10855,14 @@ html body #freshDesktopApp #fdWeekPanel .is-empty .chart-bar-wrap{visibility:hid
    const button=document.createElement('button');button.id='calendarMobileSearchBtn';button.type='button';button.setAttribute('aria-label','일정 검색');button.innerHTML=searchIcon;button.title='일정 검색';button.onclick=openMobile;
    manage.before(button);
  }
- window.CalendarReservationSearch={render};
+ function openAgenda(kind,k,index,reference,year){
+   const raw=calendarServiceStore(kind)[k]?.[index],date=validDate(year,k);
+   if(Number(CalendarFoundation.year)!==year||!date||!raw||JSON.stringify(raw)!==reference){alert('일정이 변경되었습니다. 명단을 다시 확인해 주세요.');window.CalendarAdapter?.refresh();return;}
+   const value=readBooking(kind,k,index,true);
+   if(!value)return;
+   details({kind,k,i:index,year,date,value,ref:identity(value)},()=>{},'회차별 이용 현황');
+ }
+ window.CalendarReservationSearch={render,openAgenda};
  let queued=false;
  const schedule=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;mount()});};
  new MutationObserver(schedule).observe(el('appRoot')||document.body,{childList:true,subtree:true});
@@ -11563,7 +11605,7 @@ html.calendar-unlocked #lockScreen{display:none!important;}
       {id:'memo',label:'메모 · 비고',value:v.memo||'',placeholder:'방문 시 참고할 내용을 적어주세요.',multiline:true}
     ];
   }
-  function show(kind,key,index,draft=null){
+  function show(kind,key,index,draft=null,options=null){
     if(!key||!['gallery','tour','lounge'].includes(kind))return;
     const editing=Number.isInteger(index),store=calendarServiceStore(kind);
     const current=editing?read(kind,key,index):{danji:new URLSearchParams(location.search).get('site')||(kind==='lounge'?calendarSelectedSite():'')||''};
@@ -11625,7 +11667,9 @@ html.calendar-unlocked #lockScreen{display:none!important;}
       if(checked!==undefined)checkState[memoKey]=checked;
       if(v.memo)personMemos[memoKey]=v.memo;else delete personMemos[memoKey];
       if(editing)window.CalendarVisitorOrder?.reconcile(visitorOrderBefore,kind,key,index,targetKey,target);
-      currentDateKey=targetKey;previewKey=targetKey;
+      const origin=options?.agendaReturn;
+      const returnKey=origin&&Number(CalendarFoundation.year)===origin.year&&origin.key===key?origin.key:targetKey;
+      currentDateKey=returnKey;previewKey=returnKey;
       persistCheck();persistMemos();onScheduleDataChanged();
       window.CalendarAdapter?.refresh();
       if(draft){try{const pending=JSON.parse(localStorage.getItem('fieldflow:calendarDraft:v1')||'null');const persisted=JSON.parse(localStorage.getItem(SCHEDULE_DATA_KEY)||'null');const field={gallery:'GALLERY_ROWS',lounge:'LOUNGE_ROWS',tour:'TOUR_ROWS'}[kind];if(persisted?.[field]?.[targetKey]?.[target]?.[7]?.fieldflowDraft===draft.key){const pendingKey='fieldflow:calendarPendingReceipt:v1',raw=JSON.parse(localStorage.getItem(pendingKey)||'null'),queued=Array.isArray(raw)?raw:raw?.key?[raw]:[];const link=JSON.parse(localStorage.getItem('fieldflow:calendarDraftRevision:v1')||'null');localStorage.setItem(pendingKey,JSON.stringify([...queued.filter(r=>r?.key!==draft.key),{key:draft.key,field,date:targetKey,year,at:Date.now(),rev:link?.key===draft.key?String(link.rev||''):''}]));if(pending?.key===draft.key)localStorage.removeItem('fieldflow:calendarDraft:v1');}}catch{}window.dispatchEvent(new Event('fieldflow-draft-changed'));}
@@ -11633,6 +11677,7 @@ html.calendar-unlocked #lockScreen{display:none!important;}
     });
     if(kind==='lounge')window.CalendarLoungeBookingUI?.attach({original:editing?{date:current.date,site:current.danji,time:current.time,key,index}:null});
     const overlay=document.getElementById('formOverlay'),actions=overlay.querySelector('.modal-actions');
+    overlay.__calendarAgendaReturn=options?.agendaReturn||null;
     actions.querySelectorAll('[data-booking-editor-action]').forEach(button=>button.remove());
     const save=actions.querySelector('button[onclick="submitForm()"]');
     const editButton=document.createElement('button');editButton.type='button';editButton.textContent='수정';editButton.dataset.bookingEditorAction='edit';
@@ -11668,7 +11713,7 @@ html.calendar-unlocked #lockScreen{display:none!important;}
     };
   }
   window.addEntryFlow=kind=>show(kind,previewKey);
-  window.editEntryFlow=(kind,key,index)=>show(kind,key,Number(index));
+  window.editEntryFlow=(kind,key,index,options=null)=>show(kind,key,Number(index),null,options);
   function card(event,key,date,options={}){
     const kind=event.kind,hasRecord=['gallery','tour','lounge'].includes(kind),ctx=options.yearContext,editable=hasRecord&&!options.readOnly&&!ctx,v=hasRecord?(ctx?ctx.booking(kind,key,event.idx):read(kind,key,event.idx)):null;
     const label=calendarServiceLabel(kind);
