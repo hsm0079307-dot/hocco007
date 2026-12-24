@@ -4342,6 +4342,73 @@ function briefReportMonthlyMarkup(value,esc,site,period){
  root.MonthlyBriefCleanup={clean,plan,apply,restore};
 })(typeof window==='undefined'?globalThis:window);
 </script>
+<script id="monthlyImportTargetedEngine">
+// Monthly import: conditional per-site transactions, no root-sized PUT.
+function monthlyImportCanon(v){
+ if(v&&typeof v==='object'){
+  const entries=Object.keys(v).sort().map(k=>[k,monthlyImportCanon(v[k])]).filter(([,x])=>x!==null);
+  return entries.length?Object.fromEntries(entries):null;
+ }
+ return v??null;
+}
+function monthlyImportSame(a,b){return JSON.stringify(monthlyImportCanon(a))===JSON.stringify(monthlyImportCanon(b));}
+function monthlyImportSameCoverage(saved,source){
+ if(!saved||!source)return !saved&&!source;
+ const {noteHash,savedAt,...snapshot}=saved;
+ return monthlyImportSame(snapshot,source);
+}
+function monthlyImportMatches(site,item,key,month,signature){
+ const coverage=site?.monthlyBriefCoverage?.[month]??null;
+ return (site?.reportSpecialNotesByPeriod?.[key]??null)===item.text&&
+   (item.coverage?coverage?.noteHash===signature(item.text)&&monthlyImportSameCoverage(coverage,item.coverage):!coverage);
+}
+async function monthlyImportSaveSites(chosen,fresh,key,month,api,stillHere,progress,signature){
+ const confirmed=[],held=[],uncertain=[];
+ const root=api.base.replace(/\.json$/,'');
+ const correct=(site,item)=>String(site?.id)===item.siteId&&site?.name===item.siteName;
+ let stopped=false;
+ for(const [i,item] of chosen.entries()){
+  const hold=reason=>held.push({item,reason});
+  if(stopped||!stillHere()){hold('저장 중단 · 아직 요청하지 않음');continue;}
+  progress?.(item,i+1,chosen.length);
+  const arr=fresh?.offices?.[item.office];
+  const slots=Array.isArray(arr)?arr.map((site,j)=>correct(site,item)?j:-1).filter(j=>j>=0):[];
+  if(slots.length!==1){hold('현장 위치 확인 필요');continue;}
+  const idx=slots[0],url=root+'/offices/'+encodeURIComponent(item.office)+'/'+idx+'.json';
+  let remote,tag;
+  try{const r=await api.get(url,true);if(r.ok){tag=r.headers.get('etag');remote=await r.json();}}catch{}
+  if(!tag||!correct(remote,item)){hold('현장 최신 정보 또는 버전 확인 실패');stopped=true;continue;}
+  if(monthlyImportMatches(remote,item,key,month,signature)){confirmed.push({item,remote,unchanged:true});continue;}
+  if((remote.reportSpecialNotesByPeriod?.[key]??null)!==item.before){hold('다른 기기에서 기존 메모 변경');continue;}
+  if(!stillHere()){hold('관리자 연결 변경');stopped=true;continue;}
+  const next={...remote,reportSpecialNotesByPeriod:{...(remote.reportSpecialNotesByPeriod||{}),[key]:item.text},monthlyBriefCoverage:{...(remote.monthlyBriefCoverage||{})}};
+  if(item.coverage)next.monthlyBriefCoverage[month]={...item.coverage,noteHash:signature(item.text),savedAt:new Date().toISOString()};
+  else delete next.monthlyBriefCoverage[month];
+  let wr;
+  try{wr=await api.put(url,tag,next);}catch{}
+  if(wr?.status===412){hold('저장 직전 다른 기기에서 이 현장 변경');continue;}
+  if(wr&&!wr.ok&&wr.status<500){hold('서버 저장 거절 ('+wr.status+')');stopped=true;continue;}
+  let saved;
+  try{const r=await api.get(url,false);if(r.ok){const result=await r.json();if(correct(result,item))saved=result;}}catch{}
+  if(!saved||!monthlyImportMatches(saved,item,key,month,signature)){
+    uncertain.push({item,reason:(wr?'서버 응답 '+wr.status:'연결 끊김')+' · 저장 결과 미확인'});stopped=true;continue;
+  }
+  confirmed.push({item,remote:saved,unchanged:false});
+ }
+ return {confirmed,held,uncertain};
+}
+async function monthlyImportVersion(api,stillHere){
+ if(!stillHere())return false;
+ const url=api.base.replace(/\.json$/,'/dataVersion.json');
+ try{
+  const r=await api.get(url,true),tag=r.headers.get('etag');
+  if(!r.ok||!tag||!stillHere())return false;
+  await r.json();
+  const wr=await api.put(url,tag,Date.now()+'-monthly-brief-import');
+  return wr.ok;
+ }catch{return false;}
+}
+</script>
 <script id="monthlyReportExportEngine">
 (function(root){
 function buildFull(sites,month,getLogs){
@@ -4436,8 +4503,13 @@ function parseImport(raw,sites){
   if(batch&&!source)throw Error('복사 대상에 없는 현장입니다.');
   // Valid empty sections clear a summary when the final source contains no narrative.
   const site=matches[0],before=site.reportSpecialNotesByPeriod?.[key]??null;
-  if(source&&source.before!==before)throw Error(entry.siteName+': 복사 후 요약이 바뀌었습니다. 다시 보고서를 불러오세요.');
-  return {coverage:source?.snapshot||null,office:entry.office,siteId:entry.siteId,siteName:entry.siteName,text:sections.join('\n\n'),before,existing:!!String(before||'').trim()};
+  const resultText=sections.join('\n\n');
+  const savedCoverage=site.monthlyBriefCoverage?.[data.month]??null;
+  const already=before===resultText&&(source?.snapshot
+    ? savedCoverage?.noteHash===signature(resultText)&&monthlyImportSameCoverage(savedCoverage,source.snapshot)
+    : !savedCoverage);
+  if(source&&source.before!==before&&!already)throw Error(entry.siteName+': 복사 후 요약이 바뀌었습니다. 다시 보고서를 불러오세요.');
+  return {coverage:source?.snapshot||null,office:entry.office,siteId:entry.siteId,siteName:entry.siteName,text:resultText,before,already,existing:!!String(before||'').trim()};
  });
  return {month:data.month,key,items};
 }
@@ -38002,15 +38074,15 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
         }
         [['전체 선택',true],['전체 해제',false]].forEach(([title,checked])=>{
           const button=document.createElement('button');button.type='button';button.className='btn';button.textContent=title;
-          button.onclick=()=>{if(busy)return;preview.querySelectorAll('input[type="checkbox"]').forEach(c=>{c.checked=checked;});updateSelection();};
+          button.onclick=()=>{if(busy)return;preview.querySelectorAll('input[type="checkbox"]').forEach(c=>{if(!c.disabled)c.checked=checked;});updateSelection();};
           selectionBar.append(button);
         });
         selectionCount.style.cssText='margin-left:4px;color:var(--text-dim);font-size:12px;';
         selectionBar.append(selectionCount);preview.append(selectionBar);
         draft.items.forEach((item,i)=>{
           const row=document.createElement('details'),head=document.createElement('summary'),label=document.createElement('label'),check=document.createElement('input');
-          check.type='checkbox';check.dataset.index=String(i);check.checked=!item.existing;check.onclick=e=>e.stopPropagation();
-          label.append(check,document.createTextNode(' '+item.office+' / '+item.siteName+(item.existing?' · 기존 메모 있음 (선택 시 덮어쓰기)':' · 새 정리')));head.append(label);row.append(head);
+          check.type='checkbox';check.dataset.index=String(i);check.checked=!item.existing&&!item.already;check.disabled=!!item.already;check.onclick=e=>e.stopPropagation();
+          label.append(check,document.createTextNode(' '+item.office+' / '+item.siteName+(item.already?' · 이미 저장됨':item.existing?' · 기존 메모 있음 (선택 시 덮어쓰기)':' · 새 정리')));head.append(label);row.append(head);
           if(item.existing){const old=document.createElement('pre');old.textContent='기존 메모\n'+item.before;row.append(old);}
           const text=document.createElement('pre');text.textContent='새 정리\n'+item.text;row.append(text);preview.append(row);
           check.onchange=updateSelection;
@@ -38033,31 +38105,51 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
         if(guestMode||!(await ensureUnlocked()))throw Error('관리자 잠금 해제 후 저장할 수 있습니다.');
         if(editMode||logFormOpen||document.querySelector('.report-site-note-textarea[style*="display: block"]'))throw Error('편집 중인 현장 정보나 메모를 먼저 저장하거나 취소해 주세요.');
         if(mfPendingValue())throw Error('미전송 변경을 먼저 저장한 뒤 다시 시도하세요.');
-        const res=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store',headers:{'X-Firebase-ETag':'true'}});
+        const active=window.dashboardPasswordAccess?.identity();
+        if(active?.role!=='admin')throw Error('관리자 연결을 확인해 주세요.');
+        const stillHere=()=>!guestMode&&window.dashboardPasswordAccess?.identity()===active&&!mfPendingValue();
+        const api={base:FIREBASE_DATA_WRITE_URL,
+          get:(url,tag)=>fetch(url,{cache:'no-store',headers:tag?{'X-Firebase-ETag':'true'}:{},signal:AbortSignal.timeout(25000)}),
+          put:(url,tag,value)=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(value),signal:AbortSignal.timeout(25000)})};
+        const res=await api.get(api.base,false);
         if(!res.ok)throw Error('서버 자료를 확인하지 못했습니다. 입력 결과는 유지됩니다.');
-        const fresh=await res.json(),etag=res.headers.get('ETag');if(!etag||!fresh.offices)throw Error('서버 버전을 확인하지 못했습니다.');
-        for(const item of chosen){
-          const list=fresh.offices[item.office];const matches=Array.isArray(list)?list.filter(s=>String(s.id)===item.siteId&&s.name===item.siteName):[];
-          if(matches.length!==1)throw Error(item.siteName+': 현장 정보가 변경되었습니다. 다시 확인하세요.');
-          const site=matches[0],before=site.reportSpecialNotesByPeriod?.[key]??null;
-          if(before!==item.before)throw Error(item.siteName+': 기존 메모가 변경되었습니다. 최신 자료를 불러온 뒤 다시 확인하세요.');
-          site.reportSpecialNotesByPeriod={...(site.reportSpecialNotesByPeriod||{}),[key]:item.text};
-          site.monthlyBriefCoverage={...(site.monthlyBriefCoverage||{})};
-          if(item.coverage)site.monthlyBriefCoverage[month]={...item.coverage,noteHash:MonthlyReportExport.signature(item.text),savedAt:new Date().toISOString()};
-          else delete site.monthlyBriefCoverage[month];
+        const fresh=await res.json();if(!fresh?.offices)throw Error('서버 현장 정보를 확인하지 못했습니다.');
+        const result=await monthlyImportSaveSites(chosen,fresh,key,month,api,stillHere,(item,n,total)=>{status.textContent=month+' · '+n+'/'+total+' · '+item.siteName+' 저장 및 확인 중…';},MonthlyReportExport.signature);
+        const done=new Set(result.confirmed.map(r=>r.item));
+        const changed=result.confirmed.some(r=>!r.unchanged);
+        const metadataOk=!changed||await monthlyImportVersion(api,stillHere);
+        // Refresh the root for local display, never overwrite concurrent data or claim a stale cache is current.
+        let latest=null;
+        if(stillHere())try{const r=await api.get(api.base,false);if(r.ok){const x=await r.json();if(x?.offices)latest=x;}}catch{}
+        if(stillHere()){
+          if(latest){allOfficesData=latest.offices;localDataVersion=latest.dataVersion;changeLog=latest.changeLog;lastSavedStateSnapshot=uxClone(allOfficesData);syncState='ok';}
+          else{
+            for(const {item,remote} of result.confirmed){
+              for(const data of [allOfficesData,lastSavedStateSnapshot]){
+                const found=data?.[item.office]?.find(s=>String(s.id)===item.siteId&&s.name===item.siteName);
+                if(found){found.reportSpecialNotesByPeriod=uxClone(remote.reportSpecialNotesByPeriod||{});found.monthlyBriefCoverage=uxClone(remote.monthlyBriefCoverage||{});}
+              }
+            }
+            syncState='bad';mfSyncError='월간정리 저장 확인 · 최신 서버 자료 재확인 필요';
+          }
+          sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
+          try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));renderSyncStatus();}catch(_){}
         }
-        fresh.dataVersion=Date.now()+'-monthly-brief-import';
-        const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
-        if(wr.status===412)throw Error('다른 기기에서 자료가 변경되어 저장하지 않았습니다. 다시 시도하세요.');
-        if(!wr.ok)throw Error('서버 저장 실패 ('+wr.status+'). 입력 결과는 유지됩니다.');
-        committed=true;allOfficesData=fresh.offices;sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
-        localDataVersion=fresh.dataVersion;lastSavedStateSnapshot=uxClone(allOfficesData);syncState='ok';
-        try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));renderSyncStatus();}catch(_){}
+        if(!stillHere())throw Error('관리자 연결 변경 · 저장 '+result.confirmed.length+'곳 확인. 다시 로그인하여 결과를 확인하세요.');
+        for(const check of preview.querySelectorAll('input[type="checkbox"]')){
+          const item=draft.items[Number(check.dataset.index)];
+          if(done.has(item)){item.already=true;item.before=item.text;check.checked=false;check.disabled=true;}
+        }
+        if(result.held.length||result.uncertain.length){
+          status.textContent=month+' · 저장 확인 '+result.confirmed.length+'곳 / 보류 '+result.held.length+'곳 / 미확인 '+result.uncertain.length+'곳. 입력 유지. '+[...result.uncertain,...result.held].slice(0,3).map(r=>r.item.siteName+' '+r.reason).join(' / ')+(metadataOk?'':' · 동기화 버전 확인 필요');
+          return;
+        }
+        committed=true;
         reportMode='month';reportBaseDate=new Date(Number(month.slice(0,4)),Number(month.slice(5,7))-1,1);reportViewTab='sites';reportManagerFilter=null;reportSelectedSiteId=null;reportDayFilter=null;reportSelectedDayKey=null;
         try{renderContactReport();}catch(_){}
-        draft=null;preview.replaceChildren();input.value='';status.textContent=month+' · '+chosen.length+'곳 저장 완료. 방문현황 → 월간 → 현장별 핵심 정리에 반영했습니다.';
+        draft=null;preview.replaceChildren();input.value='';status.textContent=month+' · '+chosen.length+'곳 저장 확인 완료. 방문현황 → 월간 → 현장별 핵심 정리에 반영했습니다.'+(metadataOk&&latest?'':' · 최신 동기화 확인을 위해 새로고침하세요.');
       }catch(e){status.textContent=e.message;}
-      finally{busy=false;input.disabled=false;el('Review').disabled=false;preview.querySelectorAll('input').forEach(c=>c.disabled=false);el('Save').disabled=committed||!draft||!preview.querySelector('input:checked');}
+      finally{busy=false;input.disabled=false;el('Review').disabled=false;preview.querySelectorAll('input[type="checkbox"]').forEach(c=>c.disabled=!!draft?.items[Number(c.dataset.index)]?.already);el('Save').disabled=committed||!draft||!preview.querySelector('input:checked:not(:disabled)');}
     };
   })();
 
