@@ -13351,7 +13351,8 @@ async function mfRefreshPendingOffline(){
  return !!mfPendingValue();
 }
 async function mfBackupOfflineDraft(raw){
- const marker=String(Date.now()),base=JSON.stringify(lastSavedStateSnapshot||null);mfPendingState=marker;mfPendingBaseline=lastSavedStateSnapshot;
+ const original=mfPendingValue()?mfPendingBaseline:lastSavedStateSnapshot;
+ const marker=String(Date.now()),base=JSON.stringify(original||null);mfPendingState=marker;mfPendingBaseline=original;
  try{sessionStorage.setItem(PENDING_OFFLINE_KEY,marker);}catch{}
  try{localStorage.setItem(STORAGE_KEY,raw);localStorage.setItem(MF_PENDING_BASE_KEY,base);localStorage.setItem(PENDING_OFFLINE_KEY,marker);try{await mfIDB('delete',STORAGE_KEY);await mfIDB('delete',PENDING_OFFLINE_KEY);await mfIDB('delete',MF_PENDING_BASE_KEY);}catch{}return true;}catch{}
  try{
@@ -13368,6 +13369,125 @@ async function mfClearPendingOffline(){
  return saved;
 }
 window.addEventListener('storage',event=>{if(event.key===PENDING_OFFLINE_KEY)mfPendingState=null;});
+
+// Recover an offline draft without replacing the complete database.
+function mfPendingSame(a,b){return monthlyImportSame(a,b);}
+function mfPendingPlan(base,local,remote){
+ const groups=[],held=[],confirmed=[];const protectedFields=new Set(['id','excelStats','ownerBirthDates','guestDrafts','contactSummaryViews']);
+ if(!base||typeof base!=='object'){
+  if(!mfPendingSame(local,remote))held.push({site:'기기 임시자료',field:'전체',reason:'이전 저장 기준 없음 · 백업 후 확인 필요'});
+  return {groups,held,confirmed};
+ }
+ const offices=new Set([...Object.keys(base||{}),...Object.keys(local||{})]);
+ for(const office of offices){
+  const old=base[office]||[],mine=local[office]||[],live=remote[office]||[];
+  if(!Array.isArray(old)||!Array.isArray(mine)||!Array.isArray(live)){held.push({site:office,field:'현장 목록',reason:'목록 형식 확인 필요'});continue;}
+  const ids=a=>a.map(x=>String(x?.id??''));
+  if(new Set(ids(old)).size!==old.length||new Set(ids(mine)).size!==mine.length||new Set(ids(live)).size!==live.length){held.push({site:office,field:'현장 목록',reason:'중복 현장 ID 확인 필요'});continue;}
+  const prior=new Map(old.map(x=>[String(x.id),x])),current=new Map(mine.map(x=>[String(x.id),x]));
+  const server=new Map(live.map((x,i)=>[String(x.id),{record:x,index:i}]));
+  if(!mfPendingSame(ids(old),ids(mine))&&!mfPendingSame(ids(mine),ids(live)))held.push({site:office,field:'현장 추가·삭제·정렬',reason:'전용 현장 관리에서 확인 필요'});
+  for(const [id,m] of current){
+   const b=prior.get(id),r=server.get(id);
+   if(!b||!r){if(!mfPendingSame(b,m)&&!mfPendingSame(r?.record,m))held.push({site:m.name||office,field:'현장 구조',reason:'추가 또는 삭제 확인 필요'});continue;}
+   const fields=[];
+   for(const field of new Set([...Object.keys(b),...Object.keys(m)])){
+    if(mfPendingSame(b[field],m[field]))continue;
+    if(mfPendingSame(m[field],r.record[field])){confirmed.push({site:m.name,field});continue;}
+    if(protectedFields.has(field)||!mfPendingSame(b[field],r.record[field])){
+     held.push({site:m.name,field,reason:protectedFields.has(field)?'명부·인물 자료 전용 반영 필요':'서버에서도 수정됨 · 확인 필요'});continue;
+    }
+    fields.push({field,before:b[field],value:m[field]});
+   }
+   if(fields.length)groups.push({office,id,index:r.index,site:r.record.name,fields});
+  }
+ }
+ return {groups,held,confirmed};
+}
+async function mfPendingApply(groups,api,stillHere,progress){
+ const confirmed=[],held=[];
+ for(const [i,g] of groups.entries()){
+  if(!stillHere()){held.push({site:g.site,reason:'관리자 연결 변경'});break;}
+  progress?.(g,i+1,groups.length);
+  const url=api.base.replace(/\.json$/,'/offices/'+encodeURIComponent(g.office)+'/'+g.index+'.json');
+  let remote,tag;try{const r=await api.get(url,true);if(r.ok){tag=r.headers.get('etag');remote=await r.json();}}catch{}
+  if(!tag||String(remote?.id)!==g.id||remote?.name!==g.site){held.push({site:g.site,reason:'현장 위치 또는 연결 변경'});break;}
+  const next={...remote};let conflict=false;
+  for(const f of g.fields){
+   if(mfPendingSame(remote[f.field],f.value))continue;
+   if(!mfPendingSame(remote[f.field],f.before)){conflict=true;break;}
+   if(f.value===undefined)delete next[f.field];else next[f.field]=f.value;
+  }
+  if(conflict){held.push({site:g.site,reason:'저장 직전 서버 수정'});continue;}
+  if(!stillHere()){held.push({site:g.site,reason:'관리자 연결 변경'});break;}
+  if(g.fields.every(f=>mfPendingSame(remote[f.field],f.value))){confirmed.push(g);continue;}
+  let wr;try{wr=await api.put(url,tag,next);}catch{}
+  if(wr?.status===412){held.push({site:g.site,reason:'동시 수정'});continue;}
+  let saved;try{const r=await api.get(url,false);if(r.ok)saved=await r.json();}catch{}
+  if(String(saved?.id)!==g.id||g.fields.some(f=>!mfPendingSame(saved[f.field],f.value))){held.push({site:g.site,reason:'저장 확인 필요 · 다시 비교'});break;}
+  confirmed.push(g);
+ }
+ return {confirmed,held};
+}
+async function mfOpenPendingReview(){
+ if(guestMode||window.dashboardPasswordAccess?.identity()?.role!=='admin')return;
+ if(editMode||logFormOpen){alert('편집 중인 내용을 먼저 확인해 주세요.');return;}
+ const marker=mfPendingValue(),local=uxClone(allOfficesData),base=uxClone(marker?mfPendingBaseline:lastSavedStateSnapshot);
+ const active=window.dashboardPasswordAccess.identity();
+ const stillHere=()=>!guestMode&&window.dashboardPasswordAccess.identity()===active&&mfPendingValue()===marker;
+ const api={base:FIREBASE_DATA_WRITE_URL,get:(url,tag)=>fetch(url,{cache:'no-store',headers:tag?{'X-Firebase-ETag':'true'}:{},signal:AbortSignal.timeout(25000)}),put:(url,tag,value)=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(value),signal:AbortSignal.timeout(25000)})};
+ let fresh;try{const r=await api.get(api.base,false);if(r.ok)fresh=await r.json();}catch{}
+ if(!fresh?.offices){alert('서버 최신 자료를 확인하지 못했습니다. 기기 임시자료는 유지됩니다.');return;}
+ const plan=mfPendingPlan(base,local,fresh.offices);
+ const host=document.createElement('div'),m=uxModal('미전송 자료 확인',host);
+ let busy=false;
+ const line=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;host.append(e);return e;};
+ const status=line('p','서버와 비교 완료 · 반영 가능한 현장 '+plan.groups.length+'곳 · 이미 동일 '+plan.confirmed.length+'항목 · 확인 필요 '+plan.held.length+'항목');
+ if(!plan.groups.length&&!plan.held.length)line('p','보낼 변경사항이 없습니다. 서버 최신 자료만 불러올 수 있습니다.');
+ const fieldName=k=>uxFieldNames[k]||k;
+ const chosen=[];
+ for(const g of plan.groups){
+  const box=document.createElement('details'),head=document.createElement('summary'),check=document.createElement('input');check.type='checkbox';check.checked=false;check.onclick=e=>e.stopPropagation();head.append(check,document.createTextNode(' '+g.site+' · '+g.fields.map(f=>fieldName(f.field)).join(', ')));box.append(head);
+  for(const f of g.fields){const p=document.createElement('pre');p.textContent=fieldName(f.field)+'\n기존: '+uxValue(f.before).slice(0,2000)+'\n내 변경: '+uxValue(f.value).slice(0,2000);box.append(p);}host.append(box);chosen.push({check,g});
+ }
+ for(const h of plan.held.slice(0,60))line('p','확인 필요 · '+h.site+' / '+fieldName(h.field)+' · '+h.reason);
+ if(plan.held.length>60)line('p','외 '+(plan.held.length-60)+'항목 · 백업으로 보관');
+ const backup={savedAt:new Date().toISOString(),kind:'offline-recovery',offices:local,baseline:base,pendingMarker:marker};
+ const backupBlob=()=>new Blob([JSON.stringify(backup)],{type:'application/json'});
+ const download=()=>{const u=URL.createObjectURL(backupBlob()),a=document.createElement('a');a.href=u;a.download='미전송-자료-백업-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),3000);};
+ const keepBackup=()=>mfCacheWrite('realestate-pending-recovery-backup-v1',JSON.stringify(backup));
+ async function adoptLatest(){
+  if(!stillHere())throw Error('관리자 또는 미전송 자료가 변경됐습니다. 다시 확인하세요.');
+  const r=await api.get(api.base,false);if(!r.ok)throw Error('최신 자료 조회 실패. 임시자료 유지.');
+  const x=await r.json();if(!x?.offices)throw Error('최신 현장 정보 확인 실패.');
+  if(!(await keepBackup()))throw Error('임시자료 백업 실패. 자료를 내려받은 후 다시 확인하세요.');
+  if(!(await mfCacheWrite(STORAGE_KEY,JSON.stringify(x.offices))))throw Error('최신 자료의 기기 저장 실패. 기존 백업은 유지됩니다.');
+  if(marker&&!(await mfClearPendingOffline()))throw Error('미전송 표시 해제 실패. 백업은 보관되었습니다.');
+  allOfficesData=x.offices;lastSavedStateSnapshot=uxClone(x.offices);localDataVersion=x.dataVersion;changeLog=x.changeLog||changeLog;
+  sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);syncState='ok';mfSyncError='';renderSyncStatus();renderAll();m.close();alert('서버 최신 자료를 불러왔습니다.');
+ }
+ host.append(uxButton('내 변경 백업 내려받기',download));
+ if(plan.groups.length){
+  host.append(uxButton('선택한 변경 반영',async()=>{
+   if(busy)return;const rows=chosen.filter(x=>x.check.checked).map(x=>x.g);if(!rows.length){status.textContent='반영할 현장을 선택하세요.';return;}
+   if(!confirm(rows.length+'개 현장의 선택한 변경만 서버에 반영할까요?'))return;
+   busy=true;
+   try{
+    if(!(await keepBackup()))throw Error('임시자료 백업 실패 · 저장 중단');
+    const result=await mfPendingApply(rows,api,stillHere,(g,n,total)=>status.textContent=n+'/'+total+' · '+g.site+' 확인 및 저장 중…');
+    const versionOk=!result.confirmed.length||await monthlyImportVersion(api,stillHere);
+    if(result.confirmed.length===plan.groups.length&&!plan.held.length&&versionOk){await adoptLatest();return;}
+    status.textContent='반영 확인 '+result.confirmed.length+'곳 · 미확인 '+(rows.length-result.confirmed.length)+'곳 · 제외 '+(plan.groups.length-rows.length)+'곳 · 보류 '+plan.held.length+'항목. 임시자료 유지.'+(versionOk?'':' 서버 버전 확인 필요.');
+   }catch(e){status.textContent=e.message;}finally{busy=false;}
+  },'btn btn-primary'));
+ }
+ host.append(uxButton(plan.groups.length||plan.held.length?'백업 후 서버 최신 자료 사용':'서버 최신 자료 불러오기',async()=>{
+  if(busy)return;
+  if((plan.groups.length||plan.held.length)&&!confirm('미전송 자료는 백업 파일과 이 기기에 보관하고, 화면에는 서버 최신 자료를 불러옵니다. 미반영 항목은 서버에 저장되지 않습니다. 계속할까요?'))return;
+  busy=true;
+  try{if(plan.groups.length||plan.held.length)download();await adoptLatest();}catch(e){status.textContent=e.message;}finally{busy=false;}
+ },plan.groups.length||plan.held.length?'btn btn-ghost':'btn btn-primary'));
+}
 
 async function mfRetrySync(){
  if(mfRetryBusy)return;
@@ -13813,7 +13933,7 @@ async function mfRetrySync(){
             const raw = await mfCacheRead(STORAGE_KEY);
             if(raw) allOfficesData = JSON.parse(raw);
           }catch(e3){}
-          setTimeout(()=>{ alert('지난번에 인터넷 연결 없이 저장했던 변경사항이 아직 클라우드에 반영 안 됐어요.\n지금 화면엔 그 변경사항이 남아있으니, 상단 "저장" 버튼을 한 번 눌러 클라우드에 반영해주세요.'); }, 300);
+          setTimeout(()=>{alert('이 기기에 미전송 자료가 있습니다. 상단 자료 저장을 누르면 서버 최신본과 차이를 먼저 확인합니다.');},300);
         }else{
           if(data && data.offices && typeof data.offices==='object'){
             allOfficesData = data.offices;
@@ -38431,12 +38551,9 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     if(!(await ensureUnlocked())) return;
     const btn = document.getElementById('manualSaveBtn');
     btn.disabled = true;
-    btn.textContent = '💾 자료 저장 중...';
-    await saveSites();
-    btn.disabled = false;
-    btn.textContent = '💾 자료 저장';
-    if(syncState==='ok') alert('저장되었습니다.');
-    else if(!lastSaveBlockedByVersion) alert('저장에 실패했어요. 인터넷 연결을 확인하고 다시 시도해주세요.');
+    btn.textContent = '💾 자료 확인 중...';
+    try{if(!guestMode){await mfOpenPendingReview();}else{await saveSites();if(syncState==='ok')alert('저장되었습니다.');else if(!lastSaveBlockedByVersion)alert('저장에 실패했습니다.');}}
+    finally{btn.disabled=false;btn.textContent='💾 자료 저장';}
   });
 
   document.getElementById('adminLogoutBtn').addEventListener('click', ()=>{
