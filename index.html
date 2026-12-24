@@ -41945,11 +41945,39 @@ function ffExcelCompactEventStorage(stats){
 // Roster saves replace the entire selected site's workbook snapshot, not individual rows.
 // A conditional site write preserves concurrent edits and retains all unrelated fields/sites.
 function ffRosterStable(v){
- if(Array.isArray(v)){const a=v.map(ffRosterStable);while(a.length&&a[a.length-1]===null)a.pop();return a.length?a:null;}
+ // Firebase stores arrays as integer-keyed children, omitting null/empty nodes.
+ // Canonicalize either returned representation to keyed children, retaining order by index.
  if(v&&typeof v==='object'){const a=Object.keys(v).sort().map(k=>[k,ffRosterStable(v[k])]).filter(([,x])=>x!==null);return a.length?Object.fromEntries(a):null;}
  return v??null;
 }
 function ffRosterSame(a,b){return JSON.stringify(ffRosterStable(a))===JSON.stringify(ffRosterStable(b));}
+function ffRosterRowSequence(stats){
+ const rows=list=>{
+  if(list==null)return [];
+  if(!Array.isArray(list)&&typeof list!=='object')return null;
+  const keys=Object.keys(list);
+  if(keys.some(k=>!/^\d+$/.test(k)))return null;
+  return keys.sort((a,b)=>Number(a)-Number(b)).map(k=>list[k]).filter(p=>p!=null).map(p=>[p.personId,p.sourceRow,p.rosterNo,p.name,p.unit,p.parcel,p.memberFlag].map(x=>String(x??'')));
+ };
+ return [rows(stats?.people),rows(stats?.nonMembers?.people)];
+}
+function ffRosterReceiptMatches(saved,row){
+ const x=saved?.excelStats,y=row.nextStats,m=x?.importInfo,e=y?.importInfo;
+ if(!m||!e||!e.importId||m.importId!==e.importId||m.verifiedFileHash!==e.verifiedFileHash||x.snapshotPolicy!==y.snapshotPolicy)return false;
+ const a=ffRosterRowSequence(x),b=ffRosterRowSequence(y);
+ if(a.some(r=>r===null)||b.some(r=>r===null)||JSON.stringify(a)!==JSON.stringify(b))return false;
+ // A conditional Firebase PUT stores the whole selected site atomically.
+ // The unique import ID and file hash prove the transaction; row identities in
+ // workbook order and birth dates guard against an incorrect/partial snapshot.
+ return ffRosterSame(saved.ownerBirthDates,row.nextBirthDates);
+}
+function ffRosterSameWorkbook(prev,incoming,hash){
+ if(!hash||prev?.snapshotPolicy!=='latest-workbook-only-v1'||prev?.importInfo?.verifiedFileHash!==hash)return false;
+ const meta=v=>{const x=v?.importInfo||{};return [x.version,x.sheetName,x.year,x.asOfDate,x.scope,x.schema];};
+ if(!ffRosterSame(meta(prev),meta(incoming)))return false;
+ const clean=v=>{const {syncedAt,snapshotPolicy,importInfo,...data}=ffExcelCompactEventStorage(v);return data;};
+ return ffRosterSame(clean(prev),clean(incoming));
+}
 async function ffRosterTargetedSave(rows,initial,api,stillHere,onProgress){
  const confirmed=[],held=[],uncertain=[];
  const {get,put,base}=api;
@@ -41983,11 +42011,9 @@ async function ffRosterTargetedSave(rows,initial,api,stillHere,onProgress){
   if(wr&&!wr.ok&&wr.status<500){hold('서버가 저장을 거절함 ('+wr.status+')');stopped=true;continue;}
   let saved;
   try{const check=await get(url,false);if(check.ok){const result=await check.json();if(correct(result,p))saved=result;}}catch{}
-  // Do not retry an ambiguous write. Check the import id, file hash, full snapshot and birth dates.
-  const marker=saved?.excelStats?.importInfo;
-  const expected=row.nextStats.importInfo;
-  if(marker?.importId!==expected.importId||marker?.verifiedFileHash!==expected.verifiedFileHash||
-     !ffRosterSame(saved?.excelStats,row.nextStats)||!ffRosterSame(saved?.ownerBirthDates,row.nextBirthDates)){
+  // Do not retry an ambiguous write. Confirm the exact atomic write receipt and ordered roster.
+  // JSON representation alone is not a reason to stop the rest of the batch.
+  if(!ffRosterReceiptMatches(saved,row)){
    unconfirmed((wr?'서버 응답 '+wr.status:'저장 연결 끊김')+' · 이번 반영을 확인하지 못함 · 같은 파일을 다시 올리지 마세요');continue;
   }
   confirmed.push({...row,remote:saved,queue,pendingAdded:queue.length-oldQueue});
@@ -42147,8 +42173,8 @@ async function miOpen(){
     const hold=reason=>held.push({c,p,reason});
     if(!remote||remote.name!==p.site.name){hold('서버의 현장 정보 변경');continue;}
     const prev=remote.excelStats,diff=ffExcelDiff(prev,c.stats);
-    if(diff.same){unchanged.push({c,p});continue;}
-    if(JSON.stringify(prev||null)!==c.baseline){hold('미리보기 이후 다른 기기에서 변경');continue;}
+    if(diff.same||ffRosterSameWorkbook(prev,c.stats,c.fileHash)){unchanged.push({c,p});continue;}
+    if(!ffRosterSame(prev||null,JSON.parse(c.baseline||'null'))){hold('미리보기 이후 다른 기기에서 변경');continue;}
     const hash=c.fileHash||await ffDigest(ffExcelProjection(c.stats).basis);
     const previous=ffHistory(prev),head=prev?.importInfo?.verifiedFileHash||prev?.importInfo?.fileHash;
     const oldFile=hash&&previous.includes(hash)&&hash!==head;
