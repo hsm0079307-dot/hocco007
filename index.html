@@ -2134,14 +2134,37 @@ body.theme-dark #detailBody .rc-app.rc-studio .rc-field-typography{border-color:
       period:read(pick(source,['.pdf-period-card table.sc-readable-table','.pdf-period-card table.pdf-week'])),issues:String(source.querySelector('.pdf-issues')?.innerText||source.querySelector('.pdf-issues')?.textContent||'').replace(/\r\n?/g,'\n').replace(/\bR[a-z0-9_-]{5,}\s*[·ㆍ]\s*(?=\d{4}-\d{2}-\d{2})/gi,'').trim()
     };
   };
+  function spCompactPrintIssue(value){
+    let text=String(value||'').replace(/\r/g,'').trim();
+    if(!text)return '';
+    const from=text.search(/(?:핵심|주요)\s*이슈/);
+    if(from>=0)text=text.slice(from).replace(/^(?:핵심|주요)\s*이슈\s*/,'');
+    const to=text.search(/(?:[●■]\s*)?(?:경쟁사\s*(?:동향|활동)|관계자\s*반응|집행부\s*반응|다음\s*접촉|추가\s*확인)/);
+    if(to>0)text=text.slice(0,to);
+    text=text.replace(/\(\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2}(?:\s*;\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2})*\s*\)/gi,'').trim();
+    const tagged=[...text.matchAll(/(?:【([^】]+)】|\[([^\]]+)\])\s*([\s\S]*?)(?=【|\[|$)/g)].map(m=>({label:m[1]||m[2],body:m[3].trim()}));
+    const rows=tagged.length?tagged:text.split('\n').filter(Boolean).map(body=>({label:'',body}));
+    const result=[];let remaining=330;
+    for(const row of rows){
+      if(result.length>=3||remaining<35)break;
+      const clean=row.body.replace(/^[•●■\s]+/,'').trim();
+      const max=Math.min(155,remaining-row.label.length);
+      // Keep complete sentences and show a source link indicator instead of cutting a qualification in half.
+      let body=clean.length<=max?clean:'';
+      if(!body){for(const m of clean.matchAll(/[^.!?]+[.!?](?=\s|$)/g)){const candidate=(body+m[0]).trim();if(candidate.length>max)break;body=candidate;}}
+      if(!body)continue;
+      result.push({label:row.label,body});remaining-=row.label.length+body.length+6;
+    }
+    return result.map(r=>(r.label?'【'+r.label+'】 ':'')+r.body).join('\n')+(result.length?'\n':'')+'자세한 내용은 월간정리 원문 참고';
+  }
   window.dashboardRenderStatsReport=function(model){
     const table=(data,kind='')=>!data?'':`<table class="sp-table ${kind}"><thead><tr>${data.heads.map(head=>'<th>'+esc(head)+'</th>').join('')}</tr></thead><tbody>${data.rows.map(row=>'<tr>'+row.map((value,i)=>(i===0?'<th scope="row">':'<td>')+esc(value)+(i===0?'</th>':'</td>')).join('')+'</tr>').join('')}</tbody>${data.totals?.length?'<tfoot>'+data.totals.map(row=>'<tr>'+row.map(value=>'<td>'+esc(value)+'</td>').join('')+'</tr>').join('')+'</tfoot>':''}</table>`;
     const card=(title,content,extra='')=>content?'<section class="sp-card '+extra+'"><h2>'+esc(title)+'</h2>'+content+'</section>':'';
     const preciseNumber=v=>{const m=String(v??'').replace(/,/g,'').trim().match(/^(\d+(?:\.\d+)?)\s*(?:명|세대|%)?$/);return m?Number(m[1]):null;};
     const bars=model.chart.bars.map(b=>{const m=String(b.value||'').replace(/,/g,'').match(/^\s*(\d+)\s*(?:\+\s*(\d+))?\s*$/);const observed=b.observed!==false&&(b.observed===true||b.cumulative!=null||!!m),n=observed?(b.cumulative!=null?Number(b.cumulative):m?Number(m[1]):null):null,f=observed?(b.newCount!=null?Number(b.newCount):m&&m[2]!=null?Number(m[2]):null):null;return{...b,observed,cumulative:Number.isFinite(n)?n:null,newCount:Number.isFinite(f)?f:null};});
     const ceiling=Math.max(1,...bars.map(b=>b.cumulative??0)),charts=[];
-    for(let start=0;start<bars.length;start+=8){
-      const chunk=bars.slice(start,start+8),W=330,H=120,left=25,right=18,top=20,bottom=82,x=i=>chunk.length===1?W/2:left+(W-left-right)*i/(chunk.length-1),y=v=>bottom-(bottom-top)*v/ceiling;
+    for(let start=0;start<bars.length;start+=12){
+      const chunk=bars.slice(start,start+12),W=700,H=116,left=26,right=24,top=18,bottom=75,x=i=>chunk.length===1?W/2:left+(W-left-right)*i/(chunk.length-1),y=v=>bottom-(bottom-top)*v/ceiling;
       const runs=[];let run=[];
       for(let i=0;i<chunk.length;i++){const b=chunk[i];if(b.cumulative==null){if(run.length)runs.push(run);run=[];continue;}run.push({b,x:x(i),y:y(b.cumulative)});}if(run.length)runs.push(run);
       const paths=runs.map(points=>{const line=points.map((p,i)=>(i?'L':'M')+p.x.toFixed(2)+' '+p.y.toFixed(2)).join(' '),first=points[0],last=points[points.length-1],area=line+' L'+last.x.toFixed(2)+' '+bottom+' L'+first.x.toFixed(2)+' '+bottom+' Z';return '<path d="'+area+'" fill="#eee9f5"/><path d="'+line+'" fill="none" stroke="#70568f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'+points.map(p=>'<circle cx="'+p.x+'" cy="'+p.y+'" r="3.4" fill="#70568f"/><text class="sp-line-value" x="'+p.x+'" y="'+Math.max(10,p.y-9)+'" text-anchor="middle">'+esc(p.b.cumulative.toLocaleString('ko-KR'))+'</text>').join('');}).join('');
@@ -2202,7 +2225,7 @@ body.theme-dark #detailBody .rc-app.rc-studio .rc-field-typography{border-color:
       for(let i=0;i<cols;i++){const len=q+(i<r?1:0);groups.push(table({heads:[model.dong.heads[0]||'동',model.dong.heads[1]||'전체',model.dong.heads[2]||'누계','접촉률'],rows:rows.slice(off,off+len),totals:[]},'sp-dong-brief'));off+=len;}
       dong='<div class="sp-dong-columns" style="--sp-dong-n:'+cols+'">'+groups.join('')+'</div>'+(totals.length?'<div class="sp-dong-total">'+totals.map(row=>'<span>'+esc(row[0])+' · 전체 '+esc(row[1])+' · 누계 '+esc(row[2])+' · 접촉률 '+esc(row[3])+'</span>').join('')+'</div>':'');
     }
-    return '<div class="sp-report"><div class="sp-kpi-strip"><div class="sp-metrics">'+metricMarkup+'</div></div>'+(model.population?'<p class="sp-population">'+esc(model.population)+'</p>':'')+'<div class="sp-grid">'+weekBlock+'<div class="sp-people-row">'+managerBlock(model.managers,'담당별 접촉현황')+roleBlock()+'</div>'+card('비조합원 접촉현황',table(model.nonmembers,'sp-manager'),'sp-wide sp-manager-card')+(model.issues?'<section class="sp-note-strip"><h2>특이사항</h2><p>'+esc(model.issues)+'</p></section>':'')+card('동별 접촉현황',dong,'sp-wide sp-dong-card')+'</div></div>';
+    return '<div class="sp-report"><div class="sp-kpi-strip"><div class="sp-metrics">'+metricMarkup+'</div></div>'+(model.population?'<p class="sp-population">'+esc(model.population)+'</p>':'')+'<div class="sp-grid">'+weekBlock+'<div class="sp-people-row">'+managerBlock(model.managers,'담당별 접촉현황')+roleBlock()+'</div>'+card('비조합원 접촉현황',table(model.nonmembers,'sp-manager'),'sp-wide sp-manager-card')+(model.issues?'<section class="sp-note-strip"><h2>특이사항</h2><p>'+esc(spCompactPrintIssue(model.issues))+'</p></section>':'')+card('동별 접촉현황',dong,'sp-wide sp-dong-card')+'</div></div>';
 
   };
   window.dashboardPrintSiteDetails=function({source,title,subtitle}){
@@ -2251,7 +2274,7 @@ body.theme-dark #detailBody .rc-app.rc-studio .rc-field-typography{border-color:
       .sp-chart-meta strong{font-size:12px;margin-left:3px;color:var(--sp-accent-dark)}
       .sp-frequency{display:flex;gap:3px 7px;flex-wrap:wrap;color:var(--sp-muted);font-size:9px;line-height:1.28}
       .sp-frequency b{font-weight:600;color:var(--sp-text)}
-      .sp-line-plot{margin:0;min-width:0}.sp-line-plot svg{display:block;width:100%;height:auto;overflow:visible}
+      .sp-line-plot{margin:0;min-width:0}.sp-line-plot svg{display:block;width:100%;height:auto;max-height:36mm;overflow:visible}
       .sp-line-value{font-size:10px;font-weight:700;fill:var(--sp-accent-dark)}
       .sp-line-label{font-size:9px;fill:var(--sp-muted)}
       .sp-line-fresh{font-size:8.5px;fill:var(--sp-accent-dark)}
@@ -2301,7 +2324,7 @@ body.theme-dark #detailBody .rc-app.rc-studio .rc-field-typography{border-color:
       .sp-role-meta,.sp-role-extra{font-size:9.3px;line-height:1.35;color:var(--sp-muted);margin-top:1mm;overflow-wrap:anywhere}
       .sp-note-strip{display:grid;grid-template-columns:25mm minmax(0,1fr);gap:3mm;background:var(--sp-pale2);border-radius:2mm;padding:2.3mm 3mm;margin:0 0 3.5mm;break-inside:avoid}
       .sp-note-strip h2{font-size:13px;font-weight:750;color:var(--sp-accent-dark);margin:0}
-      .sp-note-strip p{font-size:11px;line-height:1.45;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+      .sp-note-strip p{font-size:10.5px;line-height:1.4;margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
       .sp-dong-card h2{font-size:14px;margin:0 0 2mm}
       .sp-dong-columns{grid-template-columns:repeat(var(--sp-dong-n,4),minmax(0,1fr))!important;gap:3mm!important}
       .sp-dong-columns .sp-table :is(th,td){padding:2.4px 1px!important;font-size:10.1px!important;line-height:1.2!important}
@@ -13508,9 +13531,9 @@ const L = (function(){
           if(Array.isArray(site.ownerRoster)) officeArr[localIdx].ownerRoster=site.ownerRoster;
         }
 
-        if(newFromServer.length && !editingLogId){
-          site.logs=(site.logs||[]).concat(newFromServer);
-          if(localIdx>-1) officeArr[localIdx].logs=site.logs;
+        if((newFromServer.length||acceptedExcel) && !editingLogId){
+          if(newFromServer.length){site.logs=(site.logs||[]).concat(newFromServer);
+          if(localIdx>-1) officeArr[localIdx].logs=site.logs;}
 
           if(currentView==='detail' && currentDetailId===site.id){
             renderDetailPanel(site);
@@ -13518,7 +13541,7 @@ const L = (function(){
 
           try{
             const gs=document.getElementById('globalStatsOverlay');
-            if(gs && gs.classList.contains('show') && typeof renderGlobalStats==='function'){
+            if(gs && gs.classList.contains('show') && typeof renderGlobalStats==='function' && String(smSelected()?.site?.id)===String(site.id)){
               renderGlobalStats();
             }
           }catch(e){}
@@ -13543,6 +13566,10 @@ const L = (function(){
   const REPORT_LOG_PAGE_SIZE = 80;
   const reportLogVisibleLimitBySite = Object.create(null);
   let pendingReportLogFilter = null;
+  function reportLogDataset(log){
+    return {logId:String(log.id||''),contactName:String(log.contactName||log.owner||'-'),logDate:String(log.date||''),logWeek:String(weekOfMonthKey(log.date)||''),logAuthor:String(log.author||'')};
+  }
+  function reportFilterSource(logs,filter){return filter?logs.filter(log=>filter.matchFn({dataset:reportLogDataset(log)})):logs;}
   let mgrContactPeriod = 'month'; // 접촉자별: 선택 월 또는 전체 이력
   let mgrBreakdownSubTab = '달력'; // 보고서 탭 상단 집계 영역의 하위 탭: 달력 | 주별집계 | 월별집계 | 소유자별
   let mgrBreakdownManagerFilter = null; // 담당자 이름 클릭시 그 사람 것만 필터링
@@ -30972,12 +30999,15 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
     }else if(detailTab==='일지'){
       const managerBreakdownHtml = buildManagerBreakdownTable(site);
       const chronologicalReportDates = !mgrBreakdownManagerFilter || !!(window.matchMedia && window.matchMedia('(max-width:820px)').matches);
-      const logs = orderReportCards(miReportLogs(site).filter(l=>!isTourBookingLog(l)), chronologicalReportDates, mgrBreakdownManagerFilter);
+      const sourceLogs = orderReportCards(miReportLogs(site).filter(l=>!isTourBookingLog(l)), chronologicalReportDates, mgrBreakdownManagerFilter);
+      const appliedReportFilter=pendingReportLogFilter?.siteId===site.id?pendingReportLogFilter:null;
+      if(appliedReportFilter)pendingReportLogFilter=null;
+      const logs=reportFilterSource(sourceLogs,appliedReportFilter);
       // The contact-person view already shows the complete owner history above.
       // Avoid constructing a second large report-card list on first entry; all reports remain
       // accessible through the existing more button, search and full date-based report view.
-      const initialReportLimit=mgrBreakdownSubTab==='소유자별'?Math.min(40,REPORT_LOG_PAGE_SIZE):REPORT_LOG_PAGE_SIZE;
-      const visibleLimit = Math.max(initialReportLimit, Number(reportLogVisibleLimitBySite[site.id]) || initialReportLimit);
+      const initialReportLimit=mgrBreakdownSubTab==='달력'?24:40;
+      const visibleLimit = appliedReportFilter?Math.max(40,Number(appliedReportFilter.visibleLimit)||40):Math.max(initialReportLimit,Number(reportLogVisibleLimitBySite[site.id])||initialReportLimit);
       let displayEnd=Math.min(logs.length,visibleLimit);
       while(displayEnd<logs.length&&logs[displayEnd]?.date===logs[displayEnd-1]?.date)displayEnd++;
       const displayLogs=logs.slice(0,displayEnd);
@@ -31027,7 +31057,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
         ${managerBreakdownHtml}
         <div class="log-list" id="logListArea">
           ${(()=>{
-            if(!logs.length) return '<div class="empty">아직 기록된 보고서가 없습니다.</div>';
+            if(!logs.length) return '<div class="empty">'+(appliedReportFilter?'해당 조건의 보고서가 없습니다.':'아직 기록된 보고서가 없습니다.')+'</div>';
             // 같은 날짜 + 같은 접촉자를 담당자 여러 명이 각자 보고서로 남긴 경우, "공동방문"으로 묶어서 보여준다.
             const byDateContact = {};
             displayLogs.forEach(l=>{
@@ -32533,42 +32563,17 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
         renderDetailBody(site);
       });
       function clearLogFilter(){
-        const banner = document.getElementById('logFilterBanner');
-        if(banner) banner.remove();
-        const interests=body.querySelector('#relationshipJournalInterests');if(interests)interests.remove();
-        body.querySelectorAll('.log-item').forEach(el=>{ el.style.display=''; });
-        body.querySelectorAll('.log-author-group').forEach(el=>{ el.style.display=''; });
-        miRefreshReportGroupCounts(body.querySelector('#logListArea'));
+        pendingReportLogFilter=null;
+        delete reportLogVisibleLimitBySite[site.id];
+        renderDetailBody(site);
       }
-      function applyLogFilter(matchFn, label, opts){
-        opts = opts || {};
-        if(hasMoreReportLogs){
-          pendingReportLogFilter={siteId:site.id,matchFn,label,opts};
-          reportLogVisibleLimitBySite[site.id]=logs.length;
-          renderDetailBody(site);
-          return;
-        }
-        const listArea = document.getElementById('logListArea');
-        if(!listArea) return;
-        clearLogFilter();
-        const banner = document.createElement('div');
-        banner.id = 'logFilterBanner';
-        banner.className = 'log-contact-filter-banner';
-        banner.innerHTML = `📌 <b>${escapeHtml(label)}</b> 관련 보고서만 보는 중 <span class="log-contact-filter-clear">전체보기 ✕</span>`;
-        listArea.parentElement.insertBefore(banner, listArea);
-        banner.querySelector('.log-contact-filter-clear').addEventListener('click', clearLogFilter);
-        body.querySelectorAll('.log-author-group').forEach(group=>{
-          const items = group.querySelectorAll('.log-item');
-          let groupHasMatch = false;
-          items.forEach(item=>{
-            const match = matchFn(item);
-            item.style.display = match ? '' : 'none';
-            if(match) groupHasMatch = true;
-          });
-          group.style.display = groupHasMatch ? '' : 'none';
-        });
-        miRefreshReportGroupCounts(listArea);
-        // 필터 전후 스크롤 위치 유지
+      function applyLogFilter(matchFn,label,opts={}){
+        pendingReportLogFilter={siteId:site.id,matchFn,label,opts,visibleLimit:40};
+        renderDetailBody(site);
+      }
+      if(appliedReportFilter){
+        const listArea=document.getElementById('logListArea');
+        if(listArea){const banner=document.createElement('div');banner.id='logFilterBanner';banner.className='log-contact-filter-banner';banner.innerHTML='📌 <b>'+escapeHtml(appliedReportFilter.label)+'</b> 관련 보고서 '+logs.length+'건 <span class="log-contact-filter-clear">전체보기 ✕</span>';listArea.before(banner);banner.querySelector('.log-contact-filter-clear').onclick=clearLogFilter;}
       }
       body.querySelectorAll('[data-mi-report-date]').forEach(btn=>btn.addEventListener('click',()=>{
         const d=btn.dataset.miReportDate;
@@ -32880,16 +32885,14 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
           await deleteLogById(btn.dataset.logid);
         });
       });
-      if(pendingReportLogFilter&&pendingReportLogFilter.siteId===site.id){
-        const pending=pendingReportLogFilter;pendingReportLogFilter=null;
-        applyLogFilter(pending.matchFn,pending.label,pending.opts);
-      }
       const reportLogMoreBtn = body.querySelector('#reportLogMoreBtn');
       if(reportLogMoreBtn) reportLogMoreBtn.addEventListener('click', ()=>{
         const scroller=document.getElementById('masterPanel');
         const keepTop=scroller ? scroller.scrollTop : 0;
-        reportLogVisibleLimitBySite[site.id] = Math.min(logs.length, displayLogs.length + REPORT_LOG_PAGE_SIZE);
-        renderDetailPanel(site);
+        const limit=Math.min(logs.length,displayLogs.length+REPORT_LOG_PAGE_SIZE);
+        if(appliedReportFilter)pendingReportLogFilter={...appliedReportFilter,visibleLimit:limit};
+        else reportLogVisibleLimitBySite[site.id]=limit;
+        renderDetailBody(site);
         requestAnimationFrame(()=>{ if(scroller) scroller.scrollTop=keepTop; });
       });
 
@@ -35044,20 +35047,20 @@ function paperMonthlyReport(section){
  const month=section.getAttribute('data-mark-month')||'';
  if(!/^\d{4}-\d{2}$/.test(month))return;
  const bundle=savedMonthlyBrief(site,month);
- const fields=[['issue','핵심 이슈',6,720],['competitor','경쟁사 활동',3,330],['executive','관계자 반응',3,300],['next','다음 접촉·후속 업무',2,160],['check','추가 확인 사항',2,140]];
- const body=fields.map(([key,label,limit,budget])=>{
+ const fields=[['issue','핵심 이슈',6,700],['competitor','경쟁사 활동',2,220],['executive','관계자 반응',2,200],['next','다음 접촉·후속 업무',1,140],['check','추가 확인 사항',1,110]];
+ let omitted=0;const body=fields.map(([key,label,limit,budget])=>{
   const raw=bundle?.sections?.[key];if(!raw)return '';
   const digest=ppDigest(raw,key,{limit,budget});
-  return '<section class="pp-section"><h2>'+escapeHtml(label)+'</h2>'+ppDigestMarkup(digest,escapeHtml)+'</section>';
+  omitted+=digest.omitted;return '<section class="pp-section"><h2>'+escapeHtml(label)+'</h2>'+ppDigestMarkup({...digest,omitted:0},escapeHtml)+'</section>';
  }).join('');
  const css=`
  .sheet>.report-content>header{border-bottom:1px solid #68538e!important;padding:0 0 2.2mm!important}
  .sheet>.report-content>header h1,.fit-sheet h1{font-size:16pt!important;letter-spacing:-.25pt;color:#263243!important;margin-bottom:1mm!important}
  .sheet>.report-content>header .subtitle{font-size:10pt;color:#68538e!important}
- .pp-monthly{font-size:10pt;color:#263243;line-height:1.4}
- .pp-section{margin:3mm 0 2mm}.pp-section h2{font-size:12pt;color:#263243;border-bottom:1px solid #e3dfe8;padding-bottom:1.5mm;margin:0 0 1.3mm;break-after:avoid}
- .pp-row{padding:1.3mm 0;border-bottom:1px solid #e8e4ef;break-inside:avoid}
- .pp-label{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;font-size:10pt;line-height:1.3;margin-bottom:.6mm}
+ .pp-monthly{font-size:11pt;color:#263243;line-height:1.42}
+ .pp-section{margin:3.5mm 0 2.5mm}.pp-section h2{font-size:13pt;color:#263243;border-bottom:1px solid #e3dfe8;padding-bottom:1.5mm;margin:0 0 1.3mm;break-after:avoid}
+ .pp-row{padding:1.8mm 0 1mm;border-bottom:0;break-inside:avoid}
+ .pp-label{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;font-size:11pt;line-height:1.35;margin-bottom:.9mm}
  .pp-label b{color:#68538e;font-weight:700;overflow-wrap:anywhere}.pp-label time{color:#70778b;font-size:9pt;white-space:nowrap;margin-left:auto}
  .pp-label:has(:empty):not(:has(b)){display:none}
  .pp-copy{white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all}
@@ -35065,7 +35068,7 @@ function paperMonthlyReport(section){
  .actions button{background:#51416f}
  @media print{.sheet{padding:0!important;margin:0!important}.pp-section h2{break-after:avoid}.pp-row{break-inside:avoid}}
  `;
- return window.dashboardPrintReport({title:site.name+' 월간정리',subtitle:month.replace('-','.')+' · 상담보고서 기준',portrait:true,fitOnePage:true,table:'<div class="pp-monthly">'+(body||'<p>해당 월 저장된 월간정리가 없습니다.</p>')+'</div>',extraCss:css});
+ return window.dashboardPrintReport({title:site.name+' 월간정리',subtitle:month.replace('-','.')+' · 상담보고서 기준',portrait:true,fitOnePage:true,table:'<div class="pp-monthly">'+(body||'<p>해당 월 저장된 월간정리가 없습니다.</p>')+(omitted?'<p class="pp-more">상세 '+omitted+'건은 월간정리 원문에서 확인</p>':'')+'</div>',extraCss:css});
 }
 function installPaperControls(){
  const r=document.getElementById('cleanContactPrint');if(r)r.onclick=paperContactReport;
@@ -37611,8 +37614,8 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const rank=role=>/부조합장|부위원장/.test(role)?2:/조합장|추진위원장|위원장|주민대표|주민협의체.*대표|대표위원/.test(role)?3:/집행부|이사|감사|임원|총무|사무국장|사무장/.test(role)?2:/대의원|위원/.test(role)?1:0;
     return roles.map(role=>({role,rank:rank(role)})).sort((a,b)=>b.rank-a.rank)[0]||{role:'',rank:0};
   }
-  function cisIssue(site,r){
-    const candidates=cisLogsInRange(site,r).filter(log=>String(log.text||'').trim());
+  function cisIssue(site,r,preparedLogs=null){
+    const candidates=(preparedLogs||cisLogsInRange(site,r)).filter(log=>String(log.text||'').trim());
     if(!candidates.length)return '';
     const rosterIndex=cisLeadershipRosterIndex(site);
     const useful=candidates.map(log=>({log,...cisLeadershipRole(site,log,rosterIndex)})).filter(item=>item.rank>0);
@@ -37640,9 +37643,10 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const total=cohort.total,cum=cohort.contacted,rate=total?cum/total*100:0;
     const periodIds=new Set(periodRows.map(miPersonKey));
     const role={total:cohort.roles.reduce((n,g)=>n+g.total,0),contacted:cohort.roles.reduce((n,g)=>n+(periodMode?g.people.filter(p=>periodIds.has(miPersonKey(p))).length:g.contacted),0)};
-    const visits=cisVisitDays(site,r),periodPeople=periodRows.length;
-    const reportCount=cisLogsInRange(site,r).length;
-    return{site,office,x,total,cum,rate,visits,periodPeople,role,reportCount,last:cisLatestReport(site),issue:cisIssue(site,r)};
+    const history=miReportLogs(site).filter(l=>!isTourBookingLog(l)),inRange=history.filter(l=>String(l.date||'')>=r.start&&String(l.date||'')<=r.end);
+    const visits=countQualifyingVisitDays(inRange),periodPeople=periodRows.length;
+    const reportCount=inRange.length,last=history.reduce((max,l)=>String(l.date||'')>max?String(l.date):max,'')||site.lastDate||'';
+    return{site,office,x,total,cum,rate,visits,periodPeople,role,reportCount,last,issue:cisIssue(site,r,inRange)};
   }
   function cisOpenDetail(siteId,office){
     document.getElementById('contactReportOverlay').classList.remove('show');
@@ -37655,7 +37659,6 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     renderGlobalStats();
     document.getElementById('globalStatsOverlay').classList.add('show');
     const p=smSelected();if(p&&p.site)refreshLogsForSiteIfNeeded(p.site,true);
-    setTimeout(()=>{try{renderGlobalStats();}catch(e){}},500);
   }
   window.cisOpenDetail=cisOpenDetail;
 
@@ -38278,8 +38281,8 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
             if(reportSelectedSiteId && cardRows.some(r=>r.id===reportSelectedSiteId)) cardRows = cardRows.filter(r=>r.id===reportSelectedSiteId);
             return cardRows.map(r=>`
             <div class="report-manager-card report-site-card" data-site-id="${escapeHtml(r.id)}" role="button" tabindex="0" aria-label="${escapeHtml(r.site)} 상담 기록 보기">
-              <div class="report-manager-card-head"><span>${escapeHtml(r.site)}</span><span style="flex:none;">${r.count}일</span></div>
-              <div class="report-manager-site-line" style="color:var(--text-dim);">${escapeHtml(contactReportManagerDisplay(r.manager))}</div>
+              <div class="report-manager-card-head"><span title="${escapeHtml(r.site)}">${escapeHtml(r.site)}</span><span style="flex:none;">${r.count}일</span></div>
+              <div class="report-manager-site-line" title="${escapeHtml(contactReportManagerDisplay(r.manager))}" style="color:var(--text-dim);">${escapeHtml(contactReportManagerDisplay(r.manager))}</div>
             </div>`).join('');
           })()}
         </div>
@@ -40490,7 +40493,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const chartMonthly=smNewContactChartMode==='month', chartName=chartMonthly?'월별':'주별';
     const shown=chartMonthly&&bins.some(b=>b.observed)?bins.filter(b=>b.observed):bins;
     const isActive=b=>b.observed&&b.start<=smDateKey(siteMgmtDate)&&smDateKey(siteMgmtDate)<=b.end;
-    const W=320,H=105,L=30,R=5,TOP=25,B=91,span=(W-L-R)/Math.max(1,shown.length);
+    const widePlot=window.innerWidth>820,W=widePlot?520:320,H=widePlot?148:112,L=widePlot?35:30,R=widePlot?12:5,TOP=25,B=H-15,span=(W-L-R)/Math.max(1,shown.length);
     const at=(n,i)=>[L+(i+.5)*span,B-n/max*(B-TOP)];
     let d='',linked=false;
     const points=shown.map((b,i)=>{
@@ -40511,7 +40514,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       const active=isActive(b);
       return '<button type="button" class="nc-line-hit'+(active?' selected':'')+'" '+(active?'aria-current="date" ':'')+(b.observed?'':'disabled ')+'data-nc-start="'+b.start+'" data-nc-end="'+b.end+'" data-nc-label="'+escapeHtml(label)+'" aria-label="'+escapeHtml(desc)+'" title="'+escapeHtml(desc)+'"><span>'+b.label+'</span></button>';
     }).join('');
-    const lineChart='<div class="nc-line-view" role="group" aria-label="'+chartName+' 접촉 누계, 단위 명, 0명부터 '+max+'명"><svg class="nc-line-svg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none" aria-hidden="true"><g class="nc-line-grid">'+grid+'</g><path class="nc-line-path" d="'+d+'"/>'+points+'</svg><div class="nc-line-targets" style="--nc-line-cols:'+shown.length+'">'+buttons+'</div></div>';
+    const lineChart='<div class="nc-line-view" style="--nc-plot-left:'+(L/W*100)+'%;--nc-plot-right:'+(R/W*100)+'%" role="group" aria-label="'+chartName+' 접촉 누계, 단위 명, 0명부터 '+max+'명"><svg class="nc-line-svg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g class="nc-line-grid">'+grid+'</g><path class="nc-line-path" d="'+d+'"/>'+points+'</svg><div class="nc-line-targets" style="--nc-line-cols:'+shown.length+'">'+buttons+'</div></div>';
     return `<section class="nc-section" aria-label="접촉 누계 추이"><div class="nc-heading"><strong>접촉 누계 추이</strong><span class="nc-legend">누계 · 명</span></div><div class="nc-kpis nc-line-kpis"><div><span>누계 접촉</span><strong>${smCanonicalCohort(site,range).contacted||0}<small>명</small></strong></div><div title="선택 기간에 처음 접촉한 인원 · 접촉횟수 분류와 중복됩니다"><span>${freshLabel}</span><strong>${count.newCount||0}<small>명</small></strong></div></div><div class="nc-toolbar"><div><button type="button" data-nc-mode="week" aria-pressed="${smNewContactChartMode==='week'}" class="${smNewContactChartMode==='week'?'active':''}">주별</button><button type="button" data-nc-mode="month" aria-pressed="${smNewContactChartMode==='month'}" class="${smNewContactChartMode==='month'?'active':''}">월별</button></div></div><p class="sr12-chart-help">점을 선택하면 해당 기간 신규 접촉자를 확인할 수 있습니다.</p>${lineChart}<div class="nc-chart nc-print-chart" aria-hidden="true" style="--nc-columns:${bins.length}">${bars}</div><details class="nc-list"><summary data-nc-list-title>${escapeHtml(period)} 신규 접촉자${count.newCount?' · '+count.newCount+'명':''}</summary><div data-nc-list-body>${smNewContactNames(count.people)}</div></details><details class="nc-frequency-more"><summary>접촉 횟수별 보기</summary><div class="nc-frequency" aria-label="누계 접촉자의 접촉횟수별 인원">${frequencyHtml}</div></details></section>`;
   }
   function smNewContactNames(people){
@@ -45407,6 +45410,13 @@ window.DashboardInsights=(()=>{
   let activeAnalysisTab='heat';const syncAnalysisShell=()=>{modal.dialog.id=activeAnalysisTab==='heat'||matchMedia('(max-width:820px), (min-width:1000px)').matches?'approvedAnalysis23':'';};
   function draw(k){activeAnalysisTab=k;syncAnalysisShell();for(const b of nav.children)b.setAttribute('aria-selected',String(b.dataset.key===k));body.replaceChildren();body.classList.remove('ins-heat-view');if(k==='heat')heat(body,site,rows);if(k==='issues')issues(body,site,rows);if(k==='compare')comparison(body,site,rows,initial);if(k==='view')view(body);const p=prefs();if(p.savedAt)save({...p,insightTab:k});requestAnimationFrame(fitHeatWindow);}
   for(const k of [...new Set([...(prefs().order||[]),...Object.keys(labels)])].filter(k=>labels[k])){const b=B(labels[k],()=>draw(k));b.dataset.key=k;b.setAttribute('role','tab');nav.append(b);}nav.onkeydown=e=>{if(!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const buttons=[...nav.children],i=buttons.indexOf(document.activeElement),next=(i+(e.key==='ArrowRight'?1:-1)+buttons.length)%buttons.length;buttons[next].focus();buttons[next].click();};modal=uxModal(site.name+' · 현장 분석',host);modal.dialog.classList.add('ins-modal');modal.dialog.__insModal=modal;
+  const analysisNav=()=>document.querySelector('#masterPanel [data-site-action="insights"]');
+  const inactiveAnalysisTabs=new Set();
+  const syncAnalysisNav=()=>{const button=analysisNav();if(button){button.classList.add('active');button.setAttribute('aria-current','page');}
+   for(const tab of document.querySelectorAll('#masterPanel .detail-tabs .dtab.active:not([data-site-action="insights"])')){inactiveAnalysisTabs.add(tab);tab.classList.remove('active');}
+  };
+  document.body.classList.add('ins-analysis-open');syncAnalysisNav();
+  const navObserver=new MutationObserver(syncAnalysisNav);const master=document.getElementById('masterPanel');if(master)navObserver.observe(master,{childList:true,subtree:true});
   function fitHeatWindow(){
    if(!modal?.dialog.isConnected)return;
    const grid=body.querySelector('.ins-heat-grid');if(!grid)return;
@@ -45416,7 +45426,7 @@ window.DashboardInsights=(()=>{
    const height=Math.max(48,Math.min(98,Math.floor((limit-other-gap*(rowCount-1)-3)/rowCount)));
    grid.style.setProperty('--ins-heat-card-height',height+'px');grid.dataset.fitDensity=height<72?'compact':'normal';
   }
-  const resize=()=>{syncAnalysisShell();requestAnimationFrame(fitHeatWindow);};window.addEventListener('resize',resize);modal.setOnClose(()=>window.removeEventListener('resize',resize));
+  const resize=()=>{syncAnalysisShell();requestAnimationFrame(fitHeatWindow);};window.addEventListener('resize',resize);modal.setOnClose(()=>{window.removeEventListener('resize',resize);navObserver.disconnect();document.body.classList.remove('ins-analysis-open');const btn=analysisNav();if(btn){btn.classList.remove('active');btn.removeAttribute('aria-current');}for(const tab of inactiveAnalysisTabs){if(tab.isConnected&&tab.dataset.tab===detailTab)tab.classList.add('active');}});
   document.fonts?.ready.then(fitHeatWindow);draw(labels[tab]?tab:'heat');return modal;
  }
  let restoreKey='';
@@ -74830,13 +74840,13 @@ html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-kpis>div:nth-child(2){display:flex!important;align-items:baseline!important;gap:6px!important;border:0!important;padding:4px 8px!important}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-kpis>div:nth-child(2)>strong{font-size:16px!important}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .sr12-chart-help{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip-path:inset(50%)!important}
-html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-view{position:relative;min-width:0;height:128px;margin:1px 0 5px}
-html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-svg{display:block;width:100%;height:105px;overflow:visible}
+html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-view{position:relative;min-width:0;height:auto;padding-bottom:24px;margin:1px 0 5px}
+html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-svg{display:block;width:100%;height:auto;overflow:visible}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-grid line{stroke:var(--pv-line,var(--line));stroke-width:1;vector-effect:non-scaling-stroke}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-grid text{text-anchor:end;font-size:10px;fill:var(--text-dim,var(--pv-ink))}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-path{fill:none;stroke:var(--pv-accent,var(--accent));stroke-width:2;vector-effect:non-scaling-stroke}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-dot{fill:var(--pv-accent,var(--accent));stroke:var(--pv-paper,var(--card));stroke-width:1;vector-effect:non-scaling-stroke}
-html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-targets{position:absolute;inset:0 1.5625% 0 9.375%;display:grid;grid-template-columns:repeat(var(--nc-line-cols),minmax(0,1fr))}
+html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-targets{position:absolute;inset:0 var(--nc-plot-right,1.5625%) 0 var(--nc-plot-left,9.375%);display:grid;grid-template-columns:repeat(var(--nc-line-cols),minmax(0,1fr))}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-hit{display:flex;align-items:flex-end;justify-content:center;color:var(--pv-ink);background:transparent;border:0;min-width:0;padding:0 0 3px;margin:0;font:inherit;font-size:11px;line-height:1.35;white-space:nowrap;cursor:pointer}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-hit:disabled{color:var(--text-dim);opacity:.6;cursor:default}
 html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .nc-section .nc-line-hit:is(.selected,:hover:not(:disabled)) span{color:var(--pv-accent,var(--accent));text-decoration:underline;text-underline-offset:3px;font-weight:700}
@@ -78209,4 +78219,33 @@ html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBo
 .ff-compact-row-actions{display:flex;gap:4px;align-items:center}.ff-compact-row-actions button{font-size:12px;min-height:28px!important;white-space:normal}
 .ff-compact-row .ff-compact-record{text-align:left;opacity:.8;font-size:12px}
 @media(max-width:620px){.ff-compact-listhead,.ff-identity-v2 .ff-compact-row{grid-template-columns:minmax(0,36fr) minmax(0,29fr) minmax(0,14fr) minmax(0,21fr);gap:4px}.ff-compact-person b{font-size:11px}.ff-compact-person small,.ff-compact-row .ff-compact-record{font-size:10px}.ff-compact-row-actions button{font-size:10px;padding-inline:4px}.ff-compact-row-actions>.ff-picked{display:none}}
+</style>
+<style id="hocco-stable-layout-1228b">
+@media screen{
+ html[data-review-1210] body.ux383{--hocco-small:12px;--hocco-body:14px;--hocco-title:18px;--hocco-number:21px}
+ html[data-review-1210] body.ux383 :is(#masterPanel,#contactReportBody,#globalStatsBody){--ui-type-small:var(--hocco-small)!important;--ui-type-micro:var(--hocco-small)!important;--ui-type-body:var(--hocco-body)!important;--ui-type-section:var(--hocco-title)!important;--ui-type-title:var(--hocco-title)!important}
+ body.ins-analysis-open #masterPanel .detail-tabs .dtab.active:not([data-site-action="insights"]){background:transparent!important;border-color:transparent!important;box-shadow:none!important;color:var(--text-main,var(--pv-ink))!important;font-weight:500!important}
+ body.ins-analysis-open #masterPanel [data-site-action="insights"]{background:var(--accent-soft,var(--pv-soft))!important;color:var(--accent,var(--pv-accent))!important;border:1px solid var(--accent,var(--pv-accent))!important;border-radius:7px!important;font-weight:700!important}
+ #contactReportBody .visit-quick-sites .report-manager-card{height:57px!important;min-height:57px!important;max-height:57px!important;padding:7px 9px!important;overflow:hidden!important;box-sizing:border-box}
+ #contactReportBody .visit-quick-sites .report-manager-card-head{display:flex!important;gap:5px!important;justify-content:space-between;min-width:0;font-size:var(--hocco-body)!important;white-space:nowrap}
+ #contactReportBody .visit-quick-sites .report-manager-card-head>span:first-child{display:block;flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #contactReportBody .visit-quick-sites .report-manager-site-line{height:17px!important;max-height:17px!important;line-height:17px!important;white-space:nowrap!important;overflow:hidden!important;text-overflow:ellipsis!important;font-size:var(--hocco-small)!important}
+ #contactReportBody .cis-site-grid>.cis-site-card{content-visibility:auto;contain-intrinsic-size:auto 245px}
+ #globalStatsBody .nc-section .nc-line-view{height:auto!important;padding-bottom:23px!important}
+ #globalStatsBody .nc-section .nc-line-svg{height:auto!important;width:100%!important;aspect-ratio:auto!important;max-height:none!important}
+ #globalStatsBody .nc-section .nc-line-targets{inset:0 var(--nc-plot-right,1.5625%) 0 var(--nc-plot-left,9.375%)!important}
+ #detailBody .mgr-breakdown-wrap .mgr-cal-grid .mgr-cal-cell{contain:layout paint style}
+}
+@media screen and (max-width:820px){
+ html[data-review-1210] body.ux383{--hocco-small:11px;--hocco-body:13px;--hocco-title:16px;--hocco-number:19px}
+ #contactReportBody .visit-quick-sites .report-manager-card{height:54px!important;min-height:54px!important;max-height:54px!important}
+}
+</style>
+<style id="hocco-shared-font-size-1228b">
+@media screen{
+html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStatsBody) :is(.cis-kpi>.v,.mgr-kpis .v,.site-metric-number,.stat-value){font-size:var(--hocco-number)!important;line-height:1.2!important}
+html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStatsBody) :is(.report-section-title,.report-flow-heading,.cis-site-card-name){font-size:var(--hocco-title)!important;line-height:1.35!important}
+html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStatsBody) :is(.log-text,.mi-compact-note,.cis-issue-text,.sc-readable-table tbody :is(th,td)){font-size:var(--hocco-body)!important;line-height:1.42!important}
+html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStatsBody) :is(.cis-site-card-meta,.hocco1210-stat-basis,.sc-readable-table thead th,.mgr-unassigned-note){font-size:var(--hocco-small)!important;line-height:1.35!important}
+}
 </style>
