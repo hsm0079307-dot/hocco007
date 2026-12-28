@@ -16866,10 +16866,42 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  const copy=x=>JSON.parse(JSON.stringify(x)),same=(a,b)=>JSON.stringify(a??null)===JSON.stringify(b??null);
  const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
  let dialog=null,state=null,toast=null,fitPending=false,observedRoot=null;const fitObserver=new MutationObserver(scheduleFit);
+ const YEAR_HANDOFF='calendar_lounge_hours_year_handoff_v1';
  function dateISO(value){if(/^\d{4}-\d{2}-\d{2}$/.test(value||''))return value;const m=String(value||'').match(/^(\d{1,2})-(\d{1,2})$/);return m?CalendarFoundation.year+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0'):'';}
  function selectedDate(){return dateISO(document.querySelector('#fdDays .fd-day.selected')?.dataset.availabilityKey||document.querySelector('.pro-day.selected')?.dataset.key)||CalendarFoundation.year+'-01-01';}
  function target(){return {mode:state.mode,group:dialog.querySelector('[data-lh-group]').value,target:state.mode==='date'?dialog.querySelector('[data-lh-date]').value:Number(dialog.querySelector('[data-lh-weekday]').value)};}
  function targetValid(t){return P.groups.some(g=>g.id===t.group)&&(t.mode==='date'?P.weekday(t.target)>=0&&t.target.startsWith(CalendarFoundation.year+'-'):Number.isInteger(t.target)&&t.target>=0&&t.target<=6);}
+ function adjacentDate(date){const y=Number(String(date).slice(0,4));return P.weekday(date)>=0&&Math.abs(y-CalendarFoundation.year)<=1;}
+ function moveToDate(date,group){
+  if(!owner()||!adjacentDate(date)||date.startsWith(CalendarFoundation.year+'-'))return false;
+  if(state?.saving||state?.pending.size){
+   if(dialog){dialog.querySelector('[data-lh-date]').value=state.lastDate;dialog.querySelector('[data-lh-message]').textContent='현재 연도의 변경 내용을 먼저 저장하거나 취소한 후 다른 연도를 선택해 주세요.';}
+   return false;
+  }
+  try{sessionStorage.setItem(YEAR_HANDOFF,JSON.stringify({date,group,at:Date.now()}));}
+  catch{if(dialog)dialog.querySelector('[data-lh-message]').textContent='연도 이동을 준비하지 못했습니다. 달력에서 해당 월을 먼저 열어주세요.';return false;}
+  CalendarFoundation.navigateYear(date);return true;
+ }
+ function dateChanged(){
+  if(!state||!owner())return;
+  const input=dialog.querySelector('[data-lh-date]'),date=input.value;
+  if(adjacentDate(date)&&!date.startsWith(CalendarFoundation.year+'-')){moveToDate(date,target().group);return;}
+  if(P.weekday(date)>=0&&date.startsWith(CalendarFoundation.year+'-'))state.lastDate=date;
+  render();
+ }
+ function resumeYear(){
+  let handoff;try{handoff=JSON.parse(sessionStorage.getItem(YEAR_HANDOFF)||'null');sessionStorage.removeItem(YEAR_HANDOFF);}catch{return;}
+  if(!handoff||!owner()||!P.groups.some(g=>g.id===handoff.group)||P.weekday(handoff.date)<0||!handoff.date.startsWith(CalendarFoundation.year+'-')||CalendarFoundation.requestedMonth!==handoff.date||Date.now()-handoff.at>120000)return;
+  const until=Date.now()+35000;
+  const check=()=>{
+   if(!owner()||dialog?.open)return;
+   const sync=window.calendarSyncState,ready=CalendarFoundation.ready&&sync?.connected&&!sync.conflict&&!sync.pending&&(/동기화 완료|일정 저장으로 동기화 시작/.test(sync.message||''));
+   if(ready){open({mode:'date',date:handoff.date,group:handoff.group});return;}
+   if(Date.now()<until)setTimeout(check,250);
+   else alert('선택한 연도로 이동했습니다. 공유 일정 연결 상태를 확인한 뒤 관리 → 라운지 운영 시간을 다시 열어 주세요.');
+  };
+  check();
+ }
  function key(t){return P.keyFor(t.mode,t.group,t.target);}
  function description(t){return t.group+' · '+(t.mode==='date'?t.target:names[t.target]+'요일');}
  function baseValues(t){return t.mode==='date'?P.weeklyTimes(t.group,P.weekday(t.target),preview()):P.defaultTimes(t.group,t.target);}
@@ -16942,8 +16974,8 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
   dialog.innerHTML='<header class="lh-head"><h2 id="loungeOperatingHoursTitle">라운지 운영 시간</h2><button type="button" class="lh-close" data-lh-close aria-label="라운지 운영 시간 닫기">닫기</button></header><div class="lh-body"><nav class="lh-modes" role="tablist" aria-label="운영 시간 적용 범위"><button type="button" role="tab" data-lh-mode="week">기본 운영 시간</button><button type="button" role="tab" data-lh-mode="date">특정 날짜</button></nav><div class="lh-scope"><label>라운지 구분<select data-lh-group aria-label="라운지 구분"></select></label><label data-lh-weekday-label>요일<select data-lh-weekday aria-label="적용 요일"></select></label><label data-lh-date-label hidden>날짜<input type="date" data-lh-date aria-label="적용 날짜"></label></div><p class="lh-context" data-lh-context></p><div class="lh-list-head"><strong>운영 시간</strong><span data-lh-count></span></div><div class="lh-clock-head"><span></span><span>시간</span><span>정원 (명)</span><span></span></div><div class="lh-clock-list" data-lh-times></div><p class="lh-seat-help">정원을 입력하면 남은 좌석을 표시합니다. 빈칸은 시간만 표시합니다.</p><button type="button" class="lh-add" data-lh-add>+ 시간 추가</button><button type="button" class="lh-reset" data-lh-reset></button><details class="lh-reservations" data-lh-reservations hidden><summary></summary><ul></ul></details><p class="lh-message" data-lh-message role="alert"></p></div><footer class="lh-foot"><small data-lh-pending></small><button type="button" data-lh-close>취소</button><button type="button" class="lh-save" data-lh-save>저장</button></footer>';
   const groups=dialog.querySelector('[data-lh-group]');for(const g of P.groups){const option=el('option','',g.id);option.value=g.id;groups.append(option);}
   const days=dialog.querySelector('[data-lh-weekday]');for(const day of[1,2,3,4,5,6,0]){const option=el('option','',names[day]+'요일');option.value=day;days.append(option);}
-  const date=dialog.querySelector('[data-lh-date]');date.min=CalendarFoundation.year+'-01-01';date.max=CalendarFoundation.year+'-12-31';
-  for(const n of[groups,days,date])n.addEventListener('change',render);
+  const date=dialog.querySelector('[data-lh-date]');date.min=(CalendarFoundation.year-1)+'-01-01';date.max=(CalendarFoundation.year+1)+'-12-31';
+  for(const n of[groups,days])n.addEventListener('change',render);date.addEventListener('change',dateChanged);
   dialog.querySelectorAll('[data-lh-mode]').forEach(n=>n.onclick=()=>{state.mode=n.dataset.lhMode;render();});
   dialog.querySelectorAll('[data-lh-close]').forEach(n=>n.onclick=()=>dialog.close());
   dialog.querySelector('[data-lh-add]').onclick=()=>{remember([...inputValues(),''],false,[...inputLimits(),'']);renderClocks();dialog.querySelector('[data-lh-times] .lh-clock-row:last-child input')?.focus();};
@@ -16951,9 +16983,11 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
   dialog.querySelector('[data-lh-save]').onclick=save;dialog.addEventListener('close',()=>{state=null;});dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});document.body.append(dialog);
  }
  function open(options={}){
-  if(!owner())return false;create();const date=dateISO(options.date)||selectedDate(),group=P.groupForSite(options.group)||(typeof calendarSelectedSite==='function'?P.groupForSite(calendarSelectedSite()):'')||'1단지';
+  if(!owner())return false;const date=dateISO(options.date)||selectedDate(),group=P.groupForSite(options.group)||(typeof calendarSelectedSite==='function'?P.groupForSite(calendarSelectedSite()):'')||'1단지';
+  if(options.mode==='date'&&adjacentDate(date)&&!date.startsWith(CalendarFoundation.year+'-'))return moveToDate(date,group);
+  create();
   const weekday=P.weekday(date),preferred=P.weeklyTimes(group,weekday).length?weekday:Number(Object.keys(P.group(group).days)[0]??3);
-  state={initial:copy(P.read()),pending:new Map(),mode:options.mode==='date'?'date':'week',saving:false};
+  state={initial:copy(P.read()),pending:new Map(),mode:options.mode==='date'?'date':'week',saving:false,lastDate:date};
   dialog.querySelector('[data-lh-group]').value=group;dialog.querySelector('[data-lh-weekday]').value=preferred;dialog.querySelector('[data-lh-date]').value=date;
   document.getElementById('fdAdminMenu')?.classList.remove('on');render();if(!dialog.open)dialog.showModal();return true;
  }
@@ -16978,6 +17012,7 @@ html:not([data-calendar-access="owner"]) [data-lounge-hours-open]{display:none!i
  document.fonts?.ready.then(scheduleFit);document.fonts?.addEventListener('loadingdone',scheduleFit);
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
  window.CalendarLoungeHours=Object.freeze({open});
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',resumeYear,{once:true});else resumeYear();
 })();
 
 </script>
