@@ -34866,6 +34866,21 @@ function paperPrintSource(title,subtitle,source,{portrait=true,wide=false,css=''
  if(!source)return;
  return window.dashboardPrintReport({title,subtitle,portrait,wide,table:'<div class="paper-body">'+paperMarkup(source)+'</div>',extraCss:paperReportCss+css});
 }
+function iprContactDigest(heading, raw){
+ const parts=String(heading||'').split(' · '), date=parts.find(x=>/^\d{2}\/\d{2}$/.test(x.trim()))||'';
+ const speaker=parts[0]?.trim()||'';
+ const full=String(raw||'').replace(/\s+/g,' ').trim();
+ if(!full)return {heading:[date,speaker].filter(Boolean).join('  '),sentences:[],omitted:false};
+ const sentences=full.split(/(?<=[.!?])\s+|\s*;\s*/).map(x=>x.trim()).filter(Boolean);
+ const scores=sentences.map((text,i)=>({text,i,score:(/입찰|선정|시공사|통합심의|인가|총회|정사위|상가협의|이주비|분담금|금융|설문|TF|홍보금지|홍보물/.test(text)?5:0)+(/요청|예정|반대|우려|확정|공유|의견|합의|결정|금지|제안/.test(text)?3:0)-(/안부|인사드|방문하여 인사/.test(text)?3:0)}));
+ const chosen=[];let length=0;
+ for(const c of scores.sort((a,b)=>b.score-a.score||a.i-b.i)){
+  if(chosen.length>=3||length+c.text.length>200)continue;
+  chosen.push(c);length+=c.text.length;
+ }
+ if(!chosen.length&&scores.length){chosen.push(scores[0]);}
+ return {heading:[date,speaker].filter(Boolean).join('  '),sentences:chosen.sort((a,b)=>a.i-b.i).map(x=>x.text),omitted:chosen.length<sentences.length};
+}
 function paperContactReport(){
  const source=document.getElementById('contactReportBody'),range=document.getElementById('reportRangeLabel');
  const titles={summary:'통합 접촉현황',sites:'현장별 방문현황',contacts:'접촉자별 현황',search:'접촉 기록 검색',tours:'투어 예약 현황'};
@@ -34915,10 +34930,10 @@ function paperContactReport(){
      const noteHead=fmt(noteHeadNode?.textContent);
      if(noteHeadNode)noteHeadNode.remove();
      const noteBody=dropRefs(fmt(noteCopy?.textContent));
-     const noteText=dropRefs([noteHead,noteBody].filter(Boolean).join(' · '));
-     const stripe=index%2?' ipr-alt':'';
-     const cells='<tr class="ipr-data'+stripe+'"><td class="ipr-site"><strong>'+esc(name)+'</strong>'+(latest?'<span class="ipr-latest">'+esc(latest.replace(/^최근보고\s*/,'최근 '))+'</span>':'')+(otherMeta.length?'<span class="ipr-meta">'+esc(otherMeta.join(' · '))+'</span>':'')+'</td><td class="ipr-value">'+esc(contact||'—')+'</td><td class="ipr-rate"><div class="ipr-rate-inner">'+(pct!==null?'<span class="ipr-rate-track"><i style="width:'+pct+'%"></i></span><strong>'+esc(rate)+'</strong>':'<span class="ipr-rate-unknown">—</span>')+'</div></td>'+[0,1,2].map(i=>'<td class="ipr-value">'+esc(mini[i]||'—')+'</td>').join('')+'</tr>';
-     const noteRow=noteText?'<tr class="ipr-note-row"><td colspan="6"><div class="ipr-note"><strong>주요 접촉</strong><div>'+esc(noteText)+'</div></div></td></tr>':'';
+     const digest=iprContactDigest(noteHead,noteBody);
+     const stripe='';
+     const cells='<tr class="ipr-data'+stripe+'"><td class="ipr-site"><strong>'+esc(name)+'</strong>'+(latest?'<span class="ipr-latest">'+esc(latest.replace(/^최근보고\s*/,'최근 '))+'</span>':'')+'</td><td class="ipr-value">'+esc(contact||'—')+'</td><td class="ipr-rate"><div class="ipr-rate-inner">'+(pct!==null?'<span class="ipr-rate-track"><i style="width:'+pct+'%"></i></span><strong>'+esc(rate)+'</strong>':'<span class="ipr-rate-unknown">—</span>')+'</div></td>'+[0,1,2].map(i=>'<td class="ipr-value">'+esc(mini[i]||'—')+'</td>').join('')+'</tr>';
+     const noteRow=digest.sentences.length?'<tr class="ipr-note-row"><td colspan="6"><div class="ipr-note"><strong>주요 접촉</strong><div><b class="ipr-speaker">'+esc(digest.heading)+'</b>'+digest.sentences.map(x=>'<div class="ipr-note-line">'+esc(x)+'</div>').join('')+(digest.omitted?'<span class="ipr-note-more">상세는 보고서 원문 참고</span>':'')+'</div></div></td></tr>':'';
      return '<tbody class="ipr-site-group">'+cells+noteRow+'</tbody>';
    }).join('');
    return '<section class="ipr-office"><div class="ipr-office-heading"><strong>'+esc(officeName)+'</strong>'+(siteCount?'<span>'+esc(siteCount)+'</span>':'')+'</div><table class="ipr-table"><colgroup><col style="width:18%"><col style="width:20%"><col style="width:23%"><col style="width:12.5%"><col style="width:12.5%"><col style="width:14%"></colgroup><thead><tr><th scope="col">현장명</th><th scope="col">누계 접촉</th><th scope="col">소유주 접촉률</th><th scope="col">기간접촉</th><th scope="col">방문일수</th><th scope="col">집행부 접촉</th></tr></thead>'+rows+'</table></section>';
@@ -34931,15 +34946,15 @@ function paperContactReport(){
  body{color:#263243;background:#eeeaf2;font-family:'Pretendard','Apple SD Gothic Neo','Malgun Gothic',Arial,sans-serif}
  .sheet{padding:7mm 9mm;max-width:1120px}
  .sheet>.report-content>header{position:relative;background:transparent;border:0;border-bottom:1px solid #ddd7e7;padding:0 4mm 3.3mm 5mm;margin:0 0 3.5mm;break-inside:avoid;break-after:avoid}
- .sheet>.report-content>header:before{content:'';position:absolute;left:0;top:.2mm;bottom:3.7mm;width:1.7mm;background:#68538e}
- .sheet>.report-content>header:after{content:'${modeLabel} 접촉 리포트';position:absolute;right:0;top:1.6mm;font-size:11pt;font-weight:700;color:#51416f}
- .sheet>.report-content>header h1{font-size:19pt;font-weight:740;line-height:1.2;letter-spacing:-.2pt;color:#263243;margin:0 0 1mm;max-width:75%}
+ .sheet>.report-content>header:before{content:none}
+ .sheet>.report-content>header:after{content:none}
+ .sheet>.report-content>header{display:flex;align-items:baseline;justify-content:space-between;gap:4mm;padding-left:0}.sheet>.report-content>header h1{font-size:18pt;font-weight:740;line-height:1.2;letter-spacing:-.2pt;color:#263243;margin:0;max-width:75%}.sheet>.report-content>header .subtitle{text-align:right;flex-shrink:0}
  .sheet>.report-content>header .subtitle{font-size:10pt;color:#70778b}
  .actions button{background:#51416f}
  .ipr-body{font-size:10pt;line-height:1.38;color:#263243}
- .ipr-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;background:#f0ebf7;border-radius:3mm;padding:3.5mm 0;margin:0 0 3.5mm;break-inside:avoid}
+ .ipr-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;background:transparent;border-bottom:1px solid #e2dfe8;padding:2mm 0 4mm;margin:0 0 3.5mm;break-inside:avoid}
  .ipr-kpi{padding:0 5mm;min-width:0}
- .ipr-kpi:not(:last-child){border-right:1px solid #d7cce6}
+ .ipr-kpi:not(:last-child){border-right:0}
  .ipr-kpi-label{font-size:10pt;color:#70778b;line-height:1.25;margin-bottom:.8mm}
  .ipr-kpi-number{display:flex;align-items:baseline;gap:1.7mm;line-height:1.2;font-variant-numeric:tabular-nums}
  .ipr-kpi-number strong{font-size:17pt;font-weight:740;letter-spacing:-.3pt;color:#263243}
@@ -34971,7 +34986,7 @@ function paperContactReport(){
  .ipr-rate-unknown{color:#70778b;font-size:10pt}
  .ipr-body .ipr-table tr.ipr-note-row{background:#fff;break-inside:avoid;page-break-inside:avoid}
  .ipr-body .ipr-table tr.ipr-note-row td{padding:1mm 2.8mm 2.2mm}
- .ipr-note{display:grid;grid-template-columns:19mm minmax(0,1fr);gap:2mm;border-left:1.1mm solid #68538e;padding:1mm 0 1mm 2.1mm;font-size:9.7pt;line-height:1.42;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}
+ .ipr-note{display:grid;grid-template-columns:25mm minmax(0,1fr);gap:2mm;border:0;padding:1.5mm 0 2mm;font-size:10.5pt;line-height:1.45;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}.ipr-speaker{display:block;margin-bottom:1mm;font-size:10.5pt}.ipr-note-line{margin:.6mm 0}.ipr-note-more{font-size:9pt;color:#70778b}.ipr-body .ipr-table th:not(:first-child),.ipr-body .ipr-table td.ipr-value{text-align:center}
  .ipr-note>strong{color:#51416f;font-weight:700}
  .ipr-note>div{min-width:0;color:#263243}
  footer.page-footer{border-top:1px solid #e4e1e9;color:#70778b;margin-top:2mm;padding-top:1.4mm}
@@ -42443,6 +42458,19 @@ function ffIdentitySafePlan(groups,stats){
  return proposed;
 }
 
+function ffIdentityRecommendedPlan(groups,stats){
+ const proposed=new Map(),targets=new Map(),blocked=new Set();
+ for(const group of groups||[]){
+  if(group.state==='approved'&&group.target?.id)blocked.add(String(group.target.id));
+  if(!ffIdentityNeedsReview(group))continue;
+  const hit=ffIdentitySafeCandidate(group,stats)||ffIdentityBlankRecommendation(group,stats);
+  if(!hit)continue;
+  const id=String(hit.target.id);
+  if(!targets.has(id))targets.set(id,[]);targets.get(id).push(group.key);proposed.set(group.key,hit);
+ }
+ for(const [id,keys] of targets)if(keys.length!==1||blocked.has(id))for(const key of keys)proposed.delete(key);
+ return proposed;
+}
 function ffIdentityReviewGroup(group,stats,former=null){
  if(group.state!=='pending'||!stats||group.undoAuto)return group;
  const safe=former?ffIdentitySafeCandidate(group,stats,former):null;
@@ -42596,6 +42624,9 @@ function ffIdentityDecide(site,changes,entries=ffIdentityQueue(site)){
  const index=ffIdentityIndex(site.excelStats),all=new Map(entries.map(g=>[g.key,g]));
  const when=new Date().toISOString();
  const batch=changes.some(change=>change.action==='safe-batch')?ffIdentitySafePlan(entries,site.excelStats):new Map();
+ const recommendedBatch=changes.some(change=>change.action==='recommend-batch')?ffIdentityRecommendedPlan(entries,site.excelStats):new Map();
+ const picked=changes.filter(c=>c.personId&&['safe-batch','move','recommend-batch'].includes(c.action));
+ if(changes.some(c=>c.action==='recommend-batch')&&new Set(picked.map(c=>String(c.personId))).size!==picked.length)throw Error('같은 현재 대상에 여러 이전 기록이 선택되었어요. 직접 확인해 주세요.');
  for(const change of changes){
   const g=all.get(change.key);
   if(!g||g.state!==change.state)throw Error('확인 상태가 바뀌었습니다. 목록을 다시 열어 주세요.');
@@ -42605,6 +42636,10 @@ function ffIdentityDecide(site,changes,entries=ffIdentityQueue(site)){
   if(change.action==='safe-batch'){
    const safe=batch.get(g.key);if(!safe||String(safe.target.id)!==String(change.personId)||!g.records.length)throw Error('자동 연결 근거가 바뀌었어요. 최신 대상 확인 목록을 다시 열어 주세요.');
    all.set(g.key,{...g,state:'approved',target:safe.target,selected:g.records.map((_,i)=>i),automatic:true,linkIdentity:true,suggested:null,reason:safe.reason,decidedAt:when});continue;
+  }
+  if(change.action==='recommend-batch'){
+   const hit=recommendedBatch.get(g.key);if(!hit||String(hit.target.id)!==String(change.personId)||hit.target.fingerprint!==change.expectedFingerprint)throw Error('추천 대상이 바뀌었거나 중복이에요. 다시 확인해 주세요.');
+   all.set(g.key,{...g,state:'approved',target:hit.target,selected:g.records.map((_,i)=>i),automatic:false,linkIdentity:true,suggested:null,reason:'사용자 일괄 확인 · '+hit.reason,decidedAt:when});continue;
   }
   const person=index.id.get(String(change.personId||''));
   const target=person?{id:person.personId,fingerprint:ffIdentityFingerprint(person),name:person.name,unit:person.unit||person.parcel||''}:null;
@@ -42703,10 +42738,10 @@ async function ffIdentityOpen(){
   const parts=miPairs().filter(p=>ffIdentityQueue(p.site).length);
   const groups=parts.flatMap((p,pi)=>{
    const siteKey=ffIdentitySiteKey(p.site),queue=ffIdentityQueue(p.site),plan=ffIdentitySafePlan(queue,p.site.excelStats),baseline=JSON.stringify(queue);
-   const index=ffIdentityIndex(p.site.excelStats);
+   const index=ffIdentityIndex(p.site.excelStats),recommendPlan=ffIdentityRecommendedPlan(queue,p.site.excelStats);
    return queue.map(g=>{
     const safe=plan.get(g.key),weak=!safe&&ffIdentityBlankRecommendation(g,p.site.excelStats);
-    return {p,pi,g,siteKey,baseline,index,safe,hit:safe||weak||null,importId:String(p.site.excelStats?.importInfo?.importId||'')};
+    return {p,pi,g,siteKey,baseline,index,safe,bulkHit:recommendPlan.get(g.key),hit:safe||weak||null,importId:String(p.site.excelStats?.importInfo?.importId||'')};
    });
   });
   cached={parts,groups};
@@ -42750,6 +42785,19 @@ async function ffIdentityOpen(){
    }
   }
   const saveTools=host.querySelector('.ff-compact-save');
+  if(tab==='recommend'){
+   const claimed=new Set([...drafts.values()].filter(v=>v.personId).map(v=>JSON.stringify([v.x.siteKey,String(v.personId)])));
+   const eligible=visible.filter(x=>x.bulkHit&&!drafts.has(ref(x))&&!claimed.has(JSON.stringify([x.siteKey,String(x.bulkHit.target.id)])));
+   const allSave=uxButton('전체 선택 저장 '+eligible.length,()=>{
+    if(busy||!eligible.length)return;
+    const total=eligible.length+drafts.size;
+    if(!confirm('현재 현장 필터의 추천 후보 '+eligible.length+'묶음과 기존 선택 '+drafts.size+'묶음(총 '+total+')을 저장할까요?\n이름만 일치하고 동호수가 없는 추천도 포함됩니다. 다른 사람 또는 중복 후보는 직접 확인 목록에서 처리해 주세요.'))return;
+    const records=[...drafts.values(),...eligible.map(x=>({x,action:'recommend-batch',personId:x.bulkHit.target.id,expectedFingerprint:x.bulkHit.target.fingerprint}))];
+    for(const record of records)drafts.set(ref(record.x),record);
+    void save(records);
+   },'btn btn-ghost');
+   allSave.disabled=!eligible.length;saveTools.append(allSave);
+  }
   const saveBtn=uxButton('선택 저장 '+drafts.size,()=>{if(!drafts.size||!confirm('선택한 '+drafts.size+'묶음을 한 번에 저장할까요?'))return;void save([...drafts.values()]);},'btn btn-primary');
   saveBtn.disabled=!drafts.size;saveTools.append(saveBtn);
   if(drafts.size){
