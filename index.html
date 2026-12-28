@@ -4605,6 +4605,8 @@ async function monthlyImportSaveSites(chosen,fresh,key,month,api,stillHere,progr
   const next={...remote,reportSpecialNotesByPeriod:{...(remote.reportSpecialNotesByPeriod||{}),[key]:item.text},monthlyBriefCoverage:{...(remote.monthlyBriefCoverage||{})}};
   if(item.coverage)next.monthlyBriefCoverage[month]={...item.coverage,noteHash:signature(item.text),savedAt:new Date().toISOString()};
   else delete next.monthlyBriefCoverage[month];
+  if(typeof window!=='undefined'&&window.SiteRecovery)try{await window.SiteRecovery.capture(item.office,remote,next,['reportSpecialNotesByPeriod','monthlyBriefCoverage'],'월간정리 업로드',stillHere);}catch(e){hold(e.message);stopped=true;continue;}
+  if(!stillHere()){hold('관리자 연결 변경 · 저장 중단');stopped=true;continue;}
   let wr;
   try{wr=await api.put(url,tag,next);}catch{}
   if(wr?.status===412){hold('저장 직전 다른 기기에서 이 현장 변경');continue;}
@@ -12057,6 +12059,7 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
             <button class="menu-item-btn" id="themeToggleBtn" type="button" title="다크/라이트 모드 전환">🌙 다크/라이트 전환</button>
             <button class="menu-item-btn" id="dashboardFontSettings" data-ui-font-open type="button">가 전체 글꼴 변경</button>
             <button class="menu-item-btn" id="dashboardColorSettings" type="button">◐ 화면 색상 변경</button>
+            <button class="menu-item-btn" id="perf1228-open" type="button">◷ 속도 진단</button>
             <button class="menu-item-btn" id="refreshDataBtn" type="button" title="클라우드에서 최신 데이터 다시 불러오기">🔄 새로고침</button>
              <button class="menu-item-btn" id="pastPlannedProgressMenuBtn" type="button">진행단계 · 지난 예정 찾기</button>
             <button class="menu-item-btn" id="wholeOverviewAuditMenuBtn" type="button" title="사업현황·진행단계 공식 자료 대조">🔎 전체 검증</button>
@@ -12069,7 +12072,7 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
           <summary class="menu-section-title">📊 리포트</summary>
           <div class="menu-section-body">
             <button class="menu-item-btn" id="globalStatsMenuBtn" type="button">📌 현장 상세집계</button>
-            <button class="menu-item-btn" id="allSiteAuditBtn" type="button">🔎 전체 현장 집계검증</button>
+            <button class="menu-item-btn" id="allSiteAuditBtn" type="button">🔎 전체 현장 집계검증</button><button class="menu-item-btn" id="qualityMonitorMenuBtn" type="button" hidden>자동 오류 점검</button>
             <button class="menu-item-btn" id="handoverBtn" type="button">🤝 인수인계 리포트</button>
           </div>
         </details>
@@ -12081,6 +12084,7 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
               <input id="excelInput" type="file" accept=".xlsx,.xls,.csv" style="display:none;">
             </label>
             <button class="menu-item-btn" id="templateBtn" type="button">📄 양식 다운로드</button>
+            <button class="menu-item-btn" id="siteRecoveryMenuBtn" type="button">백업·복구</button>
             <button class="menu-item-btn" id="exportBtn" type="button">📥 엑셀 다운로드</button>
             <button class="menu-item-btn" id="missingCoordsBtn" type="button">📍 좌표없음</button>
           </div>
@@ -12114,7 +12118,7 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
           <button class="menu-item-btn" id="mobileNavManagementBtn" type="button">📋 전체 현장표</button>
           <button class="menu-item-btn" id="mobileNavCalendarBtn" type="button">📅 일정 캘린더</button>
           <button class="menu-item-btn" id="mobileNavReportBtn" type="button">📊 통합 접촉현황</button>
-          <button class="menu-item-btn" id="mobileNavGlobalStatsBtn" type="button">📌 현장 상세집계</button>
+          <button class="menu-item-btn" id="mobileNavGlobalStatsBtn" type="button">📌 현장 상세집계</button><button class="menu-item-btn" id="qualityMonitorMobileBtn" type="button" hidden>자동 오류 점검</button>
           <button class="menu-item-btn" id="mobileNavTourBtn" type="button">🚗 투어예약</button>
         </div>
       </div>
@@ -13777,6 +13781,8 @@ async function mfPendingApply(groups,api,stillHere,progress){
   if(conflict){held.push({site:g.site,reason:'저장 직전 서버 수정'});continue;}
   if(!stillHere()){held.push({site:g.site,reason:'관리자 연결 변경'});break;}
   if(g.fields.every(f=>mfPendingSame(remote[f.field],f.value))){confirmed.push(g);continue;}
+  if(typeof window!=='undefined'&&window.SiteRecovery)try{await window.SiteRecovery.capture(g.office,remote,next,g.fields.map(f=>f.field),'미전송 자료 반영',stillHere);}catch(e){held.push({site:g.site,reason:e.message});break;}
+  if(!stillHere()){held.push({site:g.site,reason:'관리자 연결 변경 · 저장 중단'});break;}
   let wr;try{wr=await api.put(url,tag,next);}catch{}
   if(wr?.status===412){held.push({site:g.site,reason:'동시 수정'});continue;}
   let saved;try{const r=await api.get(url,false);if(r.ok)saved=await r.json();}catch{}
@@ -13812,6 +13818,8 @@ async function mfAdminSiteTransaction(site,changes,options={}){
  if(!stillHere())throw Error('관리자 연결 또는 미전송 자료가 변경되었습니다.');
  let saved=remote;
  if(fields.length){
+  if(typeof window!=='undefined'&&window.SiteRecovery)await window.SiteRecovery.capture(office,remote,next,fields,options.backupKind||'현장 자료 저장',stillHere);
+  if(!stillHere())throw Error('관리자 연결 변경 · 저장 중단');
   let wr;try{wr=await api.put(url,tag,next);}catch{}
   if(wr?.status===412)throw Error('저장 직전에 다른 변경이 발생했습니다. 입력은 유지됩니다.');
   let check;try{const r=await api.get(url,false);if(r.ok)check=await r.json();}catch{}
@@ -37086,6 +37094,8 @@ async function bfSaveContactSummarySite(site,baseline,value,validateRemote){
  if(validateRemote)validateRemote(remote,fresh);
  if(!stillHere())throw Error('관리자 로그인이 바뀌어서 저장하지 않았어요.');
  const next={...remote,contactSummaryViews:value};
+ if(typeof window!=='undefined'&&window.SiteRecovery)await window.SiteRecovery.capture(pair.office,remote,next,['contactSummaryViews'],'한줄평가 저장',stillHere);
+ if(!stillHere())throw Error('관리자 연결 변경 · 저장 중단');
  let wr=null, failure=null;
  try{wr=await fetch(siteUrl,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':etag},body:JSON.stringify(next),signal:AbortSignal.timeout(25000)});}
  catch(e){failure=e;}
@@ -43487,6 +43497,8 @@ async function ffRosterTargetedSave(rows,initial,api,stillHere,onProgress){
   let oldQueue,queue;
   try{oldQueue=ffIdentityQueue(remote);queue=ffIdentityCollect(remote,remote.excelStats,c.stats);}catch{hold('인물 연결 검토를 준비하지 못함 · 저장 요청하지 않음');continue;}
   const next={...remote,excelStats:row.nextStats,ownerBirthDates:row.nextBirthDates};
+  if(typeof window!=='undefined'&&window.SiteRecovery)try{await window.SiteRecovery.capture(p.office,remote,next,['excelStats','ownerBirthDates'],'명부 업로드',stillHere);}catch(e){hold(e.message);stopped=true;continue;}
+  if(!stillHere()){hold('관리자 연결 변경 · 저장 중단');stopped=true;continue;}
   let wr;
   try{wr=await put(url,tag,next);}catch{}
   if(wr?.status===412){hold('저장 직전 다른 기기에서 이 현장을 변경함');continue;}
@@ -46202,7 +46214,7 @@ function uiBrowsingInstall(){
  uiRestoreBrowse(document.getElementById('detailBody'));scheduleUiDecoration();
 }
 uiBrowsingInstall();
-
+window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!b)return;b.bind(()=>renderMainScreen,v=>renderMainScreen=v,'첫 화면','화면 구성 실행 시간');b.bind(()=>renderDetailPanel,v=>renderDetailPanel=v,'현장 이동','화면 구성 실행 시간');b.bind(()=>renderDetailBody,v=>renderDetailBody=v,null,'화면 구성 실행 시간');b.bind(()=>renderContactReport,v=>renderContactReport=v,'보고서','화면 구성 실행 시간');b.bind(()=>renderIntegratedSummary,v=>renderIntegratedSummary=v,'통합접촉현황','화면 구성 실행 시간');b.bind(()=>renderGlobalStats,v=>renderGlobalStats=v,'현장관리','화면 구성 실행 시간');b.bind(()=>renderCalendarView,v=>renderCalendarView=v,'일정','화면 구성 실행 시간');b.bind(()=>readDetailSiteRecord,v=>readDetailSiteRecord=v,'현장 이동','자료 조회 시작 실행 시간');});
 
 })();
 
@@ -66892,6 +66904,282 @@ html body .rc-assist-dialog{width:min(700px,calc(100vw - 20px))!important;max-he
  new MutationObserver(records=>{if(hoccoLayoutMutation(records))schedule()}).observe(document.body,{childList:true,subtree:true});phone.addEventListener('change',schedule);schedule();
 })();
 </script>
+<style>.qm-dialog{box-sizing:border-box;width:min(620px,calc(100vw - 28px));max-height:85dvh;overflow:auto;border:1px solid #ddd;border-radius:12px;padding:20px;color:var(--text-main,#263047);background:var(--bg-main,#fff);font:inherit;line-height:1.5}
+.qm-dialog::backdrop{background:#17203666}.qm-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.qm-dialog h2{font-size:18px;margin:0}.qm-dialog p,.qm-dialog small{font-size:12px;margin:8px 0;opacity:.85}.qm-dialog button{font:inherit;cursor:pointer;border:0;background:none;color:inherit}.qm-dialog .qm-counts{display:flex;gap:20px;margin:14px 0}.qm-error{color:#b73939}.qm-review{color:#a06413}.qm-dialog summary{font-weight:600;font-size:14px;margin:12px 0;cursor:pointer}.qm-row{display:grid;gap:2px;border-bottom:1px solid #8882;padding:9px 0;font-size:13px}.qm-row small{margin:0}.qm-dialog [hidden],#qualityMonitorMenuBtn[hidden],#qualityMonitorMobileBtn[hidden]{display:none!important}
+</style><script id="quality-monitor-1228">
+const QualityMonitor = (() => {
+ const normalize = v => String(v??'').trim().replace(/\s+/g,' ');
+ const records = v => Array.isArray(v)?v:[];
+ const num = v => v!==null&&v!==''&&v!==undefined&&Number.isFinite(Number(v))?Number(v):null;
+ const validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ function result(scope){return {scope,checks:0,issues:[],sites:0,skipped:0};}
+ function issue(out,level,kind,scope,ref,message){out.issues.push({level,kind,scope,ref,message});}
+ function dashboard(site,out,helpers){
+  const label=normalize(site?.name)||'현장 미지정',ex=site?.excelStats?.source==='excel-master'?site.excelStats:null;
+  const list=ex?.people??site?.ownerRoster;
+  if(!Array.isArray(list)&&!Array.isArray(site?.logs)){out.skipped++;return;}
+  if(!Array.isArray(list)){out.skipped++;return;}
+  out.sites++; const ids=new Map(), names=new Map(), exact=new Map();
+  for(const [i,row] of list.entries()){
+   out.checks++;if(!row)continue;
+   const name=normalize(typeof row==='string'?row:row.name),unit=normalize(row.unit),id=normalize(row.personId),ref='명부 '+(i+1)+'행';
+   if(!name){issue(out,'review','명부',label,ref,'이름 미기재');continue;}
+   if(id){if(ids.has(id))issue(out,'error','명부',label,ref,'동일 내부 식별번호가 여러 행에 있음');else ids.set(id,{name,unit});}
+   if(unit){const key=JSON.stringify([name,unit]);if(exact.has(key))issue(out,'review','명부',label,ref,'동명이름·동일 호수 행 중복 가능성 (공동소유 확인)');else exact.set(key,true);}
+   if(!names.has(name))names.set(name,new Set());if(unit)names.get(name).add(unit);
+  }
+  if(ex){
+   const total=num(ex.totalOwners),contact=num(ex.contactedOwners),rate=num(ex.contactRate);
+   if(total!==null&&(!Number.isInteger(total)||total<0)||contact!==null&&(!Number.isInteger(contact)||contact<0)||rate!==null&&(rate<0||rate>100))issue(out,'error','접촉률',label,'원본 집계','음수·소수 인원 또는 접촉률 범위 오류');
+   else if(total!==null&&contact!==null&&contact>total)issue(out,'error','접촉률',label,'원본 집계','접촉 인원이 전체 인원을 초과');
+   else if(total!==null&&contact!==null&&rate!==null&&Math.abs(rate-(total?contact/total*100:0))>0.11)issue(out,'error','접촉률',label,'원본 집계','전체·접촉 인원으로 계산한 비율과 저장 비율 불일치');
+   if(contact!==null&&list.every(p=>typeof p?.contacted==='boolean')&&contact!==list.filter(p=>p.contacted).length)issue(out,'review','접촉률',label,'원본 집계','접촉 인원과 명부 접촉 표시 불일치 (스냅샷 확인)');
+   if(total!==null&&total!==list.length)issue(out,'review','명부',label,'원본 집계','전체 인원과 상세 명부 행 수 차이 (집계 범위·비조합원 확인)');
+  }
+  const groups=[['보고서',records(site.logs)],['원본 상담',records(ex?.reportEvents??ex?.contactEvents)]];
+  for(const [kind,rows] of groups){
+   const seen=new Set();
+   for(const [i,row] of rows.entries()){
+    if(!row||helpers.isBooking?.(row))continue;
+    out.checks++;const raw=normalize(row.contactMethod??row.method),method=helpers.method(raw),name=normalize(row.contactName||row.name||row.owner),unit=normalize(row.unit||row.parcel),id=normalize(row.personId),date=normalize(row.date),ref=(date||'날짜 없음')+' · '+kind+' '+(i+1)+'번';
+    if(date&&!validDate(date))issue(out,'error','상담',label,ref,'유효하지 않은 날짜');
+    if(!method||method==='미분류')issue(out,'review','상담',label,ref,'상담 유형 미분류 — 원문 내용 확인');
+    if(id&&ids.has(id)){const p=ids.get(id);if(name&&p.name!==name||unit&&p.unit&&p.unit!==unit)issue(out,'review','상담',label,ref,'식별번호와 명부 이름/호수의 불일치 (변경·동행 확인)');}
+    else if(name&&names.has(name)&&names.get(name).size>1&&(!unit||!names.get(name).has(unit)))issue(out,'review','상담',label,ref,'동명이인 구분에 필요한 호수 확인');
+    const rid=normalize(row.id);if(rid&&seen.has(rid))issue(out,'review','상담',label,ref,'동일 보고서 번호 반복 (공동 상담·복사 여부 확인)');else if(rid)seen.add(rid);
+   }
+  }
+  if(ex?.nonMembers?.source==='excel-master')dashboard({name:label+' · 비조합원',excelStats:ex.nonMembers},out,helpers);
+ }
+ function calendar(stores,out,h){
+  const slots=new Map(),daily=new Map(),groups=['gallery','tour','lounge'];
+  for(const kind of groups){const store=stores[kind]||{};
+   for(const [key,rows] of Object.entries(store)){
+    if(!Array.isArray(rows))continue;const md=key.split('-').map(s=>s.padStart(2,'0')),date=h.year+'-'+md.join('-');
+    for(const [i,row] of rows.entries()){
+     out.checks++;if(!Array.isArray(row))continue;
+     const ref=date+' · '+kind+' '+(i+1)+'번',site=h.site(kind,row)||'현장 미지정',time=h.time(row[0]),status=h.status(kind,key,i);
+     if(!validDate(date)){issue(out,'error','예약',site,ref,'유효하지 않은 예약 날짜');continue;}
+     if(['canceled','noshow'].includes(status))continue;
+     const plus=normalize(row[kind==='gallery'?3:4]),n=h.plus(plus);
+     if(/(?:^|\s)-\d+/.test(plus)||/^\d+\.\d+\s*명?$/.test(plus))issue(out,'error','예약',site,ref,'동반 인원 음수 또는 소수');
+     else if(plus&&(!n&& !/^(?:[-—–]|0명?|없음|없|무|혼자|단독|없습니다)$/u.test(plus)))issue(out,'review','예약',site,ref,'동반 인원 미확정/해석 불가 — 확인 필요');
+     if(!Number.isSafeInteger(n)||n<0)issue(out,'error','예약',site,ref,'동반 인원 계산 불가');
+     daily.set(key,(daily.get(key)||0)+1+n);
+     if(kind!=='lounge')continue;const group=h.group(site);
+     if(!group||!time){issue(out,'review','예약',site,ref,'시간/운영 현장 확인 필요');continue;}
+     const k=JSON.stringify([date,group,time]),a=slots.get(k)||{date,group,time,n:0};a.n+=1+n;slots.set(k,a);
+    }
+   }
+  }
+  for(const [key,n] of daily){const official=h.headcount?.(key);if(Number.isFinite(official)&&official!==n)issue(out,'error','예약','전체',h.year+'-'+key,'예약 팀·동반 합계 '+n+'명 / 화면 집계 '+official+'명 불일치');}
+  for(const a of slots.values()){const cap=h.capacity(a.date,a.group,a.time);if(cap!==null&&Number.isInteger(cap)&&a.n>cap)issue(out,'review','예약',a.group,a.date+' '+a.time,'동반 포함 '+a.n+'명 / 현재 정원 '+cap+'명 (정원 변경 가능성 확인)');}
+ }
+ return {result,dashboard,calendar};
+})();
+
+(() => {
+ const calendarMode=typeof CalendarFoundation!=='undefined';
+ const allowed=()=>calendarMode?document.documentElement.dataset.calendarAccess==='owner'&&window.CalendarAuthentication?.current()?.role==='admin':typeof rcAdmin==='function'&&rcAdmin();
+ const auth=()=>calendarMode?window.CalendarAuthentication?.current():window.dashboardPasswordAccess?.identity();
+ const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;};
+ let dialog,scan=0;
+ const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
+ async function open(){
+  if(!allowed())return;
+  const token=auth()?.token,run=++scan;
+  if(dialog?.open)dialog.close();dialog?.remove();
+  dialog=node('dialog',null,'qm-dialog');dialog.id='qualityMonitorDialog';
+  const head=node('header'),title=node('h2','자동 오류 점검'),close=node('button','닫기');close.type='button';close.onclick=()=>dialog.close();head.append(title,close);
+  const lead=node('p',calendarMode?'조회 연도만 점검':'불러온 현장만 점검','qm-scope');
+  const status=node('p','점검 중…','qm-status'),content=node('div',null,'qm-content');dialog.append(head,lead,status,content);
+  const d=dialog;d.addEventListener('close',()=>{if(dialog===d){scan++;d.remove();dialog=null;}});
+  document.body.append(d);d.showModal();
+  const live=()=>scan===run&&dialog===d&&d.open&&allowed()&&auth()?.token===token;
+  const out=QualityMonitor.result(calendarMode?'일정':'현장');
+  try{
+   await pause();if(!live())return;
+   if(calendarMode){
+    if(typeof CalendarFoundation.year!=='number'&&!/^\d{4}$/.test(String(CalendarFoundation.year)))throw Error('연도 확인 필요');
+    const y=CalendarFoundation.year;
+    QualityMonitor.calendar({gallery:GALLERY_ROWS,tour:TOUR_ROWS,lounge:LOUNGE_ROWS},out,{year:y,site:(k,r)=>k==='gallery'?gallerySite(r):r[1],time:t=>window.CalendarAvailability?.normalizeTime(t)||'',status:rowStatus,plus:parseCompanionCount,group:v=>CalendarLoungePolicy.groupForSite(v),capacity:(...a)=>CalendarLoungePolicy.capacity(...a),headcount:computeDateHeadcount});
+    if(String(CalendarFoundation.year)!==String(y))throw Error('연도가 변경되었습니다');
+   }else{
+    const loaded=typeof miPairs==='function'?miPairs().filter(p=>p.site):[];
+    const seen=new Set();
+    for(const {office,site} of loaded){if(!live())return;const key=JSON.stringify([office,site.id]);if(seen.has(key))continue;seen.add(key);
+     QualityMonitor.dashboard(site,out,{method:smExcelStatusMethod,isBooking:isTourBookingLog});
+     if(seen.size%2===0)await pause();
+    }
+   }
+   if(!live())return;
+   const error=out.issues.filter(x=>x.level==='error'),review=out.issues.filter(x=>x.level==='review');
+   status.textContent=(calendarMode?'예약 기록 ':'현장 자료 '+out.sites+'묶음 · 미점검 '+out.skipped+'개 · 기록 ')+out.checks+'건 점검';
+   const counts=node('div',null,'qm-counts');counts.append(node('b','확정 오류 '+error.length+'건','qm-error'),node('b','확인 필요 '+review.length+'건','qm-review'));content.append(counts);
+   
+   for(const [heading,rows] of [['확정 오류',error],['확인 필요',review]]){if(!rows.length)continue;const sec=node('details');sec.open=false;sec.append(node('summary',heading+' 상세 보기'));for(const x of rows.slice(0,100)){let row=node('div',null,'qm-row');row.append(node('strong',x.kind+' · '+x.scope),node('small',x.ref),node('span',x.message));sec.append(row);}if(rows.length>100)sec.append(node('p','상위 100건 표시 · 나머지 '+(rows.length-100)+'건'));content.append(sec);}
+   if(!out.issues.length)content.append(node('p','점검 범위에서 발견된 오류가 없습니다.'));
+  }catch(e){if(live())status.textContent='점검 완료하지 못했습니다. 자료는 변경되지 않았습니다.';}
+ }
+ function button(parent,id,cls){if(!parent||parent.querySelector('#'+id))return;const b=node('button','자동 오류 점검',cls);b.id=id;b.type='button';b.hidden=!allowed();b.onclick=()=>{if(!allowed())return;if(calendarMode){try{closeFormOverlay();}catch{}}open();};parent.append(b);}
+ function sync(){
+  if(!allowed()&&dialog?.open)dialog.close();
+  const adminBtn=document.getElementById('qualityMonitorMenuBtn');if(adminBtn)adminBtn.hidden=!allowed();
+  const mobileBtn=document.getElementById('qualityMonitorMobileBtn');if(mobileBtn)mobileBtn.hidden=!allowed();
+ }
+ if(calendarMode){
+  window.qualityMonitorOpenCalendar=()=>{if(allowed())open();};
+  window.addEventListener('calendar-access-changed',sync);
+ }else{
+  for(const id of ['qualityMonitorMenuBtn','qualityMonitorMobileBtn']){const b=document.getElementById(id);if(b)b.onclick=open;}
+  window.addEventListener('fieldflow:admin-session',sync);sync();
+ }
+})();
+
+</script><style id="site-recovery-css">.site-backup-panel{display:grid;gap:10px}.site-backup-panel p{margin:0;line-height:1.5}.site-backup-panel select,.site-backup-panel button{font:inherit;padding:8px 12px;border-radius:6px}.site-backup-panel table{width:100%;border-collapse:collapse;margin:10px 0}.site-backup-panel th,.site-backup-panel td{text-align:left;padding:7px;border-bottom:1px solid var(--border,#ddd)}.site-backup-panel h3{font-size:16px;margin:0}.site-backup-panel label{display:block;margin:12px 0}.site-backup-panel section>button{background:#6b4dbe;color:white;border:0}.site-backup-panel button:disabled{opacity:.5}.site-backup-modal{max-width:640px}</style>
+<script id="site-recovery-1228">
+(function(root){
+'use strict';
+const DAY=86400000,TTL=30*DAY,MAX_SITE=5,MAX_RECORDS=80,MAX_BYTES=120*1024*1024;
+const allowed=f=>typeof f==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(f)&&!['id','name','office','guestDrafts','adminPasswordHash','guestAccounts','__officialChanged','constructor','prototype'].includes(f);
+const identity=()=>root.dashboardPasswordAccess?.identity();
+const admin=()=>!guestMode&&!guestViewerMode&&identity()?.role==='admin';
+const matching=(r,p)=>r&&String(r.id)===String(p.siteId)&&r.name===p.siteName;
+const siteKey=p=>JSON.stringify([p.office,String(p.siteId),p.siteName]);
+const same=(a,b)=>monthlyImportSame(a,b);
+const pack=v=>v===undefined?{absent:true}:{value:v};
+const unpack=v=>v.absent?undefined:v.value;
+async function hash(v){
+ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(monthlyImportCanon(v))));
+ return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function prepare(office,remote,next,fields,kind='현장 저장'){
+ if(!office||!remote?.id||!remote.name)throw Error('백업 대상 현장을 확인하지 못했습니다.');
+ if(!matching(next,{siteId:remote.id,siteName:remote.name}))return null; // Identity-renaming paths are intentionally excluded.
+ const entry={id:crypto.randomUUID(),office,siteId:String(remote.id),siteName:remote.name,at:Date.now(),kind,fields:[]};
+ for(const field of [...new Set(fields)]){
+  if(!allowed(field)||same(remote[field],next[field]))continue;
+  entry.fields.push({field,before:pack(remote[field]),afterHash:await hash(next[field])});
+ }
+ return entry.fields.length?entry:null;
+}
+function retention(meta,newMeta,now=Date.now()){
+ const ordered=[newMeta,...meta.filter(x=>x.id!==newMeta.id&&x.at>=now-TTL)].sort((a,b)=>b.at-a.at);
+ let bytes=0;const sites=new Map(),keep=[];
+ for(const m of ordered){const key=siteKey(m),n=sites.get(key)||0;if(n>=MAX_SITE||keep.length>=MAX_RECORDS||bytes+m.bytes>MAX_BYTES)continue;sites.set(key,n+1);bytes+=m.bytes;keep.push(m.id);}
+ if(!keep.includes(newMeta.id))throw Error('현장 백업 용량을 초과했습니다. 이번 저장은 멈췄습니다.');
+ return meta.filter(m=>!keep.includes(m.id)).map(m=>m.id);
+}
+function dbOpen(){return new Promise((resolve,reject)=>{
+ if(!root.indexedDB)return reject(Error('기기 백업 저장소를 사용할 수 없습니다.'));
+ const r=root.indexedDB.open('hocco-site-recovery-v1',1);
+ r.onupgradeneeded=()=>{r.result.createObjectStore('records',{keyPath:'id'});r.result.createObjectStore('meta',{keyPath:'id'});};
+ r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('다른 창이 백업을 사용 중입니다.'));
+});}
+async function save(entry){
+ const db=await dbOpen();return new Promise((resolve,reject)=>{
+  const tx=db.transaction(['meta','records'],'readwrite'),ms=tx.objectStore('meta'),rs=tx.objectStore('records');
+  tx.oncomplete=()=>{db.close();resolve(true);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('기기 백업 저장 실패'));};
+  const {fields,...metadata}=entry;
+  const m={...metadata,labels:fields.map(f=>f.field),bytes:new Blob([JSON.stringify(entry)]).size};
+  const get=ms.getAll();get.onsuccess=()=>{try{for(const id of retention(get.result,m)){ms.delete(id);rs.delete(id);}rs.put(entry);ms.put(m);}catch(e){try{tx.abort();}catch{}reject(e);}};
+ });
+}
+async function get(store,id){const db=await dbOpen();return new Promise((resolve,reject)=>{
+ const tx=db.transaction(store,'readonly'),op=id?tx.objectStore(store).get(id):tx.objectStore(store).getAll();let result;
+ op.onsuccess=()=>{result=op.result;};tx.oncomplete=()=>{db.close();resolve(result);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('백업 조회 실패'));};
+});}
+async function capture(office,remote,next,fields,kind,guard=()=>true){
+ if(!admin())throw Error('관리자 연결 변경 · 저장 중단');
+ const active=identity(),entry=await prepare(office,remote,next,fields,kind);
+ if(!entry)return;
+ if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
+ try{await save(entry);}catch(e){throw Error('저장 전 기기 백업 실패 · 원래 자료를 유지했습니다. '+(e.message||''));}
+ if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
+}
+async function plan(entry,remote){
+ if(!entry||entry.at<Date.now()-TTL||!matching(remote,entry))throw Error('이 백업의 현장 또는 보관 기간을 확인해주세요.');
+ const changes=[],rows=[];
+ for(const f of entry.fields){
+  if(!allowed(f.field)||!f.before||typeof f.afterHash!=='string')throw Error('백업 항목 확인 필요');
+  const target=unpack(f.before),now=remote[f.field];
+  const state=same(now,target)?'already':await hash(now)===f.afterHash?'ready':'conflict';
+  if(state==='ready')changes.push({field:f.field,before:now,value:target});
+  rows.push({field:f.field,state,current:describe(now),previous:describe(target)});
+ }
+ return {rows,changes,conflict:rows.some(r=>r.state==='conflict')};
+}
+function describe(v){
+ if(v===undefined||v===null)return '없음';
+ if(Array.isArray(v))return v.length.toLocaleString()+'건';
+ if(typeof v==='object'){
+  if(Array.isArray(v.people))return '명부 '+v.people.length.toLocaleString()+'명'+(Array.isArray(v.contactEvents)?' · 접촉 '+v.contactEvents.length.toLocaleString()+'건':'');
+  if(Array.isArray(v.nodes))return '인물 '+v.nodes.length+'명 · 연결 '+(v.edges||[]).length+'건';
+  return Object.keys(v).length.toLocaleString()+'항목';
+ }
+ if(typeof v==='string')return v.length.toLocaleString()+'자';
+ return '값 있음';
+}
+function exactPair(entry){const list=miPairs().filter(p=>p.office===entry.office&&matching(p.site,entry));if(list.length!==1)throw Error('현장 ID·이름·사업소가 일치하지 않습니다.');return list[0];}
+async function current(entry){
+ const p=exactPair(entry),loc=detailSiteLocation(p.site);if(!loc||loc.office!==p.office)throw Error('현장 위치 확인 필요');
+ const {freshSite}=await readDetailSiteRecord(p.site,p.office,loc.idx);
+ if(!matching(freshSite,entry))throw Error('서버에서 선택 현장을 확인하지 못했습니다.');
+ return freshSite;
+}
+function clean(){return admin()&&!mfPendingValue()&&!editMode&&!logFormOpen&&!editingLogId;}
+async function restore(entry,preview,active){
+ if(!clean()||identity()!==active)throw Error('관리자 모드에서 미저장 입력을 먼저 정리해주세요.');
+ if(!preview.changes.length||preview.conflict)throw Error('복구할 수 있는 변경이 없습니다.');
+ const p=exactPair(entry);
+ return mfAdminSiteTransaction(p.site,async remote=>{
+  if(!clean()||identity()!==active)throw Error('관리자 연결 변경 · 복구 중지');
+  const latest=await plan(entry,remote);
+  if(latest.conflict||latest.changes.length!==preview.changes.length||latest.changes.some(c=>!preview.changes.some(v=>v.field===c.field&&same(v.before,c.before)&&same(v.value,c.value))))throw Error('미리보기 이후 변경 · 다시 비교하세요.');
+  return latest.changes;
+ },{office:p.office,validate:r=>{if(!matching(r,entry))throw Error('현장 변경 · 복구 중지');},backupKind:'복구 전 상태'});
+}
+const label=f=>typeof uxFieldNames!=='undefined'&&uxFieldNames[f]||({excelStats:'명부·접촉 이력',ownerBirthDates:'명부 관련 정보',contactSummaryViews:'한줄평가',relationshipChart:'계보도',personRelationshipChart:'인물 관계도',reportSpecialNotesByPeriod:'월간정리',monthlyBriefCoverage:'월간정리 근거',projectProcedure:'사업 진행단계'}[f]||f);
+async function open(){
+ if(!admin()||!(await ensureUnlocked())||!admin()){alert('관리자 로그인 후 이용할 수 있습니다.');return;}
+ const active=identity(),body=document.createElement('div');
+ body.className='site-backup-panel';
+ const modal=uxModal('백업·복구',body);modal.dialog.classList.add('site-backup-modal');
+ const text=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;return e;};
+ let seq=0;
+ const live=()=>body.isConnected&&admin()&&identity()===active;
+ const status=text('p','이 PC·브라우저에 저장된 기록을 불러오는 중…');status.setAttribute('role','status');
+ const select=document.createElement('select');select.setAttribute('aria-label','복구할 백업 선택');
+ const browse=text('button','비교하기');browse.type='button';browse.disabled=true;
+ const pane=document.createElement('section');const info=document.createElement('details');info.append(text('summary','보관 기준'),text('p','이 PC·브라우저만 · 암호화 없음 · 최대 30일, 현장당 5개(용량에 따라 감소). 브라우저 자료 삭제 시 복구 불가. 공용 PC 사용 주의.'));body.append(text('p','이 PC에만 보관 · 30일 / 최대 5개'),status,select,browse,pane,info);
+ let records=[];
+ try{records=(await get('meta')).filter(m=>m.at>=Date.now()-TTL).sort((a,b)=>b.at-a.at);if(!live()){modal.close();return;}}catch(e){status.textContent='기기 백업 조회 실패 · '+(e.message||'');return;}
+ if(!records.length){status.textContent='아직 보관한 자료가 없습니다. 이후 지원되는 현장 저장부터 자동 보관합니다.';return;}
+ for(const m of records){const o=document.createElement('option');o.value=m.id;o.textContent=m.siteName+' · '+new Date(m.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' · '+m.kind;select.append(o);}
+ status.textContent=records.length+'개 백업';browse.disabled=false;
+ select.onchange=()=>{seq++;pane.replaceChildren();};
+ browse.onclick=async()=>{
+  if(!live()){modal.close();return;}if(!clean()){status.textContent='미저장·작성 중인 내용을 먼저 저장하거나 취소해주세요.';return;}
+  const turn=++seq;browse.disabled=true;pane.replaceChildren();status.textContent='선택 현장 서버 최신 자료와 비교 중…';
+  try{
+   const entry=await get('records',select.value);if(!live()||turn!==seq)return;
+   const preview=await plan(entry,await current(entry));if(!live()||turn!==seq)return;
+   pane.append(text('h3',entry.siteName+' · 변경 항목 비교'));
+   const table=document.createElement('table');const head=document.createElement('tr');['항목','현재','복구 후','상태'].forEach(v=>head.append(text('th',v)));table.append(head);
+   for(const r of preview.rows){const tr=document.createElement('tr');[label(r.field),r.current,r.previous,{already:'이미 동일',ready:'복구 가능',conflict:'이후 변경됨'}[r.state]].forEach(v=>tr.append(text('td',v)));table.append(tr);}
+   pane.append(table);status.textContent=preview.conflict?'이후 변경 · 복구 불가':preview.changes.length?'복구 가능':'변경 없음';
+   if(preview.conflict||!preview.changes.length)return;
+   const ck=document.createElement('input');ck.type='checkbox';const caption=text('label','');caption.append(ck,document.createTextNode(' 변경 내용 확인'));
+   const apply=text('button','복구하기');apply.type='button';apply.disabled=true;ck.onchange=()=>apply.disabled=!ck.checked||!live();pane.append(caption,apply);
+   apply.onclick=async()=>{if(!live()||turn!==seq||!ck.checked)return;apply.disabled=true;browse.disabled=true;select.disabled=true;status.textContent='복구 전 상태를 백업하고 서버 저장 결과 확인 중…';
+    try{await restore(entry,preview,active);if(!live())return;status.textContent='서버 복구 확인 완료 · 복구 전 상태도 이 기기에 보관했습니다.';pane.replaceChildren();if(typeof renderAll==='function')renderAll();}catch(e){if(live())status.textContent=e.message||'복구 결과 미확인 · 다시 비교해주세요.';}finally{if(live()){browse.disabled=false;select.disabled=false;}}};
+  }catch(e){if(live()&&turn===seq)status.textContent=e.message||'비교 실패 · 다시 시도해주세요.';}finally{if(live())browse.disabled=false;}
+ };
+}
+root.SiteRecovery={capture,prepare,retention,plan,restore,open,description:describe};
+const btn=document.getElementById('siteRecoveryMenuBtn');if(btn)btn.onclick=open;
+})(window);
+</script>
 </body>
 </html>
 
@@ -78841,3 +79129,158 @@ html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStat
 html[data-review-1210] body.ux383 :is(#detailBody,#contactReportBody,#globalStatsBody) :is(.cis-site-card-meta,.hocco1210-stat-basis,.sc-readable-table thead th,.mgr-unassigned-note){font-size:var(--hocco-small)!important;line-height:1.35!important}
 }
 </style>
+<style id="perf1228-style">
+#perf1228-dialog .perf1228-content:not(:has(details[open])) :is(th,td):is(:nth-child(3),:nth-child(4),:nth-child(6)){display:none} #perf1228-dialog details{margin-top:12px} #perf1228-dialog details summary{cursor:pointer;color:var(--text-dim,#626879)}
+#perf1228-open{display:none!important}
+html[data-dashboard-admin-session="1"] #topbarMenuPanel #perf1228-open,html[data-calendar-access="owner"] #formOverlay #perf1228-open{display:flex!important}
+#perf1228-dialog{border:1px solid #dedee8;border-radius:14px;background:var(--card,#fff);color:var(--text-main,#303344);padding:0;width:min(760px,calc(100vw - 24px));max-height:88dvh;font:inherit;z-index:2147483000;box-shadow:0 16px 48px #20204024}
+#perf1228-dialog::backdrop{background:#27304055}
+#perf1228-dialog header{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid #dedee8}
+#perf1228-title{font-size:17px;font-weight:650}
+#perf1228-dialog button{padding:7px 13px;background:#f1eef9;border:1px solid #ded9ef;border-radius:7px;color:#514483;font:inherit;cursor:pointer}
+#perf1228-dialog button:disabled{opacity:.4;cursor:default}
+#perf1228-dialog .perf1228-content{padding:15px 20px;font-size:13px;line-height:1.5}
+#perf1228-dialog .perf1228-state{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#perf1228-dialog [data-perf-state]{margin-right:auto}
+#perf1228-dialog p{margin:10px 0;color:var(--text-dim,#626879);font-size:12px}
+#perf1228-dialog .perf1228-table{overflow:auto}
+#perf1228-dialog table{border-collapse:collapse;width:100%;font-size:12px}
+#perf1228-dialog td,#perf1228-dialog th{text-align:left;padding:9px 6px;border-bottom:1px solid #e0e0e8;white-space:nowrap}
+#perf1228-dialog th{background:#f4f2f9;color:#65598d}
+#perf1228-dialog [data-perf-empty]{padding:16px;text-align:center;color:#68677c}
+</style>
+<script id="perf1228-monitor">(()=>{
+'use strict';
+const calendar=false;
+const doc=document, win=window, p=performance;
+const admin=()=>calendar?win.CalendarAuthentication?.current()?.role==='admin':win.dashboardPasswordAccess?.identity()?.role==='admin';
+const allowedTabs={'개요':'개요','일지':'보고서','계보도':'계보도','공고':'공고','동별':'동별','메모':'메모','문서함':'문서함','지역별':'지역별','타사':'타사','__siteStats':'현장관리'};
+const actions={calendar:'일정',contact:'통합접촉현황',insights:'현장분석',print:'인쇄',question:'누렁이', 'relationship-pilot':'인물관계도',search:'대상검색',stats:'현장관리',tour:'투어'};
+const label=(obj,key)=>Object.hasOwn(obj,key)?obj[key]:null;
+let active=false, generation=0, dialog, observers=[], hooks=[], controller=null, button, lastInput=-Infinity,lastScroll=-Infinity, lastClick=-Infinity, navigation=null, sliceClock=0;
+const stats=new Map();
+const clock=()=>p.now();
+const screen=()=>{
+ if(calendar)return '일정표';
+ if(doc.body.classList.contains('ins-analysis-open'))return '현장분석';
+ return label(actions,doc.querySelector('#masterPanel [data-site-action].active')?.dataset.siteAction)||
+ label(allowedTabs,doc.querySelector('#masterPanel .dtab.active[data-tab]')?.dataset.tab)||'첫 화면';
+};
+function record(area,kind,ms,slow){
+ if(!active||!Number.isFinite(ms)||ms<0||ms>120000)return;
+ const key=area+'|'+kind;
+ if(!stats.has(key)){if(stats.size>=70)return;stats.set(key,{area,kind,count:0,max:0,slow:0,values:[]});}
+ const r=stats.get(key);r.count++;r.max=Math.max(r.max,ms);if(ms>=slow)r.slow++;r.values.push(ms);if(r.values.length>120)r.values.shift();
+}
+function afterFrames(area,kind,t,limit){
+ const g=generation;
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  if(!active||generation!==g||doc.hidden||!admin())return;
+  record(area,kind,clock()-t,limit);
+ }));
+}
+function click(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog,#perf1228-open'))return;
+ const el=e.target.closest?.('button,a,.name-item,.mobile-stage-list-item,.dtab,[data-site-action]');
+ if(!el)return;
+ let area=screen(), kind='클릭→다음 화면 프레임';
+ if(el.closest('.name-item,.mobile-stage-list-item')){area='현장 이동';kind='전환→다음 화면 프레임';}
+ else {const dest=label(actions,el.dataset.siteAction)||label(allowedTabs,el.dataset.tab);if(dest){area=dest;kind='전환→다음 화면 프레임';}}
+ if(calendar&&el.matches('#fdPrev,#fdNext,#fdToday,#fdPrevTop,#fdNextTop,#fdTodayTop,[data-date]')){area='달력 날짜·월 이동';kind='전환→다음 화면 프레임';}
+ const now=clock();if(now-lastClick<80)return;lastClick=now;
+ afterFrames(area,kind,now,150);
+}
+function input(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog')||e.target.matches?.('input[type=password]'))return;
+ const now=clock();if(now-lastInput<120)return;lastInput=now;
+ afterFrames(screen(),'입력→다음 화면 프레임',now,100);
+}
+function scroll(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog'))return;
+ const now=clock();if(now-lastScroll<300)return;lastScroll=now;
+ afterFrames(screen(),'스크롤→다음 화면 프레임',now,70);
+}
+function observe(type,cb){
+ try{if(!win.PerformanceObserver?.supportedEntryTypes?.includes(type))return false;
+ const o=new PerformanceObserver(list=>{if(active&&!doc.hidden&&admin())cb(list.getEntries());});
+ o.observe({type,buffered:false,...(type==='event'?{durationThreshold:16}:{})});observers.push(o);return true;}catch(_){return false;}
+}
+function hookScoped(get,set,area,kind){
+ if(!active||!admin())return;const original=get();if(typeof original!=='function')return;
+ const wrapped=function(...args){
+  if(!active||doc.hidden||!admin())return original.apply(this,args);
+  const t=clock(),g=generation,actualArea=area||screen();
+  let result;
+  try{result=original.apply(this,args);}
+  finally{record(actualArea,kind,clock()-t,50);}
+  // Do not replace the returned promise or alter the application's error behavior.
+  if(result instanceof Promise)result.then(()=>{if(active&&generation===g&&!doc.hidden&&admin())record(actualArea,'처리 완료까지',clock()-t,500);},()=>{});
+  return result;
+ };
+ try{set(wrapped);if(get()===wrapped)hooks.push(()=>{if(get()===wrapped)set(original);});}catch(_){}
+}
+function begin(){
+ if(!admin()||active)return;
+ stats.clear();navigation=null;generation++;active=true;lastInput=lastScroll=lastClick=-Infinity;sliceClock=clock();
+ const entry=p.getEntriesByType('navigation')[0];
+ if(entry&&entry.loadEventEnd>0){navigation={load:entry.loadEventEnd-entry.startTime,dom:entry.domContentLoadedEventEnd-entry.startTime};}
+ controller=new AbortController();const opts={capture:true,passive:true,signal:controller.signal};
+ doc.addEventListener('click',click,opts);doc.addEventListener('input',input,opts);doc.addEventListener('scroll',scroll,opts);
+ win.addEventListener('pagehide',()=>stop(false),{once:true,signal:controller.signal});
+ doc.addEventListener('visibilitychange',()=>{if(doc.hidden)generation++;},{signal:controller.signal});
+ if(calendar)win.addEventListener('calendar-access-changed',()=>{if(!admin())stop(true);},{signal:controller.signal});
+ const rootWatch=new MutationObserver(()=>{if(!admin())stop(true);});
+ rootWatch.observe(doc.documentElement,{attributes:true,attributeFilter:calendar?['data-calendar-access','data-calendar-unlocked']:['data-dashboard-admin-session']});observers.push(rootWatch);
+ observe('longtask',entries=>{for(const e of entries)if(e.startTime>=sliceClock)record('전체 화면','메인 실행 지연(긴 작업)',e.duration,50);});
+ observe('resource',entries=>{for(const e of entries)if(e.startTime>=sliceClock&&['fetch','xmlhttprequest'].includes(e.initiatorType))record('전체 화면','요청 시간(통신·서버 포함)',e.duration,500);});
+ observe('event',entries=>{for(const e of entries)if(e.startTime>=sliceClock&&['click','pointerdown','keydown'].includes(e.name)&&e.interactionId)record('전체 화면','브라우저 입력 응답 지연',e.duration,200);});
+ win.dispatchEvent(new Event('perf1228-start'));
+}
+function stop(clear=false){
+ active=false;generation++;controller?.abort();controller=null;for(const o of observers)o.disconnect();observers=[];for(const undo of hooks)undo();hooks=[];
+ if(clear){stats.clear();navigation=null;dialog?.close();}
+}
+const round=n=>Math.round(n).toLocaleString('ko-KR')+' ms';
+function refresh(){
+ if(!dialog||!admin())return;
+ dialog.querySelector('[data-perf-state]').textContent=active?'측정 중':'측정 중지됨';
+ dialog.querySelector('[data-perf-start]').disabled=active;
+ dialog.querySelector('[data-perf-stop]').disabled=!active;
+ const output=dialog.querySelector('tbody');output.replaceChildren();
+ const data=[...stats.values()].sort((a,b)=>b.max-a.max);
+ for(const r of data){
+  const sorted=r.values.slice().sort((a,b)=>a-b),mid=sorted[Math.ceil(sorted.length*.95)-1];
+  const row=doc.createElement('tr');
+  for(const x of [r.area,r.kind,String(r.count),round(mid),round(r.max),String(r.slow)]){const td=doc.createElement('td');td.textContent=x;row.append(td);}
+  output.append(row);
+ }
+ dialog.querySelector('[data-perf-empty]').hidden=!!data.length;
+ dialog.querySelector('[data-perf-nav]').textContent=navigation?'현재 탭 처음 열기(브라우저 기록): DOM '+round(navigation.dom)+' · 로드 '+round(navigation.load)+' (로그인·현장 데이터 완료와 다를 수 있음)':'현재 탭 처음 열기: 브라우저 기록 없음';
+}
+function open(){
+ if(!admin())return;
+ if(!dialog){
+  dialog=doc.createElement('dialog');dialog.id='perf1228-dialog';dialog.setAttribute('aria-labelledby','perf1228-title');
+  dialog.innerHTML='<header><strong id="perf1228-title">속도 진단</strong><button type="button" data-perf-close aria-label="닫기">닫기</button></header><div class="perf1228-content"><div class="perf1228-state"><b data-perf-state></b><button type="button" data-perf-start>측정 시작</button><button type="button" data-perf-stop>측정 중지</button></div><div data-perf-empty>아직 측정 자료가 없습니다.</div><div class="perf1228-table"><table><thead><tr><th>화면</th><th>측정 항목</th><th>횟수</th><th>95% 이내¹</th><th>최대</th><th>느림²</th></tr></thead><tbody></tbody></table></div><details><summary>측정 기준</summary><p data-perf-nav></p><p>¹ 최근 120회 기준. ² 클릭 150ms, 입력 100ms, 스크롤 70ms, 실행 50ms, 요청·완료 500ms, 브라우저 입력 200ms 이상.</p><p>긴 작업·통신 지연은 원인 후보이며 화면 데이터 완료와 다를 수 있습니다.</p><p>이 탭만 보관 · 개인정보 미수집 · 외부 전송 없음</p></details></div>';
+  doc.body.append(dialog);
+  dialog.querySelector('[data-perf-close]').onclick=()=>dialog.close();
+  dialog.querySelector('[data-perf-start]').onclick=()=>{begin();refresh();dialog.close();};
+  dialog.querySelector('[data-perf-stop]').onclick=()=>{stop();refresh();};
+ }
+ refresh();if(!dialog.open)dialog.showModal();
+}
+function insertCalendar(){
+ if(!admin())return;const menu=doc.querySelector('#formOverlay.gallery-admin-open #formFields.gallery-admin-actions');if(!menu||menu.querySelector('#perf1228-open'))return;
+ const b=doc.createElement('button');b.id='perf1228-open';b.type='button';b.className='gallery-admin-actions';b.innerHTML='<span class="gallery-admin-icon" aria-hidden="true">◷</span><span class="gallery-admin-label">속도 진단</span><span class="gallery-admin-chevron">›</span>';b.onclick=()=>{win.closeFormOverlay?.();open();};menu.append(b);
+}
+Object.defineProperty(win,'Perf1228Bridge',{value:Object.freeze({bind:hookScoped}),configurable:true});
+if(calendar){
+ // Only a menu open triggers this deferred lookup; no idle DOM monitoring.
+ win.addEventListener('click',e=>{if(e.target.closest?.('#fdAdminBtn,#proManage,#mobileAdminFab')&&admin())queueMicrotask(insertCalendar);},true);
+}else{
+ button=doc.getElementById('perf1228-open');if(button)button.addEventListener('click',()=>{if(admin()){const panel=doc.getElementById('topbarMenuPanel');if(panel)panel.style.display='none';open();}});
+}
+// Expose only the dialog entry point, no raw data or arbitrary measurement API.
+if(calendar)win.openCalendarSpeedDiagnostic=open;
+})();
+</script>

@@ -8837,6 +8837,8 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   }
   function init(){setTimeout(()=>{selectTodayOnce();refresh()},140);const root=q('#proCalendarApp');if(root)new MutationObserver(schedule).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-weeks']});document.addEventListener('click',e=>{if(e.target.closest('.pro-day'))setTimeout(refresh,40)},true);window.addEventListener('resize',schedule);window.addEventListener('calendar-next-year-loaded',schedule)}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+
+window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!b)return;b.bind(()=>renderAgenda,v=>renderAgenda=v,'일정표','화면 구성 실행 시간');});
 })();
 </script>
 
@@ -9565,6 +9567,8 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,50));else setTimeout(init,50);
   window.addEventListener('resize',()=>{if(desktop()){if(!app){init();return;}render()}});
+
+window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!b)return;b.bind(()=>renderCalendar,v=>renderCalendar=v,'일정표','화면 구성 실행 시간');});
 })();
 </script>
 
@@ -9834,9 +9838,11 @@ function monthAgendaMarkup(rows,y,m,showHead=false){
       paths.unshift('<path d="m4 18 6-13 6 13M6.3 13h7.4M16 11h5m-2.5 0v7"/>');
     }
     paths.splice(matchMedia('(max-width:760px)').matches?8:7,0,paths[6]);
+    actions.push(['자동 오류 점검',()=>window.qualityMonitorOpenCalendar?.()]);paths.push('<path d="M4 5h16v14H4zM7 12l3 3 7-7"/>');
+    actions.push(['속도 진단',()=>window.openCalendarSpeedDiagnostic?.()]);
     actions.forEach(([label,run],index)=>{const button=document.createElement('button');button.type='button';
-      if(label==='일정 전체 삭제')button.dataset.calendarResetAction='true';
-      const icon=document.createElement('span');icon.className='gallery-admin-icon';icon.setAttribute('aria-hidden','true');icon.innerHTML='<svg viewBox="0 0 24 24">'+(paths[index]||paths[0])+'</svg>';
+      if(label==='일정 전체 삭제')button.dataset.calendarResetAction='true';if(label==='자동 오류 점검')button.id='qualityMonitorCalendarBtn';
+      const icon=document.createElement('span');icon.className='gallery-admin-icon';icon.setAttribute('aria-hidden','true');icon.innerHTML='<svg viewBox="0 0 24 24">'+(label==='속도 진단'?'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>':label==='자동 오류 점검'?'<path d="M4 5h16v14H4zM7 12l3 3 7-7"/>':paths[index]||paths[0])+'</svg>';
       const text=document.createElement('span');text.className='gallery-admin-label';text.textContent=label;
       const arrow=document.createElement('span');arrow.className='gallery-admin-chevron';arrow.setAttribute('aria-hidden','true');arrow.textContent='›';button.append(icon,text,arrow);
 button.onclick=()=>{closeFormOverlay();fields.classList.remove('gallery-admin-actions');try{run()}catch(error){alert('관리 기능을 실행하지 못했습니다. '+error.message)}};fields.append(button)});
@@ -11154,7 +11160,139 @@ html body .pro-agenda-add-dialog>button.pro-agenda-add-dialog-close{background:w
 html body #formOverlay.booking-editor:has(.modal-actions>button[onclick="submitForm()"]):not(:has([data-booking-editor-action])) .modal-actions{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
 </style>
-</body>
+<style>.qm-dialog{box-sizing:border-box;width:min(620px,calc(100vw - 28px));max-height:85dvh;overflow:auto;border:1px solid #ddd;border-radius:12px;padding:20px;color:var(--text-main,#263047);background:var(--bg-main,#fff);font:inherit;line-height:1.5}
+.qm-dialog::backdrop{background:#17203666}.qm-dialog header{display:flex;align-items:center;justify-content:space-between;gap:12px}.qm-dialog h2{font-size:18px;margin:0}.qm-dialog p,.qm-dialog small{font-size:12px;margin:8px 0;opacity:.85}.qm-dialog button{font:inherit;cursor:pointer;border:0;background:none;color:inherit}.qm-dialog .qm-counts{display:flex;gap:20px;margin:14px 0}.qm-error{color:#b73939}.qm-review{color:#a06413}.qm-dialog summary{font-weight:600;font-size:14px;margin:12px 0;cursor:pointer}.qm-row{display:grid;gap:2px;border-bottom:1px solid #8882;padding:9px 0;font-size:13px}.qm-row small{margin:0}.qm-dialog [hidden],#qualityMonitorMenuBtn[hidden],#qualityMonitorMobileBtn[hidden]{display:none!important}
+</style><script id="quality-monitor-1228">
+const QualityMonitor = (() => {
+ const normalize = v => String(v??'').trim().replace(/\s+/g,' ');
+ const records = v => Array.isArray(v)?v:[];
+ const num = v => v!==null&&v!==''&&v!==undefined&&Number.isFinite(Number(v))?Number(v):null;
+ const validDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v)&&!Number.isNaN(Date.parse(v+'T00:00:00Z'))&&new Date(v+'T00:00:00Z').toISOString().slice(0,10)===v;
+ function result(scope){return {scope,checks:0,issues:[],sites:0,skipped:0};}
+ function issue(out,level,kind,scope,ref,message){out.issues.push({level,kind,scope,ref,message});}
+ function dashboard(site,out,helpers){
+  const label=normalize(site?.name)||'현장 미지정',ex=site?.excelStats?.source==='excel-master'?site.excelStats:null;
+  const list=ex?.people??site?.ownerRoster;
+  if(!Array.isArray(list)&&!Array.isArray(site?.logs)){out.skipped++;return;}
+  if(!Array.isArray(list)){out.skipped++;return;}
+  out.sites++; const ids=new Map(), names=new Map(), exact=new Map();
+  for(const [i,row] of list.entries()){
+   out.checks++;if(!row)continue;
+   const name=normalize(typeof row==='string'?row:row.name),unit=normalize(row.unit),id=normalize(row.personId),ref='명부 '+(i+1)+'행';
+   if(!name){issue(out,'review','명부',label,ref,'이름 미기재');continue;}
+   if(id){if(ids.has(id))issue(out,'error','명부',label,ref,'동일 내부 식별번호가 여러 행에 있음');else ids.set(id,{name,unit});}
+   if(unit){const key=JSON.stringify([name,unit]);if(exact.has(key))issue(out,'review','명부',label,ref,'동명이름·동일 호수 행 중복 가능성 (공동소유 확인)');else exact.set(key,true);}
+   if(!names.has(name))names.set(name,new Set());if(unit)names.get(name).add(unit);
+  }
+  if(ex){
+   const total=num(ex.totalOwners),contact=num(ex.contactedOwners),rate=num(ex.contactRate);
+   if(total!==null&&(!Number.isInteger(total)||total<0)||contact!==null&&(!Number.isInteger(contact)||contact<0)||rate!==null&&(rate<0||rate>100))issue(out,'error','접촉률',label,'원본 집계','음수·소수 인원 또는 접촉률 범위 오류');
+   else if(total!==null&&contact!==null&&contact>total)issue(out,'error','접촉률',label,'원본 집계','접촉 인원이 전체 인원을 초과');
+   else if(total!==null&&contact!==null&&rate!==null&&Math.abs(rate-(total?contact/total*100:0))>0.11)issue(out,'error','접촉률',label,'원본 집계','전체·접촉 인원으로 계산한 비율과 저장 비율 불일치');
+   if(contact!==null&&list.every(p=>typeof p?.contacted==='boolean')&&contact!==list.filter(p=>p.contacted).length)issue(out,'review','접촉률',label,'원본 집계','접촉 인원과 명부 접촉 표시 불일치 (스냅샷 확인)');
+   if(total!==null&&total!==list.length)issue(out,'review','명부',label,'원본 집계','전체 인원과 상세 명부 행 수 차이 (집계 범위·비조합원 확인)');
+  }
+  const groups=[['보고서',records(site.logs)],['원본 상담',records(ex?.reportEvents??ex?.contactEvents)]];
+  for(const [kind,rows] of groups){
+   const seen=new Set();
+   for(const [i,row] of rows.entries()){
+    if(!row||helpers.isBooking?.(row))continue;
+    out.checks++;const raw=normalize(row.contactMethod??row.method),method=helpers.method(raw),name=normalize(row.contactName||row.name||row.owner),unit=normalize(row.unit||row.parcel),id=normalize(row.personId),date=normalize(row.date),ref=(date||'날짜 없음')+' · '+kind+' '+(i+1)+'번';
+    if(date&&!validDate(date))issue(out,'error','상담',label,ref,'유효하지 않은 날짜');
+    if(!method||method==='미분류')issue(out,'review','상담',label,ref,'상담 유형 미분류 — 원문 내용 확인');
+    if(id&&ids.has(id)){const p=ids.get(id);if(name&&p.name!==name||unit&&p.unit&&p.unit!==unit)issue(out,'review','상담',label,ref,'식별번호와 명부 이름/호수의 불일치 (변경·동행 확인)');}
+    else if(name&&names.has(name)&&names.get(name).size>1&&(!unit||!names.get(name).has(unit)))issue(out,'review','상담',label,ref,'동명이인 구분에 필요한 호수 확인');
+    const rid=normalize(row.id);if(rid&&seen.has(rid))issue(out,'review','상담',label,ref,'동일 보고서 번호 반복 (공동 상담·복사 여부 확인)');else if(rid)seen.add(rid);
+   }
+  }
+  if(ex?.nonMembers?.source==='excel-master')dashboard({name:label+' · 비조합원',excelStats:ex.nonMembers},out,helpers);
+ }
+ function calendar(stores,out,h){
+  const slots=new Map(),daily=new Map(),groups=['gallery','tour','lounge'];
+  for(const kind of groups){const store=stores[kind]||{};
+   for(const [key,rows] of Object.entries(store)){
+    if(!Array.isArray(rows))continue;const md=key.split('-').map(s=>s.padStart(2,'0')),date=h.year+'-'+md.join('-');
+    for(const [i,row] of rows.entries()){
+     out.checks++;if(!Array.isArray(row))continue;
+     const ref=date+' · '+kind+' '+(i+1)+'번',site=h.site(kind,row)||'현장 미지정',time=h.time(row[0]),status=h.status(kind,key,i);
+     if(!validDate(date)){issue(out,'error','예약',site,ref,'유효하지 않은 예약 날짜');continue;}
+     if(['canceled','noshow'].includes(status))continue;
+     const plus=normalize(row[kind==='gallery'?3:4]),n=h.plus(plus);
+     if(/(?:^|\s)-\d+/.test(plus)||/^\d+\.\d+\s*명?$/.test(plus))issue(out,'error','예약',site,ref,'동반 인원 음수 또는 소수');
+     else if(plus&&(!n&& !/^(?:[-—–]|0명?|없음|없|무|혼자|단독|없습니다)$/u.test(plus)))issue(out,'review','예약',site,ref,'동반 인원 미확정/해석 불가 — 확인 필요');
+     if(!Number.isSafeInteger(n)||n<0)issue(out,'error','예약',site,ref,'동반 인원 계산 불가');
+     daily.set(key,(daily.get(key)||0)+1+n);
+     if(kind!=='lounge')continue;const group=h.group(site);
+     if(!group||!time){issue(out,'review','예약',site,ref,'시간/운영 현장 확인 필요');continue;}
+     const k=JSON.stringify([date,group,time]),a=slots.get(k)||{date,group,time,n:0};a.n+=1+n;slots.set(k,a);
+    }
+   }
+  }
+  for(const [key,n] of daily){const official=h.headcount?.(key);if(Number.isFinite(official)&&official!==n)issue(out,'error','예약','전체',h.year+'-'+key,'예약 팀·동반 합계 '+n+'명 / 화면 집계 '+official+'명 불일치');}
+  for(const a of slots.values()){const cap=h.capacity(a.date,a.group,a.time);if(cap!==null&&Number.isInteger(cap)&&a.n>cap)issue(out,'review','예약',a.group,a.date+' '+a.time,'동반 포함 '+a.n+'명 / 현재 정원 '+cap+'명 (정원 변경 가능성 확인)');}
+ }
+ return {result,dashboard,calendar};
+})();
+
+(() => {
+ const calendarMode=typeof CalendarFoundation!=='undefined';
+ const allowed=()=>calendarMode?document.documentElement.dataset.calendarAccess==='owner'&&window.CalendarAuthentication?.current()?.role==='admin':typeof rcAdmin==='function'&&rcAdmin();
+ const auth=()=>calendarMode?window.CalendarAuthentication?.current():window.dashboardPasswordAccess?.identity();
+ const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;};
+ let dialog,scan=0;
+ const pause=()=>new Promise(resolve=>setTimeout(resolve,0));
+ async function open(){
+  if(!allowed())return;
+  const token=auth()?.token,run=++scan;
+  if(dialog?.open)dialog.close();dialog?.remove();
+  dialog=node('dialog',null,'qm-dialog');dialog.id='qualityMonitorDialog';
+  const head=node('header'),title=node('h2','자동 오류 점검'),close=node('button','닫기');close.type='button';close.onclick=()=>dialog.close();head.append(title,close);
+  const lead=node('p',calendarMode?'조회 연도만 점검':'불러온 현장만 점검','qm-scope');
+  const status=node('p','점검 중…','qm-status'),content=node('div',null,'qm-content');dialog.append(head,lead,status,content);
+  const d=dialog;d.addEventListener('close',()=>{if(dialog===d){scan++;d.remove();dialog=null;}});
+  document.body.append(d);d.showModal();
+  const live=()=>scan===run&&dialog===d&&d.open&&allowed()&&auth()?.token===token;
+  const out=QualityMonitor.result(calendarMode?'일정':'현장');
+  try{
+   await pause();if(!live())return;
+   if(calendarMode){
+    if(typeof CalendarFoundation.year!=='number'&&!/^\d{4}$/.test(String(CalendarFoundation.year)))throw Error('연도 확인 필요');
+    const y=CalendarFoundation.year;
+    QualityMonitor.calendar({gallery:GALLERY_ROWS,tour:TOUR_ROWS,lounge:LOUNGE_ROWS},out,{year:y,site:(k,r)=>k==='gallery'?gallerySite(r):r[1],time:t=>window.CalendarAvailability?.normalizeTime(t)||'',status:rowStatus,plus:parseCompanionCount,group:v=>CalendarLoungePolicy.groupForSite(v),capacity:(...a)=>CalendarLoungePolicy.capacity(...a),headcount:computeDateHeadcount});
+    if(String(CalendarFoundation.year)!==String(y))throw Error('연도가 변경되었습니다');
+   }else{
+    const loaded=typeof miPairs==='function'?miPairs().filter(p=>p.site):[];
+    const seen=new Set();
+    for(const {office,site} of loaded){if(!live())return;const key=JSON.stringify([office,site.id]);if(seen.has(key))continue;seen.add(key);
+     QualityMonitor.dashboard(site,out,{method:smExcelStatusMethod,isBooking:isTourBookingLog});
+     if(seen.size%2===0)await pause();
+    }
+   }
+   if(!live())return;
+   const error=out.issues.filter(x=>x.level==='error'),review=out.issues.filter(x=>x.level==='review');
+   status.textContent=(calendarMode?'예약 기록 ':'현장 자료 '+out.sites+'묶음 · 미점검 '+out.skipped+'개 · 기록 ')+out.checks+'건 점검';
+   const counts=node('div',null,'qm-counts');counts.append(node('b','확정 오류 '+error.length+'건','qm-error'),node('b','확인 필요 '+review.length+'건','qm-review'));content.append(counts);
+   
+   for(const [heading,rows] of [['확정 오류',error],['확인 필요',review]]){if(!rows.length)continue;const sec=node('details');sec.open=false;sec.append(node('summary',heading+' 상세 보기'));for(const x of rows.slice(0,100)){let row=node('div',null,'qm-row');row.append(node('strong',x.kind+' · '+x.scope),node('small',x.ref),node('span',x.message));sec.append(row);}if(rows.length>100)sec.append(node('p','상위 100건 표시 · 나머지 '+(rows.length-100)+'건'));content.append(sec);}
+   if(!out.issues.length)content.append(node('p','점검 범위에서 발견된 오류가 없습니다.'));
+  }catch(e){if(live())status.textContent='점검 완료하지 못했습니다. 자료는 변경되지 않았습니다.';}
+ }
+ function button(parent,id,cls){if(!parent||parent.querySelector('#'+id))return;const b=node('button','자동 오류 점검',cls);b.id=id;b.type='button';b.hidden=!allowed();b.onclick=()=>{if(!allowed())return;if(calendarMode){try{closeFormOverlay();}catch{}}open();};parent.append(b);}
+ function sync(){
+  if(!allowed()&&dialog?.open)dialog.close();
+  const adminBtn=document.getElementById('qualityMonitorMenuBtn');if(adminBtn)adminBtn.hidden=!allowed();
+  const mobileBtn=document.getElementById('qualityMonitorMobileBtn');if(mobileBtn)mobileBtn.hidden=!allowed();
+ }
+ if(calendarMode){
+  window.qualityMonitorOpenCalendar=()=>{if(allowed())open();};
+  window.addEventListener('calendar-access-changed',sync);
+ }else{
+  for(const id of ['qualityMonitorMenuBtn','qualityMonitorMobileBtn']){const b=document.getElementById(id);if(b)b.onclick=open;}
+  window.addEventListener('fieldflow:admin-session',sync);sync();
+ }
+})();
+
+</script></body>
 <style id="calendar-shared-ui-style">.calendar-sync-status{display:block;font:11px/1.4 'Malgun Gothic',system-ui,sans-serif;color:#66857c;white-space:normal;overflow-wrap:anywhere;max-width:100%;margin-top:3px;}
 @media(max-width:760px){.calendar-sync-status{font-size:10px;margin-top:5px;}}
 @media print{.calendar-sync-status{display:none!important;}}
@@ -18304,3 +18442,159 @@ html body #fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedulePopup#fdDaySchedul
   html body #proCalendarApp #proV27Schedule .pro-time-group{scroll-margin-top:64px}
 }
 </style>
+
+<style id="perf1228-style">
+#perf1228-dialog .perf1228-content:not(:has(details[open])) :is(th,td):is(:nth-child(3),:nth-child(4),:nth-child(6)){display:none} #perf1228-dialog details{margin-top:12px} #perf1228-dialog details summary{cursor:pointer;color:var(--text-dim,#626879)}
+#perf1228-open{display:none!important}
+html[data-dashboard-admin-session="1"] #topbarMenuPanel #perf1228-open,html[data-calendar-access="owner"] #formOverlay #perf1228-open{display:flex!important}
+#perf1228-dialog{border:1px solid #dedee8;border-radius:14px;background:var(--card,#fff);color:var(--text-main,#303344);padding:0;width:min(760px,calc(100vw - 24px));max-height:88dvh;font:inherit;z-index:2147483000;box-shadow:0 16px 48px #20204024}
+#perf1228-dialog::backdrop{background:#27304055}
+#perf1228-dialog header{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;border-bottom:1px solid #dedee8}
+#perf1228-title{font-size:17px;font-weight:650}
+#perf1228-dialog button{padding:7px 13px;background:#f1eef9;border:1px solid #ded9ef;border-radius:7px;color:#514483;font:inherit;cursor:pointer}
+#perf1228-dialog button:disabled{opacity:.4;cursor:default}
+#perf1228-dialog .perf1228-content{padding:15px 20px;font-size:13px;line-height:1.5}
+#perf1228-dialog .perf1228-state{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#perf1228-dialog [data-perf-state]{margin-right:auto}
+#perf1228-dialog p{margin:10px 0;color:var(--text-dim,#626879);font-size:12px}
+#perf1228-dialog .perf1228-table{overflow:auto}
+#perf1228-dialog table{border-collapse:collapse;width:100%;font-size:12px}
+#perf1228-dialog td,#perf1228-dialog th{text-align:left;padding:9px 6px;border-bottom:1px solid #e0e0e8;white-space:nowrap}
+#perf1228-dialog th{background:#f4f2f9;color:#65598d}
+#perf1228-dialog [data-perf-empty]{padding:16px;text-align:center;color:#68677c}
+</style>
+<script id="perf1228-monitor">(()=>{
+'use strict';
+const calendar=true;
+const doc=document, win=window, p=performance;
+const admin=()=>calendar?win.CalendarAuthentication?.current()?.role==='admin':win.dashboardPasswordAccess?.identity()?.role==='admin';
+const allowedTabs={'개요':'개요','일지':'보고서','계보도':'계보도','공고':'공고','동별':'동별','메모':'메모','문서함':'문서함','지역별':'지역별','타사':'타사','__siteStats':'현장관리'};
+const actions={calendar:'일정',contact:'통합접촉현황',insights:'현장분석',print:'인쇄',question:'누렁이', 'relationship-pilot':'인물관계도',search:'대상검색',stats:'현장관리',tour:'투어'};
+const label=(obj,key)=>Object.hasOwn(obj,key)?obj[key]:null;
+let active=false, generation=0, dialog, observers=[], hooks=[], controller=null, button, lastInput=-Infinity,lastScroll=-Infinity, lastClick=-Infinity, navigation=null, sliceClock=0;
+const stats=new Map();
+const clock=()=>p.now();
+const screen=()=>{
+ if(calendar)return '일정표';
+ if(doc.body.classList.contains('ins-analysis-open'))return '현장분석';
+ return label(actions,doc.querySelector('#masterPanel [data-site-action].active')?.dataset.siteAction)||
+ label(allowedTabs,doc.querySelector('#masterPanel .dtab.active[data-tab]')?.dataset.tab)||'첫 화면';
+};
+function record(area,kind,ms,slow){
+ if(!active||!Number.isFinite(ms)||ms<0||ms>120000)return;
+ const key=area+'|'+kind;
+ if(!stats.has(key)){if(stats.size>=70)return;stats.set(key,{area,kind,count:0,max:0,slow:0,values:[]});}
+ const r=stats.get(key);r.count++;r.max=Math.max(r.max,ms);if(ms>=slow)r.slow++;r.values.push(ms);if(r.values.length>120)r.values.shift();
+}
+function afterFrames(area,kind,t,limit){
+ const g=generation;
+ requestAnimationFrame(()=>requestAnimationFrame(()=>{
+  if(!active||generation!==g||doc.hidden||!admin())return;
+  record(area,kind,clock()-t,limit);
+ }));
+}
+function click(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog,#perf1228-open'))return;
+ const el=e.target.closest?.('button,a,.name-item,.mobile-stage-list-item,.dtab,[data-site-action]');
+ if(!el)return;
+ let area=screen(), kind='클릭→다음 화면 프레임';
+ if(el.closest('.name-item,.mobile-stage-list-item')){area='현장 이동';kind='전환→다음 화면 프레임';}
+ else {const dest=label(actions,el.dataset.siteAction)||label(allowedTabs,el.dataset.tab);if(dest){area=dest;kind='전환→다음 화면 프레임';}}
+ if(calendar&&el.matches('#fdPrev,#fdNext,#fdToday,#fdPrevTop,#fdNextTop,#fdTodayTop,[data-date]')){area='달력 날짜·월 이동';kind='전환→다음 화면 프레임';}
+ const now=clock();if(now-lastClick<80)return;lastClick=now;
+ afterFrames(area,kind,now,150);
+}
+function input(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog')||e.target.matches?.('input[type=password]'))return;
+ const now=clock();if(now-lastInput<120)return;lastInput=now;
+ afterFrames(screen(),'입력→다음 화면 프레임',now,100);
+}
+function scroll(e){
+ if(!e.isTrusted||e.target.closest?.('#perf1228-dialog'))return;
+ const now=clock();if(now-lastScroll<300)return;lastScroll=now;
+ afterFrames(screen(),'스크롤→다음 화면 프레임',now,70);
+}
+function observe(type,cb){
+ try{if(!win.PerformanceObserver?.supportedEntryTypes?.includes(type))return false;
+ const o=new PerformanceObserver(list=>{if(active&&!doc.hidden&&admin())cb(list.getEntries());});
+ o.observe({type,buffered:false,...(type==='event'?{durationThreshold:16}:{})});observers.push(o);return true;}catch(_){return false;}
+}
+function hookScoped(get,set,area,kind){
+ if(!active||!admin())return;const original=get();if(typeof original!=='function')return;
+ const wrapped=function(...args){
+  if(!active||doc.hidden||!admin())return original.apply(this,args);
+  const t=clock(),g=generation,actualArea=area||screen();
+  let result;
+  try{result=original.apply(this,args);}
+  finally{record(actualArea,kind,clock()-t,50);}
+  // Do not replace the returned promise or alter the application's error behavior.
+  if(result instanceof Promise)result.then(()=>{if(active&&generation===g&&!doc.hidden&&admin())record(actualArea,'처리 완료까지',clock()-t,500);},()=>{});
+  return result;
+ };
+ try{set(wrapped);if(get()===wrapped)hooks.push(()=>{if(get()===wrapped)set(original);});}catch(_){}
+}
+function begin(){
+ if(!admin()||active)return;
+ stats.clear();navigation=null;generation++;active=true;lastInput=lastScroll=lastClick=-Infinity;sliceClock=clock();
+ const entry=p.getEntriesByType('navigation')[0];
+ if(entry&&entry.loadEventEnd>0){navigation={load:entry.loadEventEnd-entry.startTime,dom:entry.domContentLoadedEventEnd-entry.startTime};}
+ controller=new AbortController();const opts={capture:true,passive:true,signal:controller.signal};
+ doc.addEventListener('click',click,opts);doc.addEventListener('input',input,opts);doc.addEventListener('scroll',scroll,opts);
+ win.addEventListener('pagehide',()=>stop(false),{once:true,signal:controller.signal});
+ doc.addEventListener('visibilitychange',()=>{if(doc.hidden)generation++;},{signal:controller.signal});
+ if(calendar)win.addEventListener('calendar-access-changed',()=>{if(!admin())stop(true);},{signal:controller.signal});
+ const rootWatch=new MutationObserver(()=>{if(!admin())stop(true);});
+ rootWatch.observe(doc.documentElement,{attributes:true,attributeFilter:calendar?['data-calendar-access','data-calendar-unlocked']:['data-dashboard-admin-session']});observers.push(rootWatch);
+ observe('longtask',entries=>{for(const e of entries)if(e.startTime>=sliceClock)record('전체 화면','메인 실행 지연(긴 작업)',e.duration,50);});
+ observe('resource',entries=>{for(const e of entries)if(e.startTime>=sliceClock&&['fetch','xmlhttprequest'].includes(e.initiatorType))record('전체 화면','요청 시간(통신·서버 포함)',e.duration,500);});
+ observe('event',entries=>{for(const e of entries)if(e.startTime>=sliceClock&&['click','pointerdown','keydown'].includes(e.name)&&e.interactionId)record('전체 화면','브라우저 입력 응답 지연',e.duration,200);});
+ win.dispatchEvent(new Event('perf1228-start'));
+}
+function stop(clear=false){
+ active=false;generation++;controller?.abort();controller=null;for(const o of observers)o.disconnect();observers=[];for(const undo of hooks)undo();hooks=[];
+ if(clear){stats.clear();navigation=null;dialog?.close();}
+}
+const round=n=>Math.round(n).toLocaleString('ko-KR')+' ms';
+function refresh(){
+ if(!dialog||!admin())return;
+ dialog.querySelector('[data-perf-state]').textContent=active?'측정 중':'측정 중지됨';
+ dialog.querySelector('[data-perf-start]').disabled=active;
+ dialog.querySelector('[data-perf-stop]').disabled=!active;
+ const output=dialog.querySelector('tbody');output.replaceChildren();
+ const data=[...stats.values()].sort((a,b)=>b.max-a.max);
+ for(const r of data){
+  const sorted=r.values.slice().sort((a,b)=>a-b),mid=sorted[Math.ceil(sorted.length*.95)-1];
+  const row=doc.createElement('tr');
+  for(const x of [r.area,r.kind,String(r.count),round(mid),round(r.max),String(r.slow)]){const td=doc.createElement('td');td.textContent=x;row.append(td);}
+  output.append(row);
+ }
+ dialog.querySelector('[data-perf-empty]').hidden=!!data.length;
+ dialog.querySelector('[data-perf-nav]').textContent=navigation?'현재 탭 처음 열기(브라우저 기록): DOM '+round(navigation.dom)+' · 로드 '+round(navigation.load)+' (로그인·현장 데이터 완료와 다를 수 있음)':'현재 탭 처음 열기: 브라우저 기록 없음';
+}
+function open(){
+ if(!admin())return;
+ if(!dialog){
+  dialog=doc.createElement('dialog');dialog.id='perf1228-dialog';dialog.setAttribute('aria-labelledby','perf1228-title');
+  dialog.innerHTML='<header><strong id="perf1228-title">속도 진단</strong><button type="button" data-perf-close aria-label="닫기">닫기</button></header><div class="perf1228-content"><div class="perf1228-state"><b data-perf-state></b><button type="button" data-perf-start>측정 시작</button><button type="button" data-perf-stop>측정 중지</button></div><div data-perf-empty>아직 측정 자료가 없습니다.</div><div class="perf1228-table"><table><thead><tr><th>화면</th><th>측정 항목</th><th>횟수</th><th>95% 이내¹</th><th>최대</th><th>느림²</th></tr></thead><tbody></tbody></table></div><details><summary>측정 기준</summary><p data-perf-nav></p><p>¹ 최근 120회 기준. ² 클릭 150ms, 입력 100ms, 스크롤 70ms, 실행 50ms, 요청·완료 500ms, 브라우저 입력 200ms 이상.</p><p>긴 작업·통신 지연은 원인 후보이며 화면 데이터 완료와 다를 수 있습니다.</p><p>이 탭만 보관 · 개인정보 미수집 · 외부 전송 없음</p></details></div>';
+  doc.body.append(dialog);
+  dialog.querySelector('[data-perf-close]').onclick=()=>dialog.close();
+  dialog.querySelector('[data-perf-start]').onclick=()=>{begin();refresh();dialog.close();};
+  dialog.querySelector('[data-perf-stop]').onclick=()=>{stop();refresh();};
+ }
+ refresh();if(!dialog.open)dialog.showModal();
+}
+function insertCalendar(){
+ if(!admin())return;const menu=doc.querySelector('#formOverlay.gallery-admin-open #formFields.gallery-admin-actions');if(!menu||menu.querySelector('#perf1228-open'))return;
+ const b=doc.createElement('button');b.id='perf1228-open';b.type='button';b.className='gallery-admin-actions';b.innerHTML='<span class="gallery-admin-icon" aria-hidden="true">◷</span><span class="gallery-admin-label">속도 진단</span><span class="gallery-admin-chevron">›</span>';b.onclick=()=>{win.closeFormOverlay?.();open();};menu.append(b);
+}
+Object.defineProperty(win,'Perf1228Bridge',{value:Object.freeze({bind:hookScoped}),configurable:true});
+if(calendar){
+ // Only a menu open triggers this deferred lookup; no idle DOM monitoring.
+ 
+}else{
+ button=doc.getElementById('perf1228-open');if(button)button.addEventListener('click',()=>{if(admin()){const panel=doc.getElementById('topbarMenuPanel');if(panel)panel.style.display='none';open();}});
+}
+// Expose only the dialog entry point, no raw data or arbitrary measurement API.
+if(calendar)win.openCalendarSpeedDiagnostic=open;
+})();
+</script>
