@@ -4520,7 +4520,51 @@ function computeDateHeadcount(key){
     return (d.getMonth()+1)+"월 "+d.getDate()+"일("+KO_DOW[d.getDay()]+")";
   };
 
-  // 날짜 선택 목록은 현재 지정한 기간에서 동적으로 생성
+  // 우측 체크리스트는 전후 날짜를 실제 연도 기준으로 이동한다.
+  function checklistISO(date){
+    return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0');
+  }
+  function checklistDate(value){
+    const parts=String(value||'').split('-').map(Number);
+    if(!/^\d{4}-\d{2}-\d{2}$|^\d{1,2}-\d{1,2}$/.test(String(value||'')))return null;
+    const [y,m,d]=parts.length===3?parts:[CalendarFoundation.year,...parts];
+    const date=new Date(y,m-1,d,12);
+    return date.getFullYear()===y&&date.getMonth()+1===m&&date.getDate()===d?date:null;
+  }
+  function checklistGo(value){
+    const date=checklistDate(value);if(!date||CalendarFoundation.navigating)return false;
+    if(date.getFullYear()!==CalendarFoundation.year){
+      const state=window.calendarSyncState;
+      if(state?.pending||state?.conflict){alert('현재 변경 사항을 먼저 저장한 뒤 날짜를 이동해 주세요.');return false;}
+      CalendarFoundation.navigateYear(checklistISO(date));return true;
+    }
+    const k=keyForDate(date);
+    if(typeof window.calendarSelectDesktopDate==='function'&&window.matchMedia('(min-width:761px)').matches)window.calendarSelectDesktopDate(k);
+    else selectDate(k,false);
+    return true;
+  }
+  window.calendarChecklistGoDate=checklistGo;
+  function checklistStep(delta){
+    const date=checklistDate(currentDateKey);if(!date)return false;
+    date.setDate(date.getDate()+delta);
+    return checklistGo(checklistISO(date));
+  }
+  function appendNextChecklistMonth(sel,entries){
+    const e=checklistDate(range.end);
+    if(!e||!window.matchMedia('(min-width:761px)').matches)return;
+    const d=new Date(e.getFullYear(),e.getMonth()+1,1,12),month=d.getMonth(),year=d.getFullYear();
+    const group=document.createElement('optgroup');group.label=year+'년 '+(month+1)+'월';
+    const cross=year!==CalendarFoundation.year,existing=new Set(entries.map(v=>v[0]));
+    for(let cur=new Date(d);cur.getMonth()===month;cur.setDate(cur.getDate()+1)){
+      const k=keyForDate(cur);
+      if(!cross&&existing.has(k))continue;
+      const opt=document.createElement('option');opt.value=cross?checklistISO(cur):k;
+      opt.textContent=entryForDate(cur)[1]+(!cross&&!(GALLERY_ROWS[k]||TOUR_ROWS[k]||LOUNGE_ROWS[k]||GALLERY_CLOSED[k])?'  (일정무)':'');
+      group.appendChild(opt);
+    }
+    if(group.children.length)sel.appendChild(group);
+  }
+  // 날짜 선택 목록은 현재 지정한 기간과 다음 달에서 동적으로 생성
   populateFilter = function(){
     const sel=document.getElementById("dateFilter");
     if(!sel) return;
@@ -4532,14 +4576,15 @@ function computeDateHeadcount(key){
       opt.textContent=label+((GALLERY_ROWS[k]||TOUR_ROWS[k]||LOUNGE_ROWS[k]||GALLERY_CLOSED[k])?"":"  (일정무)");
       sel.appendChild(opt);
     });
-    const keys=entries.map(v=>v[0]);
+    appendNextChecklistMonth(sel,entries);
+    const keys=[...sel.options].map(v=>v.value);
     if(!keys.includes(currentDateKey)){
       const today=CalendarFoundation.today();
       const todayKey=keyForDate(today);
       currentDateKey=keys.includes(todayKey)?todayKey:(keys[0]||currentDateKey);
     }
     if(currentDateKey) sel.value=currentDateKey;
-    sel.onchange=()=>{if(typeof window.calendarSelectDesktopDate==='function'&&window.matchMedia('(min-width:761px)').matches)window.calendarSelectDesktopDate(sel.value);else selectDate(sel.value,false);};
+    sel.onchange=()=>{if(!checklistGo(sel.value))sel.value=currentDateKey;};
   };
 
   const oldApplyRange=applyRange;
@@ -4561,11 +4606,13 @@ function computeDateHeadcount(key){
   };
 
   prevDate = function(){
+    if(window.matchMedia('(min-width:761px)').matches){checklistStep(-1);return;}
     const entries=getRangeDateEntries();
     const idx=entries.findIndex(v=>v[0]===currentDateKey);
     if(idx>0){const k=entries[idx-1][0];if(window.matchMedia('(min-width:761px)').matches&&window.calendarSelectDesktopDate)window.calendarSelectDesktopDate(k);else selectDate(k,false);}
   };
   nextDate = function(){
+    if(window.matchMedia('(min-width:761px)').matches){checklistStep(1);return;}
     const entries=getRangeDateEntries();
     const idx=entries.findIndex(v=>v[0]===currentDateKey);
     if(idx>=0 && idx<entries.length-1){const k=entries[idx+1][0];if(window.matchMedia('(min-width:761px)').matches&&window.calendarSelectDesktopDate)window.calendarSelectDesktopDate(k);else selectDate(k,false);}
@@ -9430,7 +9477,7 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
       document.body.appendChild(dialog);
     }
     if(cross)dialog.dataset.previewDate=previewDate;else delete dialog.dataset.previewDate;
-    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${cross?date.getFullYear()+'년 ':''}${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${totals.map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${unavailable?'':events.filter(event=>event.kind!=='closed'&&status(event)!=='canceled').length+'건'}</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${unavailable?'<div class="fd-summary-empty" role="status">'+esc(message)+'</div>':dayScheduleMarkup(date,events,ctx)}</div>`;
+    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${cross?date.getFullYear()+'년 ':''}${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${totals.map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${unavailable?'':events.filter(event=>event.kind!=='closed'&&status(event)!=='canceled').length+'건'}</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div>${cross?'<div class="fd-cross-year-edit"><button type="button" data-checklist-edit>이 날짜 일정 수정·관리 →</button></div>':''}<div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${unavailable?'<div class="fd-summary-empty" role="status">'+esc(message)+'</div>':dayScheduleMarkup(date,events,ctx)}</div>`;
     const roster=dialog.querySelector('#fdDayRosterBody');
     roster.addEventListener('click',event=>{
       const button=event.target.closest('button[data-roster-slot]');if(!button)return;
@@ -9446,7 +9493,9 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
       site.classList.toggle('day-roster-single',visible===1);
     });
     dialog.dataset.memoDensity=[...dialog.querySelectorAll('.booking-memo')].some(node=>node.textContent.trim().length>120)?'long':'short';
-    dialog.querySelector('button').onclick=()=>dialog.close();
+    dialog.querySelector('button[aria-label="일정 팝업 닫기"]').onclick=()=>dialog.close();
+    const editDate=dialog.querySelector('[data-checklist-edit]');
+    if(editDate)editDate.onclick=()=>window.calendarChecklistGoDate?.(previewDate);
     if(!dialog.open)dialog.showModal();
   }
 
@@ -11292,7 +11341,11 @@ const QualityMonitor = (() => {
  }
 })();
 
-</script></body>
+</script><style id="fd-checklist-cross-year-navigation-1228">
+#fdDaySchedulePopup .fd-cross-year-edit{display:flex;justify-content:flex-end;padding:9px 18px 0;background:#fff;}
+#fdDaySchedulePopup .fd-cross-year-edit button{font:inherit;font-size:12px;font-weight:650;color:#5b4ea8;background:#f1eefb;border:1px solid #e2dcf5;border-radius:6px;padding:6px 10px;cursor:pointer;}
+</style>
+</body>
 <style id="calendar-shared-ui-style">.calendar-sync-status{display:block;font:11px/1.4 'Malgun Gothic',system-ui,sans-serif;color:#66857c;white-space:normal;overflow-wrap:anywhere;max-width:100%;margin-top:3px;}
 @media(max-width:760px){.calendar-sync-status{font-size:10px;margin-top:5px;}}
 @media print{.calendar-sync-status{display:none!important;}}
