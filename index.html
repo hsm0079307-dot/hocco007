@@ -11876,6 +11876,15 @@ html body.theme-dark .rc-journal-dialog{--rc-j-bg:#262037;--rc-j-ink:#f7f0ff;--r
 .ff-identity-review .ff-identity-record{display:flex;align-items:flex-start;gap:9px;white-space:pre-wrap;margin:7px 0;overflow-wrap:anywhere}
 .ff-identity-review .ff-identity-record input{margin-top:4px;flex-shrink:0}
 .ff-identity-review details{margin:8px 0}
+.ff-identity-batch{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:14px 0;border-bottom:1px solid var(--line,#dce4ef);padding-bottom:12px}
+.ff-identity-batch>div{display:flex;flex-direction:column;gap:3px}
+.ff-identity-batch b{font-size:15px;font-weight:650}
+.ff-identity-batch em{font-style:normal;color:#6551a8}
+.ff-identity-batch span,.ff-identity-safe-row small{font-size:12px;opacity:.78}
+.ff-identity-safe-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ff-identity-safe-row{display:flex;gap:8px;align-items:flex-start;padding:7px 0;border-bottom:1px solid var(--line,#dce4ef)}
+.ff-identity-safe-row small{display:block;margin-top:3px}.ff-identity-manual-title{font-size:14px;margin:18px 0 9px}
+@media(max-width:520px){.ff-identity-batch{gap:8px}.ff-identity-batch b{font-size:13px}}
 .ff-identity-review .mi-correction-list .mi-card{padding:12px!important;margin:0!important;gap:8px!important}
 .ff-identity-review .mi-correction-list .mi-card .mi-controls{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:center;gap:8px!important;padding:0!important;margin:6px 0 0!important}
 .ff-identity-review .mi-correction-list .mi-controls input[type=search],.ff-identity-review .mi-correction-list .mi-controls select{min-width:0!important;width:100%!important;max-width:100%;margin:0!important}
@@ -42166,8 +42175,76 @@ function ffIdentityReviewIndex(stats){
  }
  const out={byName,byEvidence,id,rowIndex};ffIdentityReviewIndexes.set(stats,out);return out;
 }
+// Conservative batch review: compare the owner name (including A/B/C identifiers),
+// exact property and member type. Notes from a meeting alone are never proof.
+const ffIdentitySafeIndexes=new WeakMap();
+function ffIdentitySafeName(value){
+ const raw=ffN(value);
+ const m=raw.match(/^([가-힣]{2,6}(?:[a-zA-Z][0-9]{0,2})?)\s*(?:\[([^\]\n]+)\]|\(([^)\n]+)\))?$/);
+ if(!m)return null;
+ const annotation=ffN(m[2]||m[3]||'');
+ const relation=annotation.replace(/^(부인|배우자|남편|아내|처)\s*[:：]?\s*/,'').replace(/[?？]+$/,'').trim();
+ return {primary:ffKey(m[1]),raw:ffKey(raw),annotation:annotation&&/^[가-힣]{2,6}$/.test(relation)?ffKey(relation):'',unknown:!!annotation&&!/^[가-힣]{2,6}$/.test(relation)};
+}
+function ffIdentitySafeIndex(stats){
+ if(!stats||typeof stats!=='object')return null;
+ const cached=ffIdentitySafeIndexes.get(stats);if(cached)return cached;
+ const index=ffIdentityReviewIndex(stats),pairs=new Map();
+ for(const person of ffIdentityPeople(stats)){
+  const name=ffIdentitySafeName(person.name),unit=ffIdentityProperty(person);
+  if(!name||!unit)continue;
+  const key=JSON.stringify([name.primary,unit,ffIdentityMember(person)]);
+  if(!pairs.has(key))pairs.set(key,[]);pairs.get(key).push(person);
+ }
+ const result={...index,pairs};ffIdentitySafeIndexes.set(stats,result);return result;
+}
+function ffIdentitySafeCandidate(group,stats,former=null){
+ if(group?.state!=='pending'||group.undoAuto||!group.records?.length)return null;
+ const old=group.old||{},name=ffIdentitySafeName(old.name),unit=ffIdentityProperty(old);
+ if(!name||!unit||name.unknown)return null;
+ let member=old.memberFlag;
+ if(!member){try{member=JSON.parse(JSON.parse(group.key)[0])[2];}catch{return null;}}
+ if(!['1','비','소유주'].includes(String(member)))return null;
+ const idx=ffIdentitySafeIndex(stats);if(!idx)return null;
+ const key=JSON.stringify([name.primary,unit,ffIdentityMember({memberFlag:member})]);
+ const matches=idx.pairs.get(key)||[];if(matches.length!==1)return null;
+ if(former&&(ffIdentitySafeIndex(former)?.pairs.get(key)||[]).length!==1)return null;
+ const person=matches[0],candidate=ffIdentitySafeName(person.name);
+ const target={id:person.personId,fingerprint:ffIdentityFingerprint(person),name:person.name,unit:person.unit||person.parcel||''};
+ if(!person.personId||candidate?.unknown||!ffIdentityTarget(idx.rowIndex,target))return null;
+ if(name.annotation&&candidate.annotation&&name.annotation!==candidate.annotation)return null;
+ let matchedNote=false;
+ for(const record of group.records){
+  const signature=ffIdentityEvidence(record);if(!signature)continue;
+  const ids=idx.byEvidence.get(signature);
+  if(ids?.size===1){if(!ids.has(String(person.personId)))return null;matchedNote=true;}
+ }
+ const no=String(old.no??'').trim(),newNo=String(person.rosterNo??'').trim(),sameNo=!!no&&no===newNo;
+ const sameRaw=name.raw===candidate.raw;
+ if(!sameRaw){
+  const sameAnnotation=!!name.annotation&&name.annotation===candidate.annotation;
+  // A formatting-only change is accepted only with an independent stable
+  // identifier (No is supporting evidence, not an identity by itself).
+  if(sameAnnotation){if(!sameNo&&!matchedNote)return null;}
+  else if(!matchedNote||!sameNo)return null;
+ }
+ return {person,target,reason:sameRaw?'이름·동호수 일치':sameNo&&matchedNote?'이름·동호수·No·상담기록 일치':matchedNote?'이름·동호수·상담기록 일치':'이름·동호수·No 일치'};
+}
+function ffIdentitySafePlan(groups,stats){
+ const proposed=new Map(),targets=new Map();
+ for(const group of groups||[]){
+  const hit=ffIdentitySafeCandidate(group,stats);if(!hit)continue;
+  const id=String(hit.target.id);if(!targets.has(id))targets.set(id,[]);targets.get(id).push(group.key);proposed.set(group.key,hit);
+ }
+ // Several old identities targeting one current person require manual review.
+ for(const keys of targets.values())if(keys.length!==1)for(const key of keys)proposed.delete(key);
+ return proposed;
+}
+
 function ffIdentityReviewGroup(group,stats,former=null){
  if(group.state!=='pending'||!stats||group.undoAuto)return group;
+ const safe=former?ffIdentitySafeCandidate(group,stats,former):null;
+ if(safe)return {...group,state:'approved',linkIdentity:true,automatic:true,target:safe.target,selected:group.records.map((_,i)=>i),suggested:null,decidedAt:new Date().toISOString(),reason:safe.reason};
  const idx=ffIdentityReviewIndex(stats),own=group.old||{};
  let member=own.memberFlag;
  if(!member){try{member=JSON.parse(JSON.parse(group.key)[0])[2]==='비'?'비':'1';}catch{member='1';}}
@@ -42313,12 +42390,17 @@ function ffIdentityTarget(index,target){
 function ffIdentityDecide(site,changes,entries=ffIdentityQueue(site)){
  const index=ffIdentityIndex(site.excelStats),all=new Map(entries.map(g=>[g.key,g]));
  const when=new Date().toISOString();
+ const batch=changes.some(change=>change.action==='safe-batch')?ffIdentitySafePlan(entries,site.excelStats):new Map();
  for(const change of changes){
   const g=all.get(change.key);
   if(!g||g.state!==change.state)throw Error('확인 상태가 바뀌었습니다. 목록을 다시 열어 주세요.');
   if(change.action==='undo'){all.set(g.key,{...g,state:'pending',selected:[],target:null,automatic:false,linkIdentity:false,undoAuto:true,decidedAt:when});continue;}
   if(g.state!=='pending')throw Error('이미 처리된 기록입니다.');
   if(change.action==='skip'){all.set(g.key,{...g,state:'ignored',decidedAt:when});continue;}
+  if(change.action==='safe-batch'){
+   const safe=batch.get(g.key);if(!safe||String(safe.target.id)!==String(change.personId)||!g.records.length)throw Error('자동 연결 근거가 바뀌었어요. 최신 대상 확인 목록을 다시 열어 주세요.');
+   all.set(g.key,{...g,state:'approved',target:safe.target,selected:g.records.map((_,i)=>i),automatic:true,linkIdentity:true,suggested:null,reason:safe.reason,decidedAt:when});continue;
+  }
   const person=index.id.get(String(change.personId||''));
   const target=person?{id:person.personId,fingerprint:ffIdentityFingerprint(person),name:person.name,unit:person.unit||person.parcel||''}:null;
   if(!target||!ffIdentityTarget(index,target))throw Error('최신 명부에서 대상을 한 명으로 확인할 수 없어요.');
@@ -42409,14 +42491,44 @@ async function ffIdentityOpen(){
   const groups=parts.flatMap((p,pi)=>ffIdentityQueue(p.site).map(g=>({p,pi,g}))).sort((a,b)=>Number(b.g.state==='pending')-Number(a.g.state==='pending'));
   const pending=groups.filter(x=>x.g.state==='pending').length;
   const automatic=groups.filter(x=>x.g.automatic&&x.g.state==='approved').length;
+  const plans=new Map(parts.map(p=>[p.site,ffIdentitySafePlan(ffIdentityQueue(p.site),p.site.excelStats)]));
+  const safeGroups=groups.filter(x=>x.g.state==='pending'&&plans.get(x.p.site)?.has(x.g.key)).map(x=>({...x,hit:plans.get(x.p.site).get(x.g.key)}));
+  const safeKeys=new Set(safeGroups.map(x=>JSON.stringify([x.pi,x.g.key])));
+  let manualGroups=groups.filter(x=>x.g.state==='pending'&&!safeKeys.has(JSON.stringify([x.pi,x.g.key])));
   host.innerHTML=`<p class="mi-help">최신 명부는 이미 반영됐어요. 대상을 확인하지 않은 과거 기록은 명단·집계에 넣지 않습니다.</p>
    <p class="mi-help">정정 연결을 저장하면 다른 기기에서도 관리자 모드로 볼 수 있어요. 같은 날짜의 기록은 최신 엑셀이 우선입니다.</p>
-   <div class="ff-import-status">확인 대기 ${pending}묶음${automatic?" · 자동 연결 "+automatic+"묶음":""}</div><div class="mi-correction-list"></div><div class="mi-actions"></div><p role="status" class="mi-help ff-identity-status"></p>`;
+   <div class="ff-import-status">확인 대기 ${pending}묶음${automatic?" · 자동 연결 "+automatic+"묶음":""}</div>
+   <section class="ff-identity-batch"><div><b>일괄 연결 가능 <em>${safeGroups.length}</em>묶음</b><span>이름·동호수 및 보조 근거가 일치</span></div><div><b>직접 확인 <em>${manualGroups.length}</em>묶음</b><span>판단이 필요한 기록만 확인</span></div></section>
+   <div class="ff-identity-safe"></div><h4 class="ff-identity-manual-title">직접 확인할 기록</h4><div class="mi-correction-list"></div><div class="mi-actions"></div><p role="status" class="mi-help ff-identity-status"></p>`;
   const list=host.querySelector('.mi-correction-list'),status=host.querySelector('.ff-identity-status'),cards=[];
   if(ffIdentityWarning)status.textContent=ffIdentityWarning;
   const labelFor=r=>[r.name,r.unit||r.parcel,r.rosterNo?'No '+r.rosterNo:''].filter(Boolean).join(' · ');
   const rosterFor=new Map(parts.map(p=>[p.site,ffIdentityIndex(p.site.excelStats)]));
-  groups.filter(x=>x.g.state==='pending').forEach(({p,pi,g})=>{
+  const safeHost=host.querySelector('.ff-identity-safe');
+  if(safeGroups.length){
+   const review=document.createElement('details'),heading=document.createElement('summary');heading.textContent='일괄 연결 대상 '+safeGroups.length+'묶음 확인';review.append(heading);
+   const selections=[];
+   for(const x of safeGroups){
+    const line=document.createElement('label');line.className='ff-identity-safe-row';
+    const box=document.createElement('input');box.type='checkbox';box.checked=true;
+    const label=document.createElement('span'),small=document.createElement('small');
+    label.textContent=x.p.site.name+' · '+x.g.old.name+' → '+labelFor(x.hit.person);
+    small.textContent=x.hit.reason+' · 기록 '+x.g.records.length+'건';label.append(small);line.append(box,label);review.append(line);selections.push({x,box});
+   }
+   const allButton=uxButton('확실한 '+safeGroups.length+'묶음 일괄 연결',()=>{
+    const picks=selections.filter(v=>v.box.checked);if(!picks.length){status.textContent='연결할 묶음을 선택해 주세요.';return;}
+    if(!confirm('확실한 '+picks.length+'묶음을 현재 명부의 같은 사람으로 연결할까요? 기존 명부와 최신 기록은 그대로 유지됩니다.'))return;
+    void save(picks.map(({x})=>({...x,action:'safe-batch',personId:x.hit.target.id})));
+   },'btn btn-primary');
+   const direct=uxButton('이 후보도 직접 확인',()=>{manualGroups=[...manualGroups,...safeGroups];safeHost.replaceChildren();list.querySelector('[data-ff-empty-manual]')?.remove();appendCards();});
+   for(const {box} of selections)box.onchange=()=>{allButton.textContent='확실한 '+selections.filter(v=>v.box.checked).length+'묶음 일괄 연결';};
+   const tools=document.createElement('div');tools.className='ff-identity-safe-tools';tools.append(allButton,direct);
+   safeHost.append(tools,review);
+  }
+  let shown=0,more=null;
+  function appendCards(){
+  more?.remove();more=null;
+  manualGroups.slice(shown,shown+25).forEach(({p,pi,g})=>{
    const card=document.createElement('article');card.className='mi-card';
    const done=g.state!=='pending',title=[g.old.name,g.old.unit,g.old.no?'No '+g.old.no:''].filter(Boolean).join(' · ');
    card.innerHTML=`<div class="mi-card-title"><b>${esc(p.site.name)} · ${esc(title)}</b><span>${g.records.length}건 · ${done?(g.state==='approved'?'정정 완료':'옮기지 않음'):'대기'}</span></div>`;
@@ -42463,6 +42575,11 @@ async function ffIdentityOpen(){
    }
    cards.push({p,pi,g,select,check,box,identityBox});
   });
+  shown=Math.min(shown+25,manualGroups.length);
+  if(shown<manualGroups.length){more=uxButton('다음 25묶음 보기 ('+shown+'/'+manualGroups.length+')',appendCards);list.append(more);}
+  }
+  appendCards();
+  if(!manualGroups.length&&pending){const empty=document.createElement('p');empty.className='mi-help';empty.textContent='직접 확인할 기록이 없어요.';empty.dataset.ffEmptyManual='1';list.append(empty);}
   if(!pending){const empty=document.createElement('p');empty.className='mi-help';empty.textContent='확인할 기록이 없어요.';list.append(empty);}
   let busy=false;
   async function save(records){
@@ -42493,12 +42610,19 @@ async function ffIdentityOpen(){
   const doneGroups=groups.filter(x=>x.g.state!=='pending');
   if(doneGroups.length){
    const history=document.createElement('details');const summary=document.createElement('summary');summary.textContent='연결·정정 내역 '+doneGroups.length+'묶음';history.append(summary);
-   for(const x of doneGroups){
+   let historyShown=0,historyMore=null;
+   const loadHistory=()=>{
+   historyMore?.remove();historyMore=null;
+   for(const x of doneGroups.slice(historyShown,historyShown+50)){
     const line=document.createElement('p'),text=document.createElement('span');
     text.textContent=x.p.site.name+' · '+x.g.old.name+' '+(x.g.old.unit||'')+(x.g.target?' → '+x.g.target.name+' '+(x.g.target.unit||''):' · 옮기지 않음')+(x.g.reason?' · '+x.g.reason:'')+' ';
     line.append(text,uxButton('다시 대기로',()=>{void save([{...x,action:'undo'}]);}));
     history.append(line);
    }
+   historyShown=Math.min(historyShown+50,doneGroups.length);
+   if(historyShown<doneGroups.length){historyMore=uxButton('다음 50묶음 보기',loadHistory);history.append(historyMore);}
+   };
+   history.addEventListener('toggle',()=>{if(history.open&&!historyShown)loadHistory();});
    host.append(history);
   }
  }
