@@ -13654,6 +13654,60 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
   const past=items.filter(([key])=>order(key)<todayOrder).reverse();
   return summary+(past.length?'<details class="mobile-browse-past"><summary>지난 일정 <small>'+past.length+'일</small><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></summary><div class="mobile-browse-past-days">'+past.map(renderDate).join('')+'</div></details>':'')+(upcoming.length?upcoming.map(renderDate).join(''):'<p class="mobile-browse-empty mobile-browse-no-upcoming">오늘 이후 일정이 없어요.</p>');
  }
+ function allSchedule(rows,tab='today'){
+  if(!['today','future','past'].includes(tab))tab='today';
+  const current=Number(CalendarFoundation.year),now=CalendarFoundation.today(),actualYear=now.getFullYear();
+  const iso=(year,key)=>{const [m,d]=String(key).split('-').map(Number);if(!Number.isInteger(m)||!Number.isInteger(d)||m<1||m>12||d<1||d>new Date(year,m,0).getDate())return '';return year+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');};
+  const todayISO=iso(actualYear,(now.getMonth()+1)+'-'+now.getDate()),matches=date=>tab==='today'?date===todayISO:tab==='future'?date>todayISO:date<todayISO;
+  const entries=new Map();
+  function add(date,row){if(!date||!matches(date))return;if(!entries.has(date))entries.set(date,[]);entries.get(date).push(row);}
+  for(const row of rows)add(iso(current,row.key),{...row,year:current});
+  const years=tab==='future'?[actualYear,actualYear+1]:tab==='past'?[actualYear-1,actualYear]:[actualYear];
+  const pending=[];
+  for(const year of [...new Set(years)].filter(y=>y!==current)){
+   const reader=window.CalendarNextYearRead,entry=reader?.state(year);
+   if(!entry||entry.status!=='ready'){pending.push({year,status:entry?.status||'error'});continue;}
+   const doc=entry.values?.manual_schedule_data_v1||{},keys=new Set(['gallery','lounge','tour'].flatMap(kind=>Object.keys(doc[kind.toUpperCase()+'_ROWS']||{})));
+   for(const key of keys){
+    const date=iso(year,key);if(!date||!matches(date))continue;
+    const ctx=reader.context(date,entry);if(!ctx)continue;
+    for(const kind of ['gallery','lounge','tour']){
+     for(const v of ctx.events(kind)){
+      const status=ctx.status(kind,key,v.idx);if(status==='canceled')continue;
+      const book=ctx.booking(kind,key,v.idx);if(!book)continue;
+      add(date,{kind,key,index:v.idx,year,site:v.site||'현장 미입력',name:book.name||'성함 미입력',manager:book.manager||'미지정',time:book.time||'시간 미정',plus:book.plus,status,cross:true,meta:[book.ho,book.plus,book.manager?'담당 '+book.manager:''].filter(x=>x&&x!=='-').join(' · ')});
+     }
+    }
+   }
+   if(entry.refreshError)pending.push({year,status:'stale'});
+  }
+  const label=date=>{const [y,m,d]=date.split('-').map(Number);return m+'월 '+d+'일('+['일','월','화','수','목','금','토'][new Date(y,m-1,d).getDay()]+')';};
+  function count(items){return calendarAttendanceSummary('',items.filter(x=>!['noshow','canceled'].includes(x.status)));}
+  function totalLabel(items){const n=count(items);return n.total+'명 · '+n.primary+'팀';}
+  function compact(date,items,heading=false){
+   const slots=new Map();for(const row of items){const id=JSON.stringify([row.kind,row.site,window.calendarTimeOrder?.(row.time)??row.time]);if(!slots.has(id))slots.set(id,[]);slots.get(id).push(row);}
+   const ordered=[...slots.values()].sort((a,b)=>(window.calendarTimeOrder?.(a[0].time)||0)-(window.calendarTimeOrder?.(b[0].time)||0)||a[0].site.localeCompare(b[0].site,'ko'));
+   return '<div class="all-schedule-compact">'+(heading?'<div class="all-schedule-date-head"><b>'+esc(label(date))+'</b><small>'+totalLabel(items)+'</small></div>':'')+ordered.map(slot=>{
+    const first=slot[0],names=slot.map(row=>{
+     if(row.cross)return '<div class="all-cross-person"><b>'+esc(row.name)+(row.status==='noshow'?'<small>불참</small>':'')+'</b><span>'+esc(row.meta)+'</span></div>';
+     if(row.kind==='lounge')return loungeBrowseRow(row);
+     return '<button type="button" class="mobile-browse-entry" data-list-day="'+esc(row.key)+'" data-list-kind="'+esc(row.kind)+'" data-list-index="'+row.index+'"><span><b>'+esc(row.name)+calendarBookingStatusMarkup(row.kind,row.key,row.index)+'</b><small>'+esc(row.meta)+'</small></span></button>';
+    }).join('');
+    return '<details class="all-schedule-slot" data-agenda-detail="'+esc(JSON.stringify([date,first.kind,first.site,first.time]))+'"><summary><time>'+esc(window.calendarTimeLabel?.(first.time)||first.time)+'</time><span>'+esc(first.site)+(first.kind==='lounge'?'':'<small>'+esc(calendarServiceLabel(first.kind))+'</small>')+'</span><strong>'+totalLabel(slot)+'</strong></summary>'+names+'</details>';
+   }).join('')+(items.some(x=>x.cross)&&window.CalendarAuthentication?.current()?.role==='admin'?'<button type="button" class="all-cross-manage" data-all-year-day="'+esc(date)+'">예약 관리 ›</button>':'')+'</div>';
+  }
+  const dates=[...entries].sort((a,b)=>a[0].localeCompare(b[0])*(tab==='past'?-1:1));
+  const disclose=([date,items])=>'<details class="all-schedule-day" data-agenda-detail="'+esc(date)+'"><summary><span>'+esc(label(date))+'</span><small>'+totalLabel(items)+'</small></summary>'+compact(date,items)+'</details>';
+  const monthGroups=new Map();for(const item of dates){const month=item[0].slice(0,7);if(!monthGroups.has(month))monthGroups.set(month,[]);monthGroups.get(month).push(item);}
+  const monthLabel=month=>month.slice(0,4)+'년 '+Number(month.slice(5))+'월';
+  let content='';
+  if(tab==='today')content=dates.map(([date,items])=>compact(date,items,true)).join('');
+  else if(tab==='future')content=[...monthGroups].map(([month,items],i)=>((i>0||month!==todayISO.slice(0,7))?'<div class="all-agenda-month-label">'+monthLabel(month)+'</div>':'')+items.map(disclose).join('')).join('');
+  else content=[...monthGroups].map(([month,items])=>'<details class="all-schedule-month" data-agenda-detail="'+month+'"><summary>'+monthLabel(month)+' <small>'+items.length+'일</small></summary>'+items.map(disclose).join('')+'</details>').join('');
+  const wait=pending.map(x=>'<p class="all-agenda-load">'+x.year+'년 '+(x.status==='loading'?'일정 불러오는 중':x.status==='stale'?'최신 일정 확인 중':x.status==='auth'?'일정 조회 권한 확인 필요':'일정 조회 실패')+'</p>').join('');
+  const tabs='<div class="all-agenda-tabs" aria-label="일정 기간">'+[['today','오늘'],['future','예정'],['past','지난']].map(([key,text])=>'<button type="button" data-all-agenda-tab="'+key+'" aria-pressed="'+String(tab===key)+'" class="'+(tab===key?'active':'')+'">'+text+'</button>').join('')+'</div>';
+  return tabs+(content||(!wait?'<p class="mobile-browse-empty">등록된 일정이 없습니다.</p>':''))+wait;
+ }
  function managers(rows,selected='lounge'){
   if(!['lounge','gallery','tour'].includes(selected))selected='lounge';
   const tabs='<div class="manager-service-tabs" aria-label="담당별 유형">'+['lounge','gallery','tour'].map(kind=>'<button type="button" data-manager-service="'+kind+'" aria-pressed="'+(kind===selected)+'" class="'+(kind===selected?'active':'')+'">'+calendarServiceLabel(kind)+'</button>').join('')+'</div>';
@@ -13662,7 +13716,7 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
   if(!sites.size)return tabs+'<p class="mobile-browse-empty">등록된 '+calendarServiceLabel(selected)+' 일정이 없습니다.</p>';
   return tabs+[...sites].sort((a,b)=>a[0].localeCompare(b[0],'ko',{numeric:true})).map(([site,people])=>'<section class="mobile-manager-site manager-single-site"><div class="mobile-manager-site-head">'+esc(site)+'</div><div class="mobile-manager-columns"><section><table><thead><tr><th>담당자</th><th>참석</th><th>예정</th><th>불참</th><th>합계</th></tr></thead><tbody>'+[...people].sort((a,b)=>a[0].localeCompare(b[0],'ko')).map(([manager,tally])=>'<tr><td>'+esc(manager)+'</td>'+['attended','scheduled','noshow','total'].map(status=>'<td><button type="button" data-browse-manager="'+esc(manager)+'" data-browse-site="'+esc(site)+'" data-browse-kind="'+selected+'" data-browse-status="'+status+'"'+(!tally[status]?' disabled':'')+'>'+tally[status]+'</button></td>').join('')+'</tr>').join('')+'</tbody></table></section></div></section>').join('');
  }
- window.CalendarMobileBrowse={records,agenda,managers};
+ window.CalendarMobileBrowse={records,agenda,managers,allSchedule};
 })();
 </script>
 
@@ -13692,8 +13746,17 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
   const groups=categoryDay?(window.calendarMobileDaySessions?.(kind,filter.dateKey,filter.year)||[]):[];
   const total=groups.reduce((v,g)=>v+(g.stats?.count?.total||0),0);
   const totalMarkup=categoryDay?'<div class="a-day-subhead"><span>예약 '+total+'명</span><button type="button" data-day-scope>전체 일정</button></div>':'';
-  const content=kind==='managers'?window.CalendarMobileBrowse.managers(rows,filter.managerService||'lounge'):categoryDay?totalMarkup+emptyDaySessions(kind,filter.dateKey,filter.year):window.CalendarMobileBrowse.agenda(rows,service&&!isDay&&scopeControl,isDay,kind==='all');
+  const content=kind==='all'?window.CalendarMobileBrowse.allSchedule(rows,filter.agendaTab||'today'):kind==='managers'?window.CalendarMobileBrowse.managers(rows,filter.managerService||'lounge'):categoryDay?totalMarkup+emptyDaySessions(kind,filter.dateKey,filter.year):window.CalendarMobileBrowse.agenda(rows,service&&!isDay&&scopeControl,isDay,kind==='all');
+  const previousDetails=filter.preserveDetails?new Set([...dialog.querySelectorAll('[data-agenda-detail][open]')].map(d=>d.dataset.agendaDetail)):new Set();
+  const previousScroll=filter.preserveDetails?(dialog.querySelector('.mobile-category-dates')?.scrollTop||0):0;
+  dialog.dataset.browseKind=kind;dialog.dataset.agendaTab=kind==='all'?(filter.agendaTab||'today'):'';
   dialog.innerHTML='<div class="mobile-category-list-head"><strong>'+escape(label)+'</strong><div class="mobile-day-scope-actions">'+(scopeControl&&!categoryDay?'<button type="button" data-day-scope>선택일</button>':'')+'<button type="button" data-day-close aria-label="닫기">×</button></div></div><div class="mobile-category-dates">'+content+'</div>';
+  if(kind==='all'){
+   dialog.querySelectorAll('[data-agenda-detail]').forEach(d=>{if(previousDetails.has(d.dataset.agendaDetail))d.open=true;});
+   const scrollHost=dialog.querySelector('.mobile-category-dates');if(scrollHost)scrollHost.scrollTop=previousScroll;
+   dialog.querySelectorAll('[data-all-agenda-tab]').forEach(b=>b.onclick=()=>window.calendarMobileDateList('all',{agendaTab:b.dataset.allAgendaTab}));
+   dialog.querySelectorAll('[data-all-year-day]').forEach(b=>b.onclick=()=>{if(window.CalendarAuthentication?.current()?.role!=='admin')return;const date=b.dataset.allYearDay;if(/^\d{4}-\d{2}-\d{2}$/.test(date)){dialog.close();CalendarFoundation.navigateYear(date,{openDay:true});}});
+  }
   dialog.querySelectorAll('[data-manager-service]').forEach(b=>b.onclick=()=>window.calendarMobileDateList('managers',{managerService:b.dataset.managerService}));
   dialog.querySelectorAll('[data-browse-manager]').forEach(button=>button.onclick=()=>window.calendarMobileDateList(button.dataset.browseKind,{manager:button.dataset.browseManager,site:button.dataset.browseSite,status:button.dataset.browseStatus}));
   const close=dialog.querySelector('[data-day-close]');close.onclick=()=>dialog.close();
@@ -13741,6 +13804,8 @@ html body #fdDaySchedulePopup .day-time-group>h4 :is(time,span){white-space:nowr
    dialog.showModal();dialog.querySelector('[data-day-close]')?.focus({preventScroll:true});
   }
  };
+ window.addEventListener('calendar-next-year-loaded',()=>{const d=document.getElementById('mobileCategoryDateList');if(d?.open&&d.dataset.browseKind==='all'&&window.CalendarAuthentication?.current())window.calendarMobileDateList('all',{agendaTab:d.dataset.agendaTab,preserveDetails:true});});
+ window.addEventListener('calendar-access-changed',()=>{const d=document.getElementById('mobileCategoryDateList');if(d?.open&&d.dataset.browseKind==='all'){d.close();d.innerHTML='';}});
 })();
 </script>
 <style id="mobile-calendar-past-schedule">
@@ -19079,4 +19144,26 @@ html body #mobileCategoryDateList#mobileCategoryDateList .all-schedule-slot>summ
 html body #mobileCategoryDateList#mobileCategoryDateList .all-schedule-slot>summary>strong{font-size:11px;text-align:right;color:#78659e;font-weight:400;}
 html body #mobileCategoryDateList#mobileCategoryDateList .all-schedule-slot>summary>span>small{display:block;font-size:10px;color:#758691;}
 html body #mobileCategoryDateList#mobileCategoryDateList .all-schedule-slot .mobile-browse-entry{margin:0!important;width:100%;box-shadow:none!important;}
+}</style>
+
+<style id="mobile-hide-changed-1229">@media(max-width:760px){
+html body .calendar-reservation-status[data-status="changed"],html body :is(#mobileSessionRoster#mobileSessionRoster,#mobileCategoryDateList#mobileCategoryDateList,#proV27Schedule#proV27Schedule,#fdDaySchedulePopup#fdDaySchedulePopup,#fdSummaryModal#fdSummaryModal) .calendar-reservation-status[data-status="changed"]{display:none!important;}
+}</style>
+
+<style id="mobile-all-agenda-tabs-1229">@media(max-width:760px){
+html body #mobileCategoryDateList#mobileCategoryDateList .all-agenda-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 0 4px!important;border-bottom:1px solid #e5eaee;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-agenda-tabs>button{background:transparent!important;border:0!important;border-bottom:2px solid transparent!important;border-radius:0!important;box-shadow:none!important;color:#788994!important;font-size:13px!important;font-weight:400!important;min-height:40px!important;padding:0!important;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-agenda-tabs>button.active{color:#78659e!important;border-bottom-color:#78659e!important;font-weight:600!important;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-agenda-month-label{font-size:12px;color:#758691;font-weight:600;margin:12px 0 2px;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-schedule-day>summary{min-height:44px;font-weight:600;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-agenda-load{font-size:11px;color:#758691;margin:10px 0;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-cross-person{display:flex;gap:8px;align-items:center;min-height:36px;padding:4px 0;border-bottom:1px solid #edf1f3;font-size:12px;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-cross-person>b{flex:0 0 64px;color:#293b4b;font-size:12px;font-weight:500;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-cross-person>span{min-width:0;color:#758691;overflow-wrap:anywhere;}
+html body #mobileCategoryDateList#mobileCategoryDateList .all-cross-manage{display:block;margin:0 0 0 auto;border:0!important;background:transparent!important;color:#78659e!important;min-height:38px!important;font-size:12px!important;box-shadow:none!important;}
+}</style>
+
+<style id="mobile-all-agenda-stable-1229">@media(max-width:760px){
+html body #mobileCategoryDateList#mobileCategoryDateList[data-browse-kind="all"]{position:fixed!important;top:18dvh!important;bottom:auto!important;margin:0 auto!important;max-height:76dvh!important;}
+html body #mobileCategoryDateList#mobileCategoryDateList[data-browse-kind="all"] .mobile-category-dates{max-height:calc(76dvh - 56px)!important;overflow:auto!important;overscroll-behavior:contain;}
 }</style>
