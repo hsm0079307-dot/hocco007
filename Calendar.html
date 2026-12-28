@@ -235,7 +235,7 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
  F.readValues=()=>{const out={};for(const key of keys){const raw=localStorage.getItem(key);if(raw!==null){try{out[key]=json.has(key)?JSON.parse(raw):raw;}catch{throw Error('이 기기에 저장된 자료 형식을 확인해주세요.');}}}return out;};
  F.writeValues=values=>{for(const key of keys){if(Object.hasOwn(values,key))localStorage.setItem(key,json.has(key)?JSON.stringify(values[key]):String(values[key]));else localStorage.removeItem(key);}};
  F.rememberViewMonth=date=>{if(validViewDate(date)?.getFullYear()!==F.year)return;try{rememberInHistory(date);}catch{}};
- F.navigateYear=date=>{if(F.navigating||!validViewDate(date))return;F.navigating=true;try{sessionStorage.setItem('calendar_open_month_v1',date);sessionStorage.setItem('calendar_month_navigation_view_v1',JSON.stringify({date,site:window.calendarDesktopSiteFilter?.()||'',services:window.calendarDesktopFilterState?.()||{}}));}catch{}location.reload();};
+ F.navigateYear=(date,{openDay=false}={})=>{if(F.navigating||!validViewDate(date))return;F.navigating=true;try{sessionStorage.setItem('calendar_open_month_v1',date);sessionStorage.setItem('calendar_month_navigation_view_v1',JSON.stringify({date,openDay:!!openDay,site:window.calendarDesktopSiteFilter?.()||'',services:window.calendarDesktopFilterState?.()||{}}));}catch{}location.reload();};
  window.CalendarFoundation=F;
  window.calendarToday=()=>new Date(F.initial);
 })();
@@ -4531,12 +4531,12 @@ function computeDateHeadcount(key){
     const date=new Date(y,m-1,d,12);
     return date.getFullYear()===y&&date.getMonth()+1===m&&date.getDate()===d?date:null;
   }
-  function checklistGo(value){
+  function checklistGo(value,openDay=false){
     const date=checklistDate(value);if(!date||CalendarFoundation.navigating)return false;
     if(date.getFullYear()!==CalendarFoundation.year){
       const state=window.calendarSyncState;
       if(state?.pending||state?.conflict){alert('현재 변경 사항을 먼저 저장한 뒤 날짜를 이동해 주세요.');return false;}
-      CalendarFoundation.navigateYear(checklistISO(date));return true;
+      CalendarFoundation.navigateYear(checklistISO(date),{openDay:!!openDay});return true;
     }
     const k=keyForDate(date);
     if(typeof window.calendarSelectDesktopDate==='function'&&window.matchMedia('(min-width:761px)').matches)window.calendarSelectDesktopDate(k);
@@ -9477,7 +9477,7 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
       document.body.appendChild(dialog);
     }
     if(cross)dialog.dataset.previewDate=previewDate;else delete dialog.dataset.previewDate;
-    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${cross?date.getFullYear()+'년 ':''}${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${totals.map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${unavailable?'':events.filter(event=>event.kind!=='closed'&&status(event)!=='canceled').length+'건'}</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div>${cross?'<div class="fd-cross-year-edit"><button type="button" data-checklist-edit>이 날짜 일정 수정·관리 →</button></div>':''}<div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${unavailable?'<div class="fd-summary-empty" role="status">'+esc(message)+'</div>':dayScheduleMarkup(date,events,ctx)}</div>`;
+    dialog.innerHTML=`<div class="fd-summary-dialog-head"><strong id="fdDayScheduleTitle">${cross?date.getFullYear()+'년 ':''}${esc(dateLabel(date))} 일정 <span class="day-attendance-total" aria-label="시설별 예약 인원">${totals.map(n=>`<span class="day-service-attendance" data-attendance-kind="${n.kind}"><span>${({gallery:'갤러리',lounge:'라운지',tour:'투어'})[n.kind]} 예약:</span> <b>총 ${n.total}명</b> <small>(${n.primary}팀 + 동반 ${n.companions}명)</small></span>`).join('')}</span><span class="day-tile-count">${unavailable?'':events.filter(event=>event.kind!=='closed'&&status(event)!=='canceled').length+'건'}</span></strong><button type="button" aria-label="일정 팝업 닫기">✕</button></div><div class="fd-summary-dialog-body" id="fdDayRosterBody" tabindex="0" role="region" aria-label="일정 참가자 목록">${unavailable?'<div class="fd-summary-empty" role="status">'+esc(message)+'</div>':dayScheduleMarkup(date,events,ctx)}</div>`;
     const roster=dialog.querySelector('#fdDayRosterBody');
     roster.addEventListener('click',event=>{
       const button=event.target.closest('button[data-roster-slot]');if(!button)return;
@@ -9494,8 +9494,6 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
     });
     dialog.dataset.memoDensity=[...dialog.querySelectorAll('.booking-memo')].some(node=>node.textContent.trim().length>120)?'long':'short';
     dialog.querySelector('button[aria-label="일정 팝업 닫기"]').onclick=()=>dialog.close();
-    const editDate=dialog.querySelector('[data-checklist-edit]');
-    if(editDate)editDate.onclick=()=>window.calendarChecklistGoDate?.(previewDate);
     if(!dialog.open)dialog.showModal();
   }
 
@@ -9577,7 +9575,7 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
       if(!day||day.disabled||window.calendarDatePaintActive?.()&&day.dataset.crossYear!=='true')return;
       const k=day.dataset.availabilityKey,date=day.dataset.calendarDate;
       event.preventDefault();event.stopImmediatePropagation();
-      if(date&&Number(date.slice(0,4))!==CalendarFoundation.year){openDaySchedule(k,date);return;}
+      if(date&&Number(date.slice(0,4))!==CalendarFoundation.year){window.calendarChecklistGoDate?.(date,true);return;}
       select(k);
       openDaySchedule(k);
     },true);
@@ -9613,6 +9611,18 @@ window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!
   }
   window.addEventListener('focus',revalidateNextYear);
   window.addEventListener('calendar-shared-read-complete',revalidateNextYear);
+  let pendingYearDay=CalendarFoundation.navigationView?.openDay?CalendarFoundation.requestedMonth:'';
+  function resumeSelectedYearDay(){
+    if(!desktop()||!app||!pendingYearDay)return;
+    const isoDate=pendingYearDay;pendingYearDay='';
+    if(!isoDate.startsWith(CalendarFoundation.year+'-'))return;
+    const date=new Date(isoDate+'T12:00:00'),k=key(date);
+    if(selectedKey!==k||currentDateKey!==k||document.querySelector('dialog[open]'))return;
+    // The shared read has finished; the normal selected-date path populates both sides.
+    select(k);
+    openDaySchedule(k);
+  }
+  window.addEventListener('calendar-shared-read-complete',resumeSelectedYearDay);
 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,50));else setTimeout(init,50);
   window.addEventListener('resize',()=>{if(desktop()){if(!app){init();return;}render()}});
@@ -11341,10 +11351,7 @@ const QualityMonitor = (() => {
  }
 })();
 
-</script><style id="fd-checklist-cross-year-navigation-1228">
-#fdDaySchedulePopup .fd-cross-year-edit{display:flex;justify-content:flex-end;padding:9px 18px 0;background:#fff;}
-#fdDaySchedulePopup .fd-cross-year-edit button{font:inherit;font-size:12px;font-weight:650;color:#5b4ea8;background:#f1eefb;border:1px solid #e2dcf5;border-radius:6px;padding:6px 10px;cursor:pointer;}
-</style>
+</script>
 </body>
 <style id="calendar-shared-ui-style">.calendar-sync-status{display:block;font:11px/1.4 'Malgun Gothic',system-ui,sans-serif;color:#66857c;white-space:normal;overflow-wrap:anywhere;max-width:100%;margin-top:3px;}
 @media(max-width:760px){.calendar-sync-status{font-size:10px;margin-top:5px;}}
