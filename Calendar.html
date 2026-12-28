@@ -253,7 +253,7 @@ function state(year){
  if(valid&&(old.inFlight||Date.now()-old.at<30000))return old;
  // Keep the last verified data on screen during a background revalidation.
  // Never reuse it across a login change or a denied read.
- const entry=valid?old:{auth,status:'loading',at:0};
+ const entry=valid?old:{auth,year:Number(year),status:'loading',at:0};
  entry.inFlight=true;cache.set(year,entry);
  const previousStatus=entry.status,previousValues=entry.values,previousError=!!entry.refreshError;
  const stillCurrent=()=>same(session(),auth)&&cache.get(year)===entry;
@@ -278,7 +278,7 @@ function state(year){
  return entry;
 }
 function context(date,entry){
- if(entry?.status!=='ready'||!same(session(),entry.auth))return null;
+ if(entry?.status!=='ready'||Number(date.slice(0,4))!==entry.year||!same(session(),entry.auth))return null;
  const values=entry.values,doc=values.manual_schedule_data_v1||{},key=date.slice(5).split('-').map(Number).join('-'),data=values.calendar_site_availability_v1||{},checks=values.calendar_checkmarks_v1||{};
  const past=CalendarLoungeDisplay.past(date),status=(kind,k,idx)=>{const v=checks[kind+'_'+k+'_'+idx];return ['scheduled','attended','noshow','canceled'].includes(v)?v:v===true?'attended':v===false&&past?'noshow':'scheduled';};
  const rows=kind=>Array.isArray(doc[kind.toUpperCase()+'_ROWS']?.[key])?doc[kind.toUpperCase()+'_ROWS'][key]:[];
@@ -7289,6 +7289,7 @@ body.pro-show-legacy .checklist-section,body.pro-show-legacy .car{display:block!
   function setMonth(delta){
     const b=baseDate();
     const f=new Date(b.getFullYear(),b.getMonth()+delta,1), l=new Date(b.getFullYear(),b.getMonth()+delta+1,0);
+    if(f.getFullYear()!==CalendarFoundation.year){CalendarFoundation.navigateYear(iso(f));return;}
     const s=document.getElementById('rangeStart'),e=document.getElementById('rangeEnd');
     if(s)s.value=iso(f); if(e)e.value=iso(l);
     if(typeof applyRange==='function') applyRange();
@@ -7297,6 +7298,7 @@ body.pro-show-legacy .checklist-section,body.pro-show-legacy .car{display:block!
   }
   function goToday(){
     const t=CalendarFoundation.today(),f=new Date(t.getFullYear(),t.getMonth(),1),l=new Date(t.getFullYear(),t.getMonth()+1,0);
+    if(t.getFullYear()!==CalendarFoundation.year){CalendarFoundation.navigateYear(iso(t));return;}
     const s=document.getElementById('rangeStart'),e=document.getElementById('rangeEnd');
     if(s)s.value=iso(f); if(e)e.value=iso(l);
     if(typeof applyRange==='function') applyRange();
@@ -8178,7 +8180,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   function upcoming(from,maxRows){
     const rows=[];
     for(let n=1;n<=62 && rows.length<maxRows;n++){
-      const d=new Date(from);d.setDate(d.getDate()+n);const k=key(d),ev=eventRows(k);
+      const d=new Date(from);d.setDate(d.getDate()+n);if(d.getFullYear()!==CalendarFoundation.year)break;const k=key(d),ev=eventRows(k);
       for(const x of ev){rows.push({date:d,key:k,...x});if(rows.length>=maxRows)break}
     }
     return rows;
@@ -8551,7 +8553,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   }
   function keyOf(d){return `${d.getMonth()+1}-${d.getDate()}`}
   function upcoming(from,max=3){
-    const out=[];for(let i=1;i<=62&&out.length<max;i++){const d=new Date(from);d.setDate(d.getDate()+i);const k=keyOf(d);for(const x of rowsFor(k)){out.push({date:d,key:k,...x});if(out.length>=max)break}}return out;
+    const out=[];for(let i=1;i<=62&&out.length<max;i++){const d=new Date(from);d.setDate(d.getDate()+i);if(d.getFullYear()!==CalendarFoundation.year)break;const k=keyOf(d);for(const x of rowsFor(k)){out.push({date:d,key:k,...x});if(out.length>=max)break}}return out;
   }
   function openSheet(){document.body.classList.remove('pro-tools-open','pro-customer-open');document.body.classList.add('pro-sheet-open')}
   function goUpcoming(k){
@@ -8695,7 +8697,21 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   function fmt(d){return `${d.getMonth()+1}월 ${d.getDate()}일(${['일','월','화','수','목','금','토'][d.getDay()]})`}
   function compact(d){return `${d.getMonth()+1}/${d.getDate()}`}
   function sameDay(a,b){return a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate()}
-  function upcoming(from,max=3){const out=[];for(let i=1;i<=62&&out.length<max;i++){const d=new Date(from);d.setDate(d.getDate()+i);const k=keyOf(d);for(const x of rowsFor(k)){out.push({date:new Date(d),key:k,...x});if(out.length>=max)break}}return out}
+  function upcoming(from,max=3){
+    const out=[],cross=new Map(),activeYear=CalendarFoundation.year;
+    for(let i=1;i<=62&&out.length<max;i++){
+      const d=new Date(from);d.setDate(d.getDate()+i);const k=keyOf(d),y=d.getFullYear(),dateISO=y+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+      let rows;
+      if(y===activeYear){rows=rowsFor(k).map(x=>({...x,status:rowStatus(x.kind,k,x.idx)}));}
+      else{
+        if(!cross.has(y))cross.set(y,CalendarNextYearRead.state(y));
+        const ctx=CalendarNextYearRead.context(dateISO,cross.get(y));
+        rows=ctx?['gallery','tour','lounge'].filter(calendarServiceVisible).flatMap(kind=>ctx.events(kind).filter(x=>calendarSiteMatches(x.site,calendarSelectedSiteFilter())).map(x=>({...x,status:ctx.status(kind,k,x.idx)}))):[];
+      }
+      for(const x of rows){if(['noshow','canceled'].includes(x.status))continue;out.push({date:new Date(d),key:k,dateISO,...x});if(out.length>=max)break;}
+    }
+    return out;
+  }
 
   function badgeText(g,t,l){
     if(l)return [g?`갤 ${g}`:"",t?`투 ${t}`:"",`라 ${l}`].filter(Boolean).join(" · ");
@@ -8789,14 +8805,14 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     const canceled=['gallery','lounge','tour'].flatMap(kind=>calendarServiceVisible(kind)?calendarSharedBookingEvents(kind,k,true).filter(x=>rowStatus(kind,k,x.idx)==='canceled'&&calendarSiteMatches(x.site,calendarSelectedSiteFilter())):[]).map(x=>({...x,name:x.raw[x.kind==='gallery'?2:3]}));
     const canceledMarkup=canceled.length?' <details class="ff-canceled"><summary>취소 기록 '+canceled.length+'건</summary>'+canceled.map(event=>CalendarBooking.card(event,k,d,{readOnly:window.CalendarAuthentication?.current()?.role!=='admin'})).join('')+'</details>':'';
     const canAdd=window.CalendarAuthentication?.current()?.role==='admin',year=Number(CalendarFoundation.year);
-    const signature=JSON.stringify([k,year,canAdd,calendarSelectedSite(),['lounge','gallery','tour'].map(calendarServiceVisible),canceled,rows,rows.map(x=>rowStatus(x.kind,k,x.idx)),calendarServiceAttendanceSummary(k,rows),isToday,closedText,ups.map(x=>[x.key,x.time,x.site,x.name,x.kind,rowStatus(x.kind,x.key,x.idx)])]);
+    const signature=JSON.stringify([k,year,canAdd,calendarSelectedSite(),['lounge','gallery','tour'].map(calendarServiceVisible),canceled,rows,rows.map(x=>rowStatus(x.kind,k,x.idx)),calendarServiceAttendanceSummary(k,rows),isToday,closedText,ups.map(x=>[x.dateISO,x.time,x.site,x.name,x.kind,x.status])]);
     if(box.dataset.v27AgendaSignature===signature&&q('.pro-v27-agenda-head',box))return;
     box.dataset.v27AgendaSignature=signature;
     const groups=new Map();
     rows.forEach(x=>{const time=window.CalendarAvailability?.normalizeTime(x.time)||x.time,key=JSON.stringify([x.kind,time,x.site]);if(!groups.has(key))groups.set(key,{...x,time,visitors:[]});groups.get(key).visitors.push(x)});
     const slotGroups=Array.from(groups.values()).sort((a,b)=>(window.calendarTimeOrder?.(a.time)||0)-(window.calendarTimeOrder?.(b.time)||0)).map(g=>({...g,stats:mobileSlotStats(k,g.visitors,d)}));
     const items=slotGroups.map((g,i)=>`<section class="pro-time-group" data-mobile-slot-index="${i}"><header><span class="pro-v27-kind ${g.kind}">${calendarServiceLabel(g.kind)}</span><time>${esc(g.time)}</time><strong>${esc(g.site)}</strong><small>예약 ${g.stats.count.total}명<small class="pro-v27-slot-head-teams">${g.stats.count.primary}팀 · 동반 ${g.stats.count.companions}명</small></small>${canAdd?'<button type="button" class="pro-agenda-slot-add" aria-label="'+esc(g.time+' '+g.site+' 예약 추가')+'">＋ 추가</button>':''}</header>${g.stats.actualText?'<small class="ff-actual">'+esc(g.stats.actualText)+'</small>':''}<div>${g.visitors.map(x=>`<button type="button" class="pro-v27-agenda-row" data-service-kind="${x.kind}"><span class="pro-v27-agenda-main"><b>${esc(x.name)}${calendarBookingStatusMarkup(x.kind,k,x.idx)}</b><small>${esc(x.meta||'')}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}</div></section>`).join('');
-    const up=ups.length?`<div class="pro-v27-up-head"><strong>다가오는 일정</strong><span>다음 일정</span></div>${ups.map(x=>`<button type="button" class="pro-v27-up-row" data-key="${esc(x.key)}" data-service-kind="${x.kind}"><span class="pro-v27-up-date">${esc(compact(x.date))}</span><span class="pro-v27-kind ${x.kind}">${calendarServiceLabel(x.kind)}</span><span class="pro-v27-agenda-main"><b>${esc(x.time)} · ${esc(x.site)}</b><small>${esc(x.name)}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}`:'';
+    const up=ups.length?`<div class="pro-v27-up-head"><strong>다가오는 일정</strong><span>다음 일정</span></div>${ups.map(x=>`<button type="button" class="pro-v27-up-row" data-key="${esc(x.key)}" data-date-iso="${esc(x.dateISO)}" data-service-kind="${x.kind}"><span class="pro-v27-up-date">${esc(compact(x.date))}</span><span class="pro-v27-kind ${x.kind}">${calendarServiceLabel(x.kind)}</span><span class="pro-v27-agenda-main"><b>${esc(x.time)} · ${esc(x.site)}</b><small>${esc(x.name)}</small></span><span class="pro-v27-arr">›</span></button>`).join('')}`:'';
     box.innerHTML=`<div class="pro-v27-agenda-head"><div class="pro-v27-agenda-title">${isToday?'<span class="pro-v27-today-chip">오늘</span>':''}<strong>${esc(fmt(d))}</strong><div class="pro-day-attendance-total" aria-label="시설별 예약 인원">${calendarServiceAttendanceMarkup(k,rows,true)}</div></div><span class="pro-v27-count">일정 ${rows.length}건</span></div>${mobileSlotSummary(slotGroups)}${closure}<div class="pro-v27-agenda-list">${items||'<div class="pro-v27-empty">등록된 일정이 없습니다.</div>'}${up}${canceledMarkup}</div>`;
     qa('.pro-v27-slot-jump',box).forEach(b=>b.onclick=()=>{
       const target=q('.pro-time-group[data-mobile-slot-index="'+b.dataset.slotIndex+'"]',box);
@@ -8810,16 +8826,16 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       const reference=JSON.stringify(calendarServiceStore(record.kind)[k]?.[record.idx]??null);
       b.onclick=()=>openAgendaReservation(k,record,reference,year);
     });
-    qa('.pro-v27-up-row',box).forEach(b=>b.onclick=()=>{const key=b.dataset.key,day=q(`.pro-day[data-key="${CSS.escape(key)}"]`);if(day){day.click();window.openPreview?.(key,b.dataset.serviceKind)}else{try{const [m]=key.split('-').map(Number),base=d;let y=base.getFullYear();if(m<base.getMonth()+1)y++;const s=q('#rangeStart'),e=q('#rangeEnd');if(s)s.value=`${y}-${String(m).padStart(2,'0')}-01`;if(e)e.value=`${y}-${String(m).padStart(2,'0')}-${String(new Date(y,m,0).getDate()).padStart(2,'0')}`;if(typeof applyRange==='function')applyRange();setTimeout(()=>{q(`.pro-day[data-key="${CSS.escape(key)}"]`)?.click();window.openPreview?.(key,b.dataset.serviceKind)},100)}catch(err){}}});
+    qa('.pro-v27-up-row',box).forEach(b=>b.onclick=()=>{const key=b.dataset.key,isoDate=b.dataset.dateIso;if(+isoDate.slice(0,4)!==CalendarFoundation.year){CalendarFoundation.navigateYear(isoDate);return;}const day=q(`.pro-day[data-key="${CSS.escape(key)}"]:not([data-other="1"])`);if(day){day.click();window.openPreview?.(key,b.dataset.serviceKind)}else{try{const [m]=key.split('-').map(Number),base=d;let y=base.getFullYear();if(m<base.getMonth()+1)y++;const s=q('#rangeStart'),e=q('#rangeEnd');if(s)s.value=`${y}-${String(m).padStart(2,'0')}-01`;if(e)e.value=`${y}-${String(m).padStart(2,'0')}-${String(new Date(y,m,0).getDate()).padStart(2,'0')}`;if(typeof applyRange==='function')applyRange();setTimeout(()=>{q(`.pro-day[data-key="${CSS.escape(key)}"]`)?.click();window.openPreview?.(key,b.dataset.serviceKind)},100)}catch(err){}}});
   }
   function refresh(){if(!mobile()||busy)return;busy=true;try{decorateDays();renderAgenda()}finally{busy=false}}
   function schedule(){clearTimeout(timer);timer=setTimeout(refresh,30)}
   function selectTodayOnce(){
     if(window.__proV27TodaySelected)return;window.__proV27TodaySelected=true;
-    const now=CalendarFoundation.today();const day=qa('.pro-day').find(b=>b.dataset.other!=='1'&&+b.dataset.y===now.getFullYear()&&+b.dataset.m===now.getMonth()&&+b.dataset.d===now.getDate());
+    const now=CalendarFoundation.requestedMonth?CalendarFoundation.initial:CalendarFoundation.today();const day=qa('.pro-day').find(b=>b.dataset.other!=='1'&&+b.dataset.y===now.getFullYear()&&+b.dataset.m===now.getMonth()&&+b.dataset.d===now.getDate());
     if(day&&!day.classList.contains('selected'))day.click();
   }
-  function init(){setTimeout(()=>{selectTodayOnce();refresh()},140);const root=q('#proCalendarApp');if(root)new MutationObserver(schedule).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-weeks']});document.addEventListener('click',e=>{if(e.target.closest('.pro-day'))setTimeout(refresh,40)},true);window.addEventListener('resize',schedule)}
+  function init(){setTimeout(()=>{selectTodayOnce();refresh()},140);const root=q('#proCalendarApp');if(root)new MutationObserver(schedule).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-weeks']});document.addEventListener('click',e=>{if(e.target.closest('.pro-day'))setTimeout(refresh,40)},true);window.addEventListener('resize',schedule);window.addEventListener('calendar-next-year-loaded',schedule)}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
 })();
 </script>
@@ -9140,7 +9156,9 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     '8-15':'광복절','8-17':'대체공휴일','9-24':'추석 연휴','9-25':'추석','9-26':'추석 연휴',
     '10-3':'개천절','10-5':'대체공휴일','10-9':'한글날','12-25':'성탄절'
   };
-  function holidayName(d){return d&&d.getFullYear()===2026?(FD_HOLIDAYS_2026[key(d)]||''):''}
+  // 2027 official calendar: https://astro.kasi.re.kr/life/post/calendarData?year=2027
+  const FD_HOLIDAYS_2027={"1-1":"신정","2-6":"설날 연휴","2-7":"설날","2-8":"설날 연휴","2-9":"대체공휴일","3-1":"삼일절","5-1":"노동절","5-3":"대체공휴일","5-5":"어린이날","5-13":"부처님오신날","6-6":"현충일","7-17":"제헌절","7-19":"대체공휴일","8-15":"광복절","8-16":"대체공휴일","9-14":"추석 연휴","9-15":"추석","9-16":"추석 연휴","10-3":"개천절","10-4":"대체공휴일","10-9":"한글날","10-11":"대체공휴일","12-25":"성탄절","12-27":"대체공휴일"};
+  function holidayName(d){if(!d)return '';const h=d.getFullYear()===2026?FD_HOLIDAYS_2026:d.getFullYear()===2027?FD_HOLIDAYS_2027:{};return h[key(d)]||'';}
   function key(d){return (d.getMonth()+1)+'-'+d.getDate()}
   function iso(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
   function parseKey(k,year){const p=String(k||'').split('-').map(Number);return new Date(year,p[0]-1,p[1])}
@@ -9262,10 +9280,11 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     qa('[data-site]',box).forEach(b=>b.onclick=e=>{e.stopPropagation();toggleSite(b.dataset.site);rerender('[data-site="'+b.dataset.site+'"]')});
     qa('[data-kind]',box).forEach(b=>{b.type='button';b.setAttribute('aria-pressed',String(b.classList.contains('on')));b.onclick=e=>{e.stopPropagation();if(b.dataset.kind==='gallery')showGallery=!showGallery;else if(b.dataset.kind==='tour')showTour=!showTour;else showLounge=!showLounge;rerender('[data-kind="'+b.dataset.kind+'"]')};});
   }
-  function desktopDayCategorySummary(events){
+  function desktopDayCategorySummary(events,dateKey,yearContext=null){
     const groups=new Map();
     for(const event of events){
       if(!['gallery','tour','lounge'].includes(event.kind))continue;
+      if(yearContext?['noshow','canceled'].includes(yearContext.status(event.kind,dateKey,event.idx)):!calendarCountsReservation(event,dateKey))continue;
       const kind=event.kind,slot=window.CalendarAvailability?.normalizeTime(event.time)||String(event.time||'시간 미정'),site=String(event.site||'미지정');
       const id=JSON.stringify([slot,kind,site]);if(!groups.has(id))groups.set(id,{slot,kind,site,people:0});
       const plus=event.raw?.[kind==='gallery'?3:4];groups.get(id).people+=1+(typeof parseCompanionCount==='function'?parseCompanionCount(plus):0);
@@ -9336,7 +9355,8 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
       if(other){b.disabled=true;b.className='fd-day other';b.innerHTML='<span class="fd-daynum">'+d.getDate()+'</span>';b.setAttribute('aria-label',dateLabel(d));days.appendChild(b);continue;}
       let dots='';if(!other){const gallery=vis.some(r=>r.kind==='gallery'),closed=vis.some(r=>r.kind==='closed');if(gallery||closed)dots+=`<i class="${closed&&!gallery?'c':'g'}"></i>`;if(vis.some(r=>r.kind==='tour'))dots+='<i class="t"></i>'}
       b.dataset.availabilityKey=k;b.dataset.calendarDate=iso(d);if(entry.extra)b.dataset.extraWeek='true';b.__dayEvents=vis;if(crossYear){b.dataset.crossYear='true';b.__yearContext=ctx;}
-      const count=desktopDayCategorySummary(vis);
+      if(crossYear&&ctx?.closure&&showGallery&&(!siteFilter||calendarSiteMatches(GALLERY_DANJI,siteFilter)))vis.push({kind:'closed',name:ctx.closure,site:GALLERY_DANJI});
+      const count=desktopDayCategorySummary(vis,k,ctx);
       const holiday=!other?holidayName(d):'';
       if(holiday)b.classList.add('holiday');
       const holidayHtml=holiday?`<span class="fd-holiday">${esc(holiday)}</span>`:'';
