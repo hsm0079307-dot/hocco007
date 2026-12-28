@@ -30814,7 +30814,7 @@ function mount(host,site){
  frame.title=safe(site.name)+' 지역별 소유주';
  frame.style.cssText='width:100%;min-height:580px;border:0;display:block;color-scheme:light';
  let projectedOwners=[],viewportTick=0,lastViewport='';
- const queueViewport=()=>{if(viewportTick)return;viewportTick=requestAnimationFrame(()=>{
+ const queueViewport=()=>{if(!frame.isConnected){disposeViewport();return;}if(viewportTick)return;viewportTick=requestAnimationFrame(()=>{
   viewportTick=0;if(!frame.isConnected)return;
   const r=frame.getBoundingClientRect(),h=host.getBoundingClientRect(),t=Math.max(0,r.top,h.top),bottom=Math.min(innerHeight,r.bottom,h.bottom);
   const top=Math.round(Math.max(0,t-r.top)),height=Math.round(Math.max(0,bottom-t)),key=top+'|'+height;
@@ -30854,7 +30854,8 @@ function mount(host,site){
   }
  };
  window.addEventListener('message',listener);
- const cleanup=new MutationObserver(()=>{if(!frame.isConnected){cleanup.disconnect();window.removeEventListener('message',listener);window.removeEventListener('resize',queueViewport);window.removeEventListener('scroll',queueViewport,true);if(viewportTick)cancelAnimationFrame(viewportTick);window.removeEventListener('dashboard-typography-changed',syncFont);}});
+ const disposeViewport=()=>{cleanup.disconnect();window.removeEventListener('message',listener);window.removeEventListener('resize',queueViewport);window.removeEventListener('scroll',queueViewport,true);if(viewportTick)cancelAnimationFrame(viewportTick);viewportTick=0;window.removeEventListener('dashboard-typography-changed',syncFont);};
+ const cleanup=new MutationObserver(()=>{if(!frame.isConnected)disposeViewport();});
  cleanup.observe(host,{childList:true});
  frame.srcdoc=frameSource;host.append(frame);
 }
@@ -34980,15 +34981,91 @@ function paperContactReport(){
  `;
  return window.dashboardPrintReport({title,subtitle,portrait:false,table:body,extraCss:paperReportCss+integratedCss});
 }
+// Print only: preserve original monthly records, strip internal references but keep source dates.
+function ppPrintRows(raw,kind){
+ const entries=[],seen=new Set();
+ const lines=Array.isArray(raw)?raw:String(raw??'').replace(/\r/g,'').split('\n');
+ const reference=/\(\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2}(?:\s*;\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2})*\s*\)/gi;
+ const inline=/\bR[a-z0-9_-]{5,}\s*[·ㆍ]\s*(\d{4}-\d{2}-\d{2})/gi;
+ for(const value of lines){
+  const dates=[];
+  let body=String(value??'').replace(/^\s*(?:[•●▪◦·■□▶*]|-\s+)\s*/,'').replace(reference,ref=>{dates.push(...(ref.match(/\d{4}-\d{2}-\d{2}/g)||[]));return '';}).replace(inline,(_,d)=>{dates.push(d);return '';}).replace(/[ \t]{2,}/g,' ').trim();
+  body=body.replace(/\(\s*[;·ㆍ,]*\s*\)/g,'').trim();if(!body)continue;
+  let title='';const tag=body.match(/^(?:【([^】]+)】|\[([^\]]+)\])\s*(.+)$/s);
+  if(tag){title=(tag[1]||tag[2]).trim();body=tag[3].trim();}
+  if(kind==='competitor'&&!title){
+   const companies=[['삼성',/삼성/],['현대',/현대건설|현대|현건/],['대우',/대우/],['DL',/\bDL\b|대림/i],['GS',/\bGS\b|지에스/i],['롯데',/롯데/],['HDC',/현산|HDC|아이파크/i]];
+   title=companies.filter(([,re])=>re.test(body)).map(([name])=>name).join('·')||'기타 동향';
+  }
+  if(kind==='issue'&&!title)title='주요 이슈';
+  const key=title+'|'+body.replace(/\s+/g,'');if(seen.has(key))continue;seen.add(key);
+  entries.push({title,body,dates:[...new Set(dates)].sort(),kind});
+ }
+ return entries;
+}
+function ppDateLabel(dates){
+ const set=[...new Set(dates||[])].sort();
+ if(!set.length)return '';
+ const p=d=>d.slice(5).replace('-','.');
+ return set.length===1?p(set[0]):p(set[0])+'~'+p(set.at(-1));
+}
+function ppDigest(raw,kind,{limit=6,budget=650}={}){
+ const rows=ppPrintRows(raw,kind),buckets=new Map();
+ for(const r of rows){const key=r.title||r.body;if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(r);}
+ const groups=[...buckets.values()];
+ if(kind==='competitor')for(const g of groups)g.sort((a,b)=>String(b.dates.at(-1)||'').localeCompare(String(a.dates.at(-1)||'')));
+ const chosen=[],used=new Set();let remain=budget;
+ // Choose one substantive line per topic before a second line from the same topic.
+ for(let round=0;round<2&&chosen.length<limit;round++){
+  for(const g of groups){
+   if(chosen.length>=limit)break;
+   const row=g[round];if(!row)continue;
+   const cost=row.title.length+row.body.length+14;
+   if(remain<cost){
+    // Shorten only at an explicit sentence boundary; never fabricate or omit a qualifier mid-sentence.
+    const sentences=row.body.match(/[^.!?]+(?:[.!?](?=\s|$)|$)/g)||[];
+    let portion='';
+    for(const sentence of sentences){const next=(portion+sentence).trim();if(next.length+row.title.length+16>remain)break;portion=next;}
+    if(portion&&portion.length>=35&&portion!==row.body){chosen.push({...row,body:portion+' (이하 원문 참조)',partial:true});used.add(row);remain-=portion.length+row.title.length+16;}
+    continue;
+   }
+   chosen.push(row);used.add(row);remain-=cost;
+  }
+ }
+ return {chosen,omitted:rows.length-used.size+chosen.filter(r=>r.partial).length,total:rows.length};
+}
+function ppDigestMarkup(result,esc,cls='pp-row'){
+ return result.chosen.map(r=>'<article class="'+cls+'"><div class="pp-label">'+(r.title?'<b>'+esc(r.title)+'</b>':'')+'<time>'+esc(ppDateLabel(r.dates))+'</time></div><div class="pp-copy">'+esc(r.body)+'</div></article>').join('')+(result.omitted?'<div class="pp-more">상세 원문 '+result.omitted+'건은 월간정리에서 확인</div>':'');
+}
+
 function paperMonthlyReport(section){
  const site=sites.find(s=>s.id===currentDetailId);
  if(!site)return;
  const month=section.getAttribute('data-mark-month')||'';
  if(!/^\d{4}-\d{2}$/.test(month))return;
  const bundle=savedMonthlyBrief(site,month);
- const fields=[['issue','핵심 이슈'],['competitor','경쟁사 활동'],['executive','관계자 반응'],['next','다음 접촉·후속 업무'],['check','추가 확인 사항']];
- const body=fields.map(([k,label])=>{const text=bundle?.sections?.[k];return text?'<section class="paper-section"><h2>'+escapeHtml(label)+'</h2><p>'+escapeHtml(text)+'</p></section>':''}).join('');
- return window.dashboardPrintReport({title:site.name+' 월간정리',subtitle:month,portrait:true,table:'<div class="paper-body">'+body+'</div>',extraCss:paperReportCss});
+ const fields=[['issue','핵심 이슈',6,720],['competitor','경쟁사 활동',3,330],['executive','관계자 반응',3,300],['next','다음 접촉·후속 업무',2,160],['check','추가 확인 사항',2,140]];
+ const body=fields.map(([key,label,limit,budget])=>{
+  const raw=bundle?.sections?.[key];if(!raw)return '';
+  const digest=ppDigest(raw,key,{limit,budget});
+  return '<section class="pp-section"><h2>'+escapeHtml(label)+'</h2>'+ppDigestMarkup(digest,escapeHtml)+'</section>';
+ }).join('');
+ const css=`
+ .sheet>.report-content>header{border-bottom:1px solid #68538e!important;padding:0 0 2.2mm!important}
+ .sheet>.report-content>header h1,.fit-sheet h1{font-size:16pt!important;letter-spacing:-.25pt;color:#263243!important;margin-bottom:1mm!important}
+ .sheet>.report-content>header .subtitle{font-size:10pt;color:#68538e!important}
+ .pp-monthly{font-size:10pt;color:#263243;line-height:1.4}
+ .pp-section{margin:3mm 0 2mm}.pp-section h2{font-size:12pt;color:#263243;border-bottom:1px solid #e3dfe8;padding-bottom:1.5mm;margin:0 0 1.3mm;break-after:avoid}
+ .pp-row{padding:1.3mm 0;border-bottom:1px solid #e8e4ef;break-inside:avoid}
+ .pp-label{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;font-size:10pt;line-height:1.3;margin-bottom:.6mm}
+ .pp-label b{color:#68538e;font-weight:700;overflow-wrap:anywhere}.pp-label time{color:#70778b;font-size:9pt;white-space:nowrap;margin-left:auto}
+ .pp-label:has(:empty):not(:has(b)){display:none}
+ .pp-copy{white-space:pre-wrap;overflow-wrap:anywhere;word-break:keep-all}
+ .pp-more{font-size:8.4pt;color:#70778b;text-align:right;margin:1mm 0;line-height:1.15}
+ .actions button{background:#51416f}
+ @media print{.sheet{padding:0!important;margin:0!important}.pp-section h2{break-after:avoid}.pp-row{break-inside:avoid}}
+ `;
+ return window.dashboardPrintReport({title:site.name+' 월간정리',subtitle:month.replace('-','.')+' · 상담보고서 기준',portrait:true,fitOnePage:true,table:'<div class="pp-monthly">'+(body||'<p>해당 월 저장된 월간정리가 없습니다.</p>')+'</div>',extraCss:css});
 }
 function installPaperControls(){
  const r=document.getElementById('cleanContactPrint');if(r)r.onclick=paperContactReport;
@@ -42269,8 +42346,8 @@ function ffIdentitySafeIndex(stats){
 const ffIdentityBlankIndexes=new WeakMap();
 function ffIdentityBlankRecommendation(group,stats,former=null){
  if(!ffIdentityNeedsReview(group)||group.undoAuto||!stats||typeof stats!=='object')return null;
- const old=group.old||{},name=ffIdentitySafeName(old.name);
- if(!name||name.unknown||old.uniqueName===false)return null;
+ const old=group.old||{},rawName=ffKey(old.name);
+ if(!rawName||old.uniqueName===false)return null;
  let member=old.memberFlag;
  if(!member){try{member=JSON.parse(JSON.parse(group.key)[0])[2];}catch{return null;}}
  if(!['1','비','소유주'].includes(String(member)))return null;
@@ -42278,14 +42355,14 @@ function ffIdentityBlankRecommendation(group,stats,former=null){
   if(ffIdentityBlankIndexes.has(source))return ffIdentityBlankIndexes.get(source);
   const full=new Map(),base=ffIdentityReviewIndex(source);
   for(const p of ffIdentityPeople(source)){
-   const n=ffIdentitySafeName(p.name);
-   if(!n||n.unknown)continue;
-   const key=JSON.stringify([n.raw,ffIdentityMember(p)]);
+   const raw=ffKey(p.name);
+   if(!raw)continue;
+   const key=JSON.stringify([raw,ffIdentityMember(p)]);
    if(!full.has(key))full.set(key,[]);full.get(key).push(p);
   }
   const idx={...base,full};ffIdentityBlankIndexes.set(source,idx);return idx;
  };
- const idx=idxFor(stats),key=JSON.stringify([name.raw,ffIdentityMember({memberFlag:member})]);
+ const idx=idxFor(stats),key=JSON.stringify([rawName,ffIdentityMember({memberFlag:member})]);
  const rows=idx.full.get(key)||[];if(rows.length!==1)return null;
  if(former&&(idxFor(former).full.get(key)||[]).length!==1)return null;
  const person=rows[0],oldUnit=ffIdentityProperty(old),newUnit=ffIdentityProperty(person);
@@ -42298,16 +42375,16 @@ function ffIdentityBlankRecommendation(group,stats,former=null){
   if(ids?.size===1){if(!ids.has(String(person.personId)))return null;matchedNote=true;}
  }
  const no=String(old.no??'').trim(),sameNo=!!no&&no===String(person.rosterNo??'').trim();
- if(!sameNo&&!matchedNote)return null;
+ if(!sameNo&&!matchedNote&&old.uniqueName!==true&&!former)return null;
  const strong=sameNo&&matchedNote&&(old.uniqueName===true||!!former);
- return {person,target,strong,reason:strong?'이름·No·날짜와 상담 내용 일치':sameNo?'이름·No 일치 · 동호수 정보 부족':'이름·날짜와 상담 내용 일치 · 동호수 정보 부족'};
+ return {person,target,strong,reason:strong?'이름·No·일지 일치':sameNo?'이름·No 일치':matchedNote?'이름·일지 일치':'이름만 일치 · 직접 판단'};
 }
 
 function ffIdentitySafeCandidate(group,stats,former=null){
  if(group?.state!=='pending'||group.undoAuto||!group.records?.length)return null;
  const old=group.old||{},name=ffIdentitySafeName(old.name),unit=ffIdentityProperty(old);
- if(!name||name.unknown)return null;
  if(!unit){const rec=ffIdentityBlankRecommendation(group,stats,former);return rec?.strong?rec:null;}
+ if(!name||name.unknown)return null;
  let member=old.memberFlag;
  if(!member){try{member=JSON.parse(JSON.parse(group.key)[0])[2];}catch{return null;}}
  if(!['1','비','소유주'].includes(String(member)))return null;
@@ -42614,11 +42691,12 @@ async function ffIdentityOpen(){
  modal.dialog.classList.add('ff-identity-v2-modal');
  const esc=escapeHtml;
  const labels={event:'일지',memo:'이전 비고',summary:'저장 요약',identity:'계보도 연결'};
- let siteFilter='',tab='recommend',shown=25,busy=false,notice='',deferred=new Set(),forceDirect=new Set(),expandedKey=null;
+ let siteFilter='',tab='recommend',shown=25,busy=false,notice='',deferred=new Set(),forceDirect=new Set(),expandedKey='collapsed',cached=null;const drafts=new Map();
  function personLabel(r){return [r.name,r.unit||r.parcel||'동·호수 없음',r.rosterNo?'No '+r.rosterNo:''].filter(Boolean).join(' · ');}
  function ref(x){return JSON.stringify([x.siteKey,x.g.key]);}
  function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!=null)n.textContent=txt;return n;}
  function draw(){
+  if(!cached){
   const parts=miPairs().filter(p=>ffIdentityQueue(p.site).length);
   const groups=parts.flatMap((p,pi)=>{
    const siteKey=ffIdentitySiteKey(p.site),queue=ffIdentityQueue(p.site),plan=ffIdentitySafePlan(queue,p.site.excelStats),baseline=JSON.stringify(queue);
@@ -42628,6 +42706,9 @@ async function ffIdentityOpen(){
     return {p,pi,g,siteKey,baseline,index,safe,hit:safe||weak||null,importId:String(p.site.excelStats?.importInfo?.importId||'')};
    });
   });
+  cached={parts,groups};
+  }
+  const {parts,groups}=cached;
   if(siteFilter&&!parts.some(p=>ffIdentitySiteKey(p.site)===siteFilter))siteFilter='';
   const scoped=groups.filter(x=>!siteFilter||x.siteKey===siteFilter),active=scoped.filter(x=>ffIdentityNeedsReview(x.g));
   const empty=scoped.filter(x=>x.g.state==='pending'&&!ffIdentityNeedsReview(x.g)).length;
@@ -42639,53 +42720,71 @@ async function ffIdentityOpen(){
   if(tab==='recommend'&&!recommended.length&&direct.length)tab='direct';
   const visible=(tab==='history'?history:tab==='direct'?direct:recommended).filter(x=>tab==='history'||!deferred.has(ref(x)));
   const later=active.filter(x=>deferred.has(ref(x))).length;
-  host.innerHTML=`<p class="mi-help ff-review-intro">최신 명부는 반영 완료. 이전 일지와 요약을 누구에게 유지할지 확인하는 곳이에요.</p>
-   <div class="ff-review-counts">
-    <div><b>연결 완료</b><strong>${done.toLocaleString()}</strong><span>연결이 끝난 대상</span></div>
-    <div><b>추천 후보</b><strong class="ff-recommend-num">${recommended.length.toLocaleString()}</strong><span>일치 근거가 있는 대상</span></div>
-    <div><b>직접 확인</b><strong>${direct.length.toLocaleString()}</strong><span>정보 부족·다른 대상</span></div>
-   </div>
-   <p class="mi-help ff-review-sub">확인 대기 총 ${active.length.toLocaleString()}묶음${empty?' · 기록 없는 '+empty+'묶음 제외':''}${later?' · 나중에 확인 '+later+'묶음':''}</p>
-   <div class="ff-review-toolbar"><select class="ff-review-site" aria-label="현장 선택"></select><nav class="ff-review-tabs" aria-label="연결 목록"></nav><div class="ff-review-bulk"></div></div>
+  host.innerHTML=`<div class="ff-compact-counts"><span>연결 완료 <b>${done.toLocaleString()}</b></span><span>확인 대기 <b>${active.length.toLocaleString()}</b></span><span>기록 없음 <b>${empty}</b></span><span class="ff-compact-selected">선택 <b>${drafts.size}</b></span></div>
+   <div class="ff-review-toolbar"><select class="ff-review-site" aria-label="현장 선택"></select><nav class="ff-review-tabs" aria-label="연결 목록"></nav><div class="ff-review-bulk"></div><div class="ff-compact-save"></div></div>
    <div class="ff-review-bulk-detail"></div><p role="status" class="ff-review-status mi-help"></p>
    <div class="ff-review-list"></div>`;
   const site=host.querySelector('.ff-review-site');site.add(new Option('전체 현장',''));
   for(const p of parts){const key=ffIdentitySiteKey(p.site);site.add(new Option(p.site.name,key));}
-  site.value=siteFilter;site.onchange=()=>{siteFilter=site.value;shown=25;expandedKey=null;draw();};
+  site.value=siteFilter;site.onchange=()=>{siteFilter=site.value;shown=25;expandedKey='collapsed';draw();};
   const tabs=host.querySelector('.ff-review-tabs');
   for(const [id,name,count] of [['recommend','추천 후보',recommended.length],['direct','직접 확인',direct.length],['history','연결 내역',history.length]]){
-   const b=uxButton(name+' '+count,()=>{tab=id;shown=25;expandedKey=null;draw();},'ff-review-tab'+(tab===id?' active':''));
+   const b=uxButton(name+' '+count,()=>{tab=id;shown=25;expandedKey='collapsed';draw();},'ff-review-tab'+(tab===id?' active':''));
    b.setAttribute('aria-pressed',String(tab===id));tabs.append(b);
   }
   const bulk=host.querySelector('.ff-review-bulk'),bulkDetail=host.querySelector('.ff-review-bulk-detail'),status=host.querySelector('.ff-review-status');
   status.textContent=notice||ffIdentityWarning||'';
   if(tab!=='history'){
-   const b=uxButton('확실한 후보만 일괄 연결'+(safe.length?' '+safe.length:''),()=>{
-    if(!safe.length)return;
-    if(!confirm('확실한 '+safe.length+'묶음을 연결할까요? 이름과 보조 근거가 일치한 기록만 연결하며 최신 명부는 변경하지 않습니다.'))return;
-    void save(safe.map(x=>({x,action:'safe-batch',personId:x.safe.target.id})));
-   },'btn btn-primary');b.disabled=!safe.length;bulk.append(b);
+   const remaining=safe.filter(x=>!drafts.has(ref(x)));
+   const b=uxButton('확실한 후보 전체 선택 '+remaining.length,()=>{
+    if(!remaining.length)return;
+    stage(remaining.map(x=>({x,action:'safe-batch',personId:x.safe.target.id})));
+   },'btn btn-ghost');b.disabled=!remaining.length;bulk.append(b);
    if(safe.length){
-    const details=el('details','ff-review-bulk-proof'),summary=el('summary','','일괄 연결 대상 '+safe.length+'묶음 보기');details.append(summary);
+    const details=el('details','ff-review-bulk-proof'),summary=el('summary','','확실한 후보 '+safe.length+' 보기');details.append(summary);
     details.ontoggle=()=>{if(details.open&&details.children.length===1)for(const x of safe)details.append(el('p','mi-help',x.p.site.name+' · '+x.g.old.name+' → '+personLabel(x.safe.person)+' · '+x.safe.reason));};
     bulkDetail.append(details);
    }
   }
-  if(later){const back=uxButton('나중에 확인 '+later+'묶음 다시 보기',()=>{for(const x of active)deferred.delete(ref(x));shown=25;draw();},'ff-review-link');bulkDetail.append(back);}
+  const saveTools=host.querySelector('.ff-compact-save');
+  const saveBtn=uxButton('선택 저장 '+drafts.size,()=>{if(!drafts.size||!confirm('선택한 '+drafts.size+'묶음을 한 번에 저장할까요?'))return;void save([...drafts.values()]);},'btn btn-primary');
+  saveBtn.disabled=!drafts.size;saveTools.append(saveBtn);
+  if(drafts.size){
+   saveTools.append(uxButton('선택 취소',()=>{drafts.clear();notice='';draw();},'ff-review-link'));
+   const d=el('details','ff-review-bulk-proof');d.append(el('summary','','선택한 '+drafts.size+'묶음 보기'));
+   for(const [key,record] of drafts){const v=record.x;const row=el('p','ff-compact-picked',v.p.site.name+' · '+v.g.old.name+' → '+(record.personId?v.index.id.get(String(record.personId))?.name||'선택 대상':record.action==='skip'?'옮기지 않음':'연결 되돌리기'));row.append(uxButton('취소',()=>{drafts.delete(key);draw();},'ff-review-link'));d.append(row);}bulkDetail.append(d);
+  }
+  if(later){const back=uxButton('보류 '+later+' 다시 보기',()=>{for(const x of active)deferred.delete(ref(x));shown=25;draw();},'ff-review-link');bulkDetail.append(back);}
   const list=host.querySelector('.ff-review-list');
+  if(visible.length){const h=el('div','ff-compact-listhead');for(const x of ['이전 명부','현재 후보','기록','선택'])h.append(el('span','',x));list.append(h);}
   if(!visible.length)list.append(el('p','ff-review-empty',tab==='history'?'연결 내역이 없어요.':later?'나중에 확인한 기록은 다시 볼 수 있어요.':tab==='recommend'?'추천 후보가 없어요. 직접 확인 목록을 보세요.':'직접 확인할 기록이 없어요.'));
-  if(expandedKey!=='collapsed'&&!visible.some(x=>ref(x)===expandedKey))expandedKey=visible.length?ref(visible[0]):null;
+  if(expandedKey!=='collapsed'&&!visible.some(x=>ref(x)===expandedKey))expandedKey=visible.length?ref(visible.find(x=>!drafts.has(ref(x)))||visible[0]):null;
   for(const x of visible.slice(0,shown)){
    const {g,p}=x;
    const card=el('article','ff-review-card'),head=el('div','ff-review-cardhead');head.append(el('b','',p.site.name+' · '+g.old.name));
    const hit=tab==='history'?null:x.hit&&!forceDirect.has(ref(x))?x.hit:null;
-   const tag=tab==='history'?(g.state==='approved'?'연결 완료':'옮기지 않음'):x.safe&&hit?'일괄 연결 가능':hit?'추천 후보':'직접 확인';
+   const draft=drafts.get(ref(x));
+   const tag=draft?'선택됨':tab==='history'?(g.state==='approved'?'연결 완료':'옮기지 않음'):x.safe&&hit?'확실':hit?'추천':'확인';
    const tagWrap=el('div','ff-review-tagwrap');
-   tagWrap.append(el('span','ff-review-tag'+(hit?' recommended':''),tag));
+   tagWrap.append(el('span','ff-review-tag'+(draft?' ff-picked':hit?' recommended':''),tag));
    const open=ref(x)===expandedKey;
    const toggle=uxButton(open?'접기':'펼쳐 보기',()=>{expandedKey=open?'collapsed':ref(x);draw();},'ff-review-link');
    toggle.setAttribute('aria-expanded',String(open));tagWrap.append(toggle);head.append(tagWrap);card.append(head);
-   if(!open){const desc=el('p','ff-review-collapsed',[(g.old.no?'No.'+g.old.no:''),g.old.unit||'동호수 없음',(g.records?.length||0)+'개 기록'].filter(Boolean).join(' · '));card.append(desc);list.append(card);continue;}
+   if(!open){
+    card.className='ff-review-card ff-compact-row';
+    const from=el('div','ff-compact-person');from.append(el('b','',p.site.name+' · '+g.old.name),el('small','',[g.old.no?'No.'+g.old.no:'',g.old.unit||'동호수 없음'].filter(Boolean).join(' · ')));
+    const dest=hit?.person||(tab==='history'?g.target:null),to=el('div','ff-compact-person');
+    to.append(el('b','',dest?.name||(g.state==='ignored'?'옮기지 않음':'확인 필요')));
+    if(dest)to.append(el('small','',[(dest.rosterNo?'No.'+dest.rosterNo:''),dest.unit||dest.parcel||'동호수 없음'].filter(Boolean).join(' · ')));
+    const counts=Object.entries(labels).map(([kind,label])=>[label,(g.records||[]).filter(r=>r.kind===kind).length]).filter(v=>v[1]).map(v=>v.join(' ')).join(' · ');
+    const expand=()=>{expandedKey=ref(x);draw();};
+    const records=uxButton(counts||'기록 없음',expand,'ff-review-link ff-compact-record');
+    const action=el('div','ff-compact-row-actions');
+    if(draft)action.append(uxButton('선택 취소',()=>{drafts.delete(ref(x));draw();},'btn btn-ghost'),el('span','ff-picked','선택'));
+    else if(hit)action.append(uxButton('같은 사람 선택',()=>stage([{x,action:hit===x.safe?'safe-batch':'move',personId:hit.target.id,expectedFingerprint:hit.target.fingerprint,selected:g.records.map((_,i)=>i),linkIdentity:true}]),'btn btn-ghost'));
+    else action.append(uxButton(tab==='history'?'내역 보기':'대상 찾기',expand,'btn btn-ghost'));
+    card.replaceChildren(from,to,records,action);list.append(card);continue;
+   }
    const compare=el('div','ff-review-compare');
    function box(label,r){
     const side=el('div','ff-review-side');side.append(el('small','',label));
@@ -42697,7 +42796,7 @@ async function ffIdentityOpen(){
    const dest=tab==='history'?g.target:hit?.person||hinted;
    compare.append(box('이전 명부',g.old),el('span','ff-review-arrow','→'),box(hinted?'현재 명부 (확인 후보)':'현재 명부',dest));card.append(compare);
    const why=tab==='history'?(g.reason||'저장된 연결 내역'):hit?hit.reason:hinted&&g.suggested?.reason?g.suggested.reason:g.undoAuto?'이전에 직접 연결을 되돌린 기록이에요.':!ffIdentityProperty(g.old)?'이전 동·호수 정보가 없어 실제 연결 대상 확인이 필요해요.':'이름·동호수 또는 상담기록 근거가 충분하지 않아요.';
-   const reason=el('div','ff-review-line');reason.append(el('b','',hit?'추천 이유':'확인 이유'),el('span','',why));card.append(reason);
+   if(hit||hinted){const reason=el('div','ff-review-line');reason.append(el('b','','근거'),el('span','',why));card.append(reason);}
    const records=g.records||[],event=records.find(r=>r.kind==='event'),brief=event||records.find(r=>r.kind!=='summary')||records[0];
    const summaryLine=el('div','ff-review-line ff-review-record-brief'),briefText=el('span','',brief?[brief.date?brief.date.slice(5).replace('-','/'):'',brief.text||labels[brief.kind]].filter(Boolean).join('  '):'옮길 기록 없음');
    const counts=Object.entries(labels).map(([kind,label])=>[label,records.filter(r=>r.kind===kind).length]).filter(v=>v[1]).map(v=>v.join(' ')).join(' · ');
@@ -42710,13 +42809,13 @@ async function ffIdentityOpen(){
     row.append(cb,el('span','',words));details.append(row);checkboxes.push({r,cb,i});
    });
    if(tab==='history'){
-    card.append(uxButton('다시 확인 대기로',()=>{if(confirm('이 연결을 되돌릴까요?'))void save([{x,action:'undo'}]);},'btn btn-ghost'));list.append(card);continue;
+    card.append(uxButton(draft?'선택 취소':'되돌리기 선택',()=>{if(draft){drafts.delete(ref(x));draw();}else stage([{x,action:'undo'}]);},'btn btn-ghost'));list.append(card);continue;
    }
+   if(draft){card.append(uxButton('선택 취소',()=>{drafts.delete(ref(x));draw();},'btn btn-ghost'));list.append(card);continue;}
    const actions=el('div','ff-review-actions');
    if(hit){
-    actions.append(uxButton('같은 사람 맞음',()=>{
-     if(!confirm(p.site.name+' · '+g.old.name+' → '+personLabel(hit.person)+'\n같은 사람으로 이전 일지·요약·계보도 연결을 유지할까요?'))return;
-     void save([{x,action:hit===x.safe?'safe-batch':'move',personId:hit.target.id,expectedFingerprint:hit.target.fingerprint,selected:records.map((_,i)=>i),linkIdentity:true}]);
+    actions.append(uxButton('같은 사람 선택',()=>{
+     stage([{x,action:hit===x.safe?'safe-batch':'move',personId:hit.target.id,expectedFingerprint:hit.target.fingerprint,selected:records.map((_,i)=>i),linkIdentity:true}]);
     },'btn btn-primary'));
    }
    const edit=el('div','ff-review-edit');edit.hidden=true;
@@ -42733,24 +42832,27 @@ async function ffIdentityOpen(){
    search.oninput=fill;fill();
    const customSame=uxButton('선택한 사람과 동일 인물로 연결',()=>{
     const dest=x.index.id.get(select.value);if(!dest){status.textContent='현재 명부에서 실제 대상을 선택해 주세요.';return;}
-    if(!confirm(g.old.name+' → '+personLabel(dest)+'\n정말 같은 사람인가요? 이전 일지·요약·계보도를 연결합니다.'))return;
-    void save([{x,action:'move',personId:dest.personId,expectedFingerprint:ffIdentityFingerprint(dest),selected:records.map((_,i)=>i),linkIdentity:true}]);
+    stage([{x,action:'move',personId:dest.personId,expectedFingerprint:ffIdentityFingerprint(dest),selected:records.map((_,i)=>i),linkIdentity:true}]);
    },'btn btn-primary');
    const reportOnly=uxButton('선택한 일지·비고만 이동',()=>{
     const dest=x.index.id.get(select.value),selected=checkboxes.filter(v=>v.cb.checked&&['event','memo'].includes(v.r.kind)).map(v=>v.i);
     if(!dest||!selected.length){status.textContent='실제 대상과 이동할 일지·비고를 선택해 주세요.';return;}
-    if(!confirm('선택한 '+selected.length+'건의 기록만 '+personLabel(dest)+'에게 연결할까요? 기존 사람의 계보도와 요약은 합치지 않습니다.'))return;
-    void save([{x,action:'move',personId:dest.personId,expectedFingerprint:ffIdentityFingerprint(dest),selected,linkIdentity:false}]);
+    stage([{x,action:'move',personId:dest.personId,expectedFingerprint:ffIdentityFingerprint(dest),selected,linkIdentity:false}]);
    },'btn btn-ghost');
-   edit.append(search,select,customSame,reportOnly,el('p','mi-help','같은 사람은 전체 연결, 다른 사람은 해당 일지·비고만 이동해 주세요.'));
+   edit.append(search,select,customSame,reportOnly);
    actions.append(uxButton(hit?'다른 사람 찾기':'현재 명부 대상 찾기',()=>{
     edit.hidden=!edit.hidden;if(!edit.hidden){search.value=hinted?.name||g.old.name||'';fill();if(hinted)select.value=hinted.personId;details.open=true;search.focus();}
    },hit?'btn btn-ghost':'btn btn-primary'));
-   actions.append(uxButton('나중에 확인',()=>{deferred.add(ref(x));draw();},'btn btn-ghost'));
-   actions.append(uxButton('기록을 옮기지 않음',()=>{if(confirm('이 기록을 연결하지 않을까요? 원래 자료는 삭제하지 않으며 연결 내역에서 되돌릴 수 있습니다.'))void save([{x,action:'skip'}]);},'ff-review-link'));
+   actions.append(uxButton('보류',()=>{deferred.add(ref(x));expandedKey=null;draw();},'btn btn-ghost'));
+   actions.append(uxButton('옮기지 않음 선택',()=>stage([{x,action:'skip'}]),'ff-review-link'));
    card.append(actions,edit);list.append(card);
   }
   if(visible.length>shown)list.append(uxButton('다음 '+Math.min(25,visible.length-shown)+'묶음 보기 ('+shown+'/'+visible.length+')',()=>{shown+=25;draw();},'btn btn-ghost'));
+  function stage(records){
+   if(busy)return;
+   for(const record of records)drafts.set(ref(record.x),record);
+   notice='';expandedKey='collapsed';draw();
+  }
   async function save(records){
    if(busy||!records.length)return;
    busy=true;for(const b of host.querySelectorAll('button,select'))b.disabled=true;status.textContent='연결 저장 중…';notice='';
@@ -42759,7 +42861,7 @@ async function ffIdentityOpen(){
     if(!map.has(x.pi))map.set(x.pi,{office:x.p.office,siteId:x.p.site.id,name:x.p.site.name,baseline:x.baseline,importId:x.importId,actions:[]});
     map.get(x.pi).actions.push({key:x.g.key,state:x.g.state,action,personId,expectedFingerprint,selected,linkIdentity});
    }
-   try{await ffIdentityCommit([...map.values()]);notice=records.length+'묶음 처리 완료';}
+   try{await ffIdentityCommit([...map.values()]);drafts.clear();cached=null;notice=records.length+'묶음 저장 완료';}
    catch(error){notice=error.message||'연결하지 못했어요. 다시 확인해 주세요.';}
    finally{busy=false;if(host.isConnected)draw();}
   }
@@ -43384,32 +43486,15 @@ function rfPrintCard(site){
    }else if(stages.length&&!/^\d/.test(line)){stages[stages.length-1].label+='\n'+line;}
    else stages.push({date:'',label:line});
  }
- const groups=[];
- for(let i=0;i<stages.length;i+=5)groups.push(stages.slice(i,i+5));
- const stageMarkup=groups.length?groups.map((group,idx)=>`<div class="timeline" style="--cols:${group.length}">${group.map((st,i)=>`<div class="milestone ${idx===groups.length-1&&i===group.length-1?'latest':''}"><div class="milestone-date">${esc(st.date)}</div><div class="milestone-dot"><i></i></div><div class="milestone-label">${esc(st.label)}</div></div>`).join('')}</div>`).join(''):'<p class="empty">진행단계 미입력</p>';
+ for(const st of stages){const weekday=st.label.match(/^\s*\(([월화수목금토일])\)\s*/);if(st.date&&weekday){st.date+=' ('+weekday[1]+')';st.label=st.label.slice(weekday[0].length);}}
+ const groups=[],cols=Math.ceil(stages.length/Math.max(1,Math.ceil(stages.length/8)))||1;
+ for(let i=0;i<stages.length;i+=cols)groups.push(stages.slice(i,i+cols));
+ const stageMarkup=groups.length?groups.map((group,idx)=>`<div class="timeline" style="--cols:${cols}">${group.map((st,i)=>`<div class="milestone ${idx===groups.length-1&&i===group.length-1?'latest':''}"><div class="milestone-date">${esc(st.date)}</div><div class="milestone-dot"><i></i></div><div class="milestone-label">${esc(st.label)}</div></div>`).join('')}</div>`).join(''):'<p class="empty">진행단계 미입력</p>';
  const month=smMonthRangeForCurrent().start.slice(0,7);
  const rawIssues=savedMonthlyBrief(site,month)?.sections?.issue||'';
- // Preserve the stored summary, but show the human-readable dates rather than internal record IDs.
- const refPattern=/\(\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2}(?:\s*;\s*R[a-z0-9_-]{5,}\s*[·ㆍ]\s*\d{4}-\d{2}-\d{2})*\s*\)/gi;
- const rawLines=Array.isArray(rawIssues)?rawIssues:clean(rawIssues).split('\n');
- const issueEntries=[];
- for(const raw of rawLines){
-   const line=clean(raw).replace(/^\s*[•●▪◦·]\s*|^\s*-\s+/,'');
-   if(!line)continue;
-   const dates=[];
-   const body=line.replace(refPattern,ref=>{dates.push(...(ref.match(/\d{4}-\d{2}-\d{2}/g)||[]));return '';}).replace(/\s*\/\s*/g,' / ').replace(/[ \t]{2,}/g,' ').trim();
-   if(!body)continue;
-   const m=body.match(/^(?:【([^】]+)】|\[([^\]]+)\])\s*(.*)$/s);
-   const title=m?(m[1]||m[2]).trim():'';
-   const dateList=[...new Set(dates)].sort(),fmt=d=>d.slice(5).replace('-','.');
-   let date='';
-   if(dateList.length===1)date=fmt(dateList[0]);
-   else if(dateList.length>1){const first=dateList[0],last=dateList.at(-1);date=fmt(first)+'~'+(first.slice(0,7)===last.slice(0,7)?last.slice(8):fmt(last));}
-   issueEntries.push({title,body:m?m[3].trim():body,date});
- }
- const heroIssue=issueEntries[0];
- const issueTitle=(entry,cls='')=>`<div class="issue-top"><span class="issue-heading ${cls}">${entry.title?escapeHtml(entry.title):''}</span>${entry.date?`<time>${escapeHtml(entry.date)}</time>`:''}</div>`;
- const issueMarkup=heroIssue?`<section class="issue-feature">${issueTitle(heroIssue,'feature-title')}<div class="issue-copy">${esc(heroIssue.body)}</div></section><div class="issues-grid">${issueEntries.slice(1).map(e=>`<article class="issue-item">${issueTitle(e)}<div class="issue-copy">${esc(e.body)}</div></article>`).join('')}</div>`:'<p class="empty">해당 월 저장된 핵심이슈가 없습니다.</p>';
+ const issueDigest=ppDigest(rawIssues,'issue',{limit:6,budget:950});
+ const issueEntries=issueDigest.chosen;
+ const issueMarkup=issueEntries.length?'<div class="issues-grid">'+ppDigestMarkup(issueDigest,escapeHtml,'issue-item')+'</div>':'<p class="empty">해당 월 저장된 핵심이슈가 없습니다.</p>';
  const note=(title,value)=>`<section class="note-card"><h2>${escapeHtml(title)}</h2><div class="note-body">${esc(value)}</div></section>`;
  const density=issueEntries.length>7||issueEntries.reduce((n,e)=>n+e.body.length+e.title.length,0)>1150?' is-dense':'';
  w.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(site.name)} 현장카드</title><link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css"><style>
@@ -43427,12 +43512,12 @@ function rfPrintCard(site){
  nav .map-reset{height:28px;background:#fff;color:var(--accent-dark);border:1px solid var(--line);font-size:10.5px}
  .page{width:196mm;min-height:283mm;margin:14px auto;background:var(--paper);box-shadow:0 10px 25px #2a213319;overflow:visible}
  .sheet{padding:8mm 8.5mm 5mm}
- .hero{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4mm;padding:3.2mm 4mm;background:#f5f2f9;border-left:2mm solid var(--accent);border-radius:3mm}
+ .hero{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:4mm;padding:0 0 2.5mm;border-bottom:1px solid var(--accent)}
  .eyebrow{color:var(--accent-dark);font-size:11px;font-weight:650;margin-bottom:2px}
- .hero h1{font-size:26px;line-height:1.14;letter-spacing:-.5px;margin:0;font-weight:750;overflow-wrap:anywhere}
+ .hero h1{font-size:20px;line-height:1.2;letter-spacing:-.5px;margin:0;font-weight:750;overflow-wrap:anywhere}
  .hero-meta{font-size:11.5px;line-height:1.35;margin-top:3px;color:var(--sub)}
  .hero-right{text-align:right;min-width:0}
- .stage-chip{display:inline-block;color:var(--accent-dark);background:#fff;border-radius:999px;padding:5px 12px;font-size:12px;font-weight:650;max-width:54mm;overflow-wrap:anywhere}
+ .stage-chip{display:inline-block;color:var(--accent-dark);background:var(--pale);border-radius:7px;padding:5px 12px;font-size:12px;font-weight:650;max-width:54mm;overflow-wrap:anywhere}
  .office-label{font-size:11px;color:var(--sub);margin-top:7px}
  .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:4mm 1mm;border-bottom:1px solid var(--line)}
  .metric{padding:0 3mm;min-width:0}
@@ -43456,14 +43541,14 @@ function rfPrintCard(site){
  .print-map-zoom button{width:29px;height:29px;background:#fff;border:0;color:var(--accent-dark);font-size:18px;cursor:pointer;padding:0}
  .print-map-zoom button+button{border-top:1px solid var(--line)}
  .stage-section{margin-top:3.8mm}
- .timeline{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));background:var(--pale2);padding:2mm 0 2.5mm;border-radius:3mm;text-align:center;margin:1mm 0 1.5mm}
+ .timeline{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));padding:1mm 0 1.6mm;text-align:center;margin:1mm 0 1.5mm}
  .milestone{position:relative;min-width:0}
- .milestone-date{font-size:11px;line-height:1.2;font-weight:650;color:var(--accent-dark);padding:0 1mm}
+ .milestone-date{font-size:10px;line-height:1.2;font-weight:600;color:var(--accent-dark);padding:0 .4mm;white-space:nowrap;min-height:12px}
  .milestone-dot{height:5mm;display:flex;align-items:center;justify-content:center;position:relative}
  .milestone-dot:before,.milestone-dot:after{content:'';height:1.7px;background:#b7a9cc;position:absolute;top:50%;width:50%}
  .milestone-dot:before{left:0}.milestone-dot:after{right:0}.milestone:first-child .milestone-dot:before,.milestone:last-child .milestone-dot:after{display:none}
  .milestone-dot i{height:9px;width:9px;border-radius:50%;border:1.7px solid var(--accent);background:#fff;z-index:1}.latest .milestone-dot i{background:var(--accent)}
- .milestone-label{font-size:11.3px;line-height:1.26;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;padding:0 1.5mm;font-weight:600}
+ .milestone-label{font-size:10.8px;line-height:1.3;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;padding:0 1.5mm;font-weight:600}
  .issues-section{margin-top:4mm}
  .section-title{display:flex;align-items:center;justify-content:space-between;gap:2mm;margin-bottom:2mm}
  .section-title h2{margin:0}.section-title small{font-size:10.2px;color:var(--sub);white-space:nowrap}
@@ -43472,10 +43557,10 @@ function rfPrintCard(site){
  .issue-heading{font-size:13.2px;font-weight:700;min-width:0;overflow-wrap:anywhere}.feature-title{font-size:15px;color:var(--accent-dark)}
  .issue-top time{color:var(--accent);font-weight:600;font-size:10.3px;white-space:nowrap}
  .issue-copy{font-size:12px;font-weight:450;line-height:1.4;white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere}
- .issues-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 5mm}
+ .issues-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:0}.issues-grid .pp-label{display:flex;align-items:baseline;justify-content:space-between;gap:2mm;margin-bottom:.8mm}.issues-grid .pp-label b{color:var(--accent-dark);font-size:12px}.issues-grid .pp-label time{font-size:10px;color:var(--sub);white-space:nowrap}.issues-grid .pp-copy{font-size:11.6px;line-height:1.4;overflow-wrap:anywhere;white-space:pre-wrap;word-break:keep-all}.issues-grid .pp-more{font-size:10px;color:var(--sub);text-align:right;margin:1mm 0}
  .issue-item{padding:2.1mm 0;border-bottom:1px solid var(--line);min-width:0}
  .issue-item:nth-child(odd):last-child{grid-column:1/-1}
- .lower-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:5mm;margin-top:3.5mm;padding-top:2.5mm;border-top:1px solid var(--line)}
+ .lower-grid{display:block;margin-top:2.5mm;padding-top:2mm;border-top:1px solid var(--line)}
  .note-card{min-width:0}.note-card h2{margin-bottom:1.5mm}
  .note-body{white-space:pre-wrap;word-break:keep-all;overflow-wrap:anywhere;font-size:11.5px;line-height:1.45;color:var(--ink)}
  .empty{color:var(--sub);font-size:11px;margin:3px 0}
@@ -43485,20 +43570,20 @@ function rfPrintCard(site){
   body{background:#fff}nav,.print-map-zoom{display:none!important}
   .page{width:auto;min-height:0;margin:0;box-shadow:none}
   .sheet{padding:1.5mm 2mm 0}
-  .hero h1{font-size:18.5pt}.metric-number{font-size:14.7pt}
+  .hero h1{font-size:15pt}.metric-number{font-size:14.7pt}
   .hero,.metrics,.main-grid,.timeline,.issue-feature,.issue-item,.note-card{break-inside:avoid}
   .section-title,h2{break-after:avoid}
   .issue-item{break-inside:avoid}
   .page,.sheet,.issues-section,.lower-grid{overflow:visible}
   .map:empty,.map-card:has(.map:empty){display:none!important}
  }
- @media screen and (max-width:720px){.page{margin:8px auto;max-width:100%;min-height:0}.sheet{padding:4mm}.metrics{gap:1mm}.metric{padding:0 1.7mm}.metric-number{font-size:17px}.hero h1{font-size:21px}.main-grid{gap:2mm}.fact{grid-template-columns:minmax(0,35%) minmax(0,1fr)}.fact-value{font-size:11px}.issues-grid,.lower-grid{gap:0 3mm}.issue-copy{font-size:11.2px}.issue-heading{font-size:12px}}
- </style></head><body><nav><button onclick="window.print()">인쇄 / PDF 저장</button><div class="print-map-controls"><label>지도 높이 <input id="mapHeightRange" type="range" min="32" max="65" value="45"><output id="mapHeightVal">45mm</output></label><label>지도 폭 <input id="mapWidthRange" type="range" min="38" max="60" value="47"><output id="mapWidthVal">47%</output></label><button type="button" class="map-reset" onclick="resetPrintMapSize()">기본 크기</button></div></nav><main class="page"><div class="sheet${density}"><header class="hero"><div><div class="eyebrow">현장 브리핑</div><h1>${esc(site.name)}</h1><div class="hero-meta">${esc(site.district||'지역 미입력')} · ${new Date().toLocaleDateString('ko-KR')}</div></div><div class="hero-right"><span class="stage-chip">${esc(stageLabel)}</span>${site.office?`<div class="office-label">${esc(site.office)}</div>`:''}</div></header>
+ @media screen and (max-width:720px){.page{margin:8px auto;max-width:100%;min-height:0}.sheet{padding:4mm}.metrics{gap:1mm}.metric{padding:0 1.7mm}.metric-number{font-size:17px}.hero h1{font-size:19px}.main-grid{gap:2mm}.fact{grid-template-columns:minmax(0,35%) minmax(0,1fr)}.fact-value{font-size:11px}.issues-grid,.lower-grid{gap:0 3mm}.issue-copy{font-size:11.2px}.issue-heading{font-size:12px}}
+ </style></head><body><nav><button onclick="window.print()">인쇄 / PDF 저장</button><div class="print-map-controls"><label>지도 높이 <input id="mapHeightRange" type="range" min="32" max="65" value="45"><output id="mapHeightVal">45mm</output></label><label>지도 폭 <input id="mapWidthRange" type="range" min="38" max="60" value="47"><output id="mapWidthVal">47%</output></label><button type="button" class="map-reset" onclick="resetPrintMapSize()">기본 크기</button></div></nav><main class="page"><div class="sheet${density}"><header class="hero"><div><h1>${esc(site.name)}</h1><div class="hero-meta">현장 브리핑 · ${esc(site.district||'지역 미입력')} · ${new Date().toLocaleDateString('ko-KR')}</div></div><div class="hero-right"><span class="stage-chip">${esc(stageLabel)}</span>${site.office?`<div class="office-label">${esc(site.office)}</div>`:''}</div></header>
  <div class="metrics">${metrics.map(([k,v,u])=>`<div class="metric"><div class="metric-label">${esc(k)}</div><div class="metric-number">${esc(v)}${u?`<span class="metric-unit">${esc(u)}</span>`:''}</div></div>`).join('')}</div>
  <div class="main-grid"><section class="panel"><h2>사업현황</h2><div class="facts">${facts.map(([k,v])=>`<div class="fact"><div class="fact-label">${esc(k)}</div><div class="fact-value">${esc(v)}</div></div>`).join('')}</div></section><section class="panel"><h2 class="map-title">현장 위치</h2><div class="map-card"><div class="map" id="printMap"></div><div class="print-map-zoom" aria-label="지도 확대 축소"><button type="button" id="printMapZoomIn" title="지도 확대">+</button><button type="button" id="printMapZoomOut" title="지도 축소">−</button></div></div></section></div>
  <section class="stage-section"><h2>진행단계</h2>${stageMarkup}</section>
  <section class="issues-section"><div class="section-title"><h2>${Number(month.slice(5))}월 핵심이슈</h2><small>상담보고서 기준</small></div>${issueMarkup}</section>
- <div class="lower-grid">${note('타사활동',site.progressNote)}${note('주요비고',site.salesNote||site.memo)}</div><div class="page-footer">현장 브리핑 · 기존 등록 자료 기준</div></div></main><script>
+ <div class="lower-grid">${note('타사활동',site.progressNote)}</div><div class="page-footer">현장 브리핑 · 기존 등록 자료 기준</div></div></main><script>
  (function(){
  var h=document.getElementById('mapHeightRange'),wv=document.getElementById('mapWidthRange'),ho=document.getElementById('mapHeightVal'),wo=document.getElementById('mapWidthVal');
  function apply(){
@@ -64455,7 +64540,7 @@ html body.ux383 .ins-modal:has(.ins-tabs>button[data-key="issues"][aria-selected
  html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody :is(.sc-week,.sc-gallery) .sc-readable-table tr>:last-child{min-width:88px!important;padding-right:16px!important;padding-left:16px!important}
  html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody :is(.sc-week,.sc-gallery) .sc-readable-table tfoot tr>:is(th,td){border-bottom:0!important;background:var(--accent-soft)!important;font-weight:600!important}
  html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .sc-gallery .sc-readable-table tr>:is(th,td):has(>button.sm-drill){padding:0!important}
- html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .sc-gallery .sc-readable-table :is(th,td)>button.sm-drill{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;height:41px!important;min-height:41px!important;margin:0!important;padding:0 8px!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--text-main)!important;font:inherit!important;line-height:1.4!important;white-space:nowrap!important}
+ html body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .sc-gallery .sc-readable-table :is(th,td)>button.sm-drill{display:flex!important;align-items:center!important;justify-content:center!important;box-sizing:border-box!important;width:100%!important;min-width:0!important;height:29px!important;min-height:29px!important;margin:0!important;padding:0 5px!important;border:0!important;border-radius:0!important;background:transparent!important;color:var(--text-main)!important;font:inherit!important;line-height:1.4!important;white-space:nowrap!important}
 }
 
 </style>
@@ -66857,7 +66942,7 @@ body.theme-dark [style*="background:#ffeb75"]{background:#705a21!important;color
  const marks={'mark-red':'빨강 글씨','mark-blue':'파랑 글씨','mark-yellow':'형광펜','mark-underline':'밑줄'};
  if(nativeMarks)for(const name of Object.keys(marks))CSS.highlights.set(name,new Highlight());
  let selected;
- const hide=()=>{tools.hidden=true;selected=null;};
+ const hide=()=>{if(!tools.hidden)tools.hidden=true;selected=null;};
  function apply(name){
   if(window.dashboardGuestReadOnly?.()!==false)return hide();
   if(!selected||!selected.startContainer.isConnected)return;
@@ -72321,13 +72406,15 @@ html body.ux383 #app#app#app #sidebar#sidebar #masterPanel #detailBody#detailBod
   $$('#detailBody .rc-app,#detailBody .building-workspace').forEach(root=>{if($('.m-chart-fullscreen',root))return;const toolbar=$('.rc-mobile-tools,.building-toolbar,.building-tools',root)||root;const full=button('전체 화면','m-chart-fullscreen',()=>fullscreen(root,full));if(toolbar===root)toolbar.prepend(full);else toolbar.append(full);});
  }
  function scrollState(){
+  if(!mobile.matches){const up=$('#mBackTop'),dock=$('#mContextDock');if(up&&!up.hidden)up.hidden=true;if(dock&&!dock.hidden)dock.hidden=true;return;}
   const y=Math.max(window.scrollY||0,$('#detailBody')?.scrollTop||0,$('#masterPanel')?.scrollTop||0),head=$('#masterPanel .detail-head-top'),up=$('#mBackTop'),dock=$('#mContextDock'),modal=$$('dialog[open],.ux-overlay:not([hidden]),#contactReportOverlay.show,#globalStatsModal.show').some(e=>e.getBoundingClientRect().width&&getComputedStyle(e).display!=='none');
   if(up)up.hidden=!mobile.matches||modal||y<420;if(!dock)return;const visible=mobile.matches&&!modal&&head&&head.getBoundingClientRect().bottom<0&&document.body.classList.contains('m-reading-site');dock.hidden=!visible;
   if(visible){const name=$('.detail-name',head)?.textContent.trim()||'현장',tab=$('#masterPanel .detail-tabs>.dtab.active');const view=tab?[...tab.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE).map(n=>n.textContent).join('').trim():'개요';const target=$('.m-context-name',dock);if(target.textContent!==name)target.textContent=name;const title=$('.m-context-view',dock);if(title.textContent!==view)title.textContent=view;}
  }
  function run(){state.queued=false;setupGlobal();siteHeader();monthly();kpis();if(mobile.matches){tables();charts();}else if(state.dialog)state.dialog.close();scrollState();}
  function schedule(){if(!state.queued){state.queued=true;requestAnimationFrame(run);}}
- new MutationObserver(schedule).observe(document.body,{childList:true,subtree:true});mobile.addEventListener('change',schedule);window.addEventListener('resize',schedule,{passive:true});document.addEventListener('scroll',scrollState,{capture:true,passive:true});schedule();
+ new MutationObserver(schedule).observe(document.body,{childList:true,subtree:true});mobile.addEventListener('change',schedule);window.addEventListener('resize',schedule,{passive:true});let mobileScrollFrame=0;
+ document.addEventListener('scroll',()=>{if(!mobile.matches||mobileScrollFrame)return;mobileScrollFrame=requestAnimationFrame(()=>{mobileScrollFrame=0;scrollState();});},{capture:true,passive:true});schedule();
 })();
 
 </script>
@@ -74549,7 +74636,7 @@ html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBo
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card:not([data-staff-show-methods]) .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):nth-child(n+5):nth-child(-n+10){display:none!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):nth-child(4).sc-table-group-gap{display:none!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):nth-child(11){border-inline-start:0!important;border-start-start-radius:0!important;border-end-start-radius:0!important;}
-html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):first-child{width:29%!important;min-width:0!important;max-width:none!important;}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):first-child{width:19%!important;min-width:0!important;max-width:none!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card[data-staff-show-methods] .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):first-child{width:18%!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > :is(thead,tbody,tfoot) > tr > :is(th,td):last-child{text-align:right!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .pdf-manager-card .sc-manager table.sc-readable-table.sc-split-table > tbody > tr > :is(th,td):nth-child(3){font-weight:720!important;}
@@ -74694,7 +74781,7 @@ html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBo
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=trend] .nc-section{padding-inline:0!important;box-sizing:border-box!important;border:0!important;}
 }
 @media screen { @container approved-contact (min-width:700px){
-html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved>.sc-analysis-grid{grid-template-columns:minmax(0,3fr) minmax(0,2fr)!important;gap:5px 21px!important;align-items:stretch!important;}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved>.sc-analysis-grid{grid-template-columns:minmax(0,46fr) minmax(0,54fr)!important;gap:5px 16px!important;align-items:stretch!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group{display:flex!important;flex-direction:column!important;align-self:stretch!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group.report-flow-duplicate{display:none!important;}
 html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group>.report-flow-content:not([data-sm-folded]){flex:1 1 auto!important;min-height:0!important;}
@@ -78073,4 +78160,53 @@ html body.ux383 .ux-modal.person-search-modal > .person-search > .person-search-
  overflow:hidden;text-overflow:ellipsis;text-align:right;pointer-events:none;
 }
 }
+</style>
+<style id="ff-compact-review-1228">
+.ff-identity-v2 .ff-compact-counts{display:flex;flex-wrap:wrap;gap:8px 30px;align-items:center;padding:7px 0 11px;color:inherit;font-size:13px}
+.ff-identity-v2 .ff-compact-counts b{font-weight:700;margin-left:3px}.ff-identity-v2 .ff-compact-selected{color:#6751a8}
+.ff-identity-v2 .ff-review-toolbar{position:sticky;top:0;z-index:3;background:var(--card,#fff);padding:7px 0;gap:8px}
+.ff-identity-v2 .ff-compact-save{display:flex;gap:3px;align-items:center}
+.ff-identity-v2 .ff-review-card{padding:9px 0!important;position:relative}
+.ff-identity-v2 .ff-review-cardhead{margin:0 0 4px!important}
+.ff-identity-v2 .ff-review-collapsed{padding-right:115px;margin:0;font-size:12px;opacity:.85}
+.ff-identity-v2 .ff-compact-inline{position:absolute;right:0;bottom:5px;font-size:11px;min-height:26px!important}
+.ff-identity-v2 .ff-picked{color:#6551a8;font-weight:700}
+.ff-identity-v2 .ff-review-compare{padding:7px 11px}.ff-identity-v2 .ff-review-line{margin-top:6px}
+.ff-identity-v2 .ff-review-side strong{font-size:15px}
+.ff-identity-v2 .ff-review-actions{margin-top:7px}.ff-identity-v2 .ff-review-records{margin-bottom:3px!important}
+.ff-identity-v2 .ff-review-bulk-detail{font-size:11px}.ff-compact-picked{margin:2px 0}
+@media(max-width:620px){.ff-identity-v2 .ff-compact-counts{gap:5px 10px;font-size:11px}.ff-identity-v2 .ff-review-toolbar{gap:5px}.ff-identity-v2 .ff-review-bulk button,.ff-identity-v2 .ff-compact-save button{font-size:10px}.ff-identity-v2 .ff-review-collapsed{padding-right:86px}}
+</style>
+
+<style id="staff-gallery-lounge-alignment-1228">
+@media screen{
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-table-scroll{border:0!important;border-radius:0!important;overflow:auto!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table{width:100%!important;table-layout:fixed!important;border-collapse:collapse!important;font-family:inherit!important;font-variant-numeric:tabular-nums!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table :is(th,td){font-family:inherit!important;line-height:1.32!important;padding:3px 5px!important;height:auto!important;min-height:0!important;min-width:0!important;border-bottom:1px solid var(--line)!important;box-shadow:none!important;color:var(--text-main,var(--text))!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table thead th{font-size:var(--ui-type-small,12px)!important;font-weight:650!important;text-align:right!important;background:var(--bg-side-2,var(--accent-soft))!important;white-space:normal!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table tbody :is(th,td),html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table tfoot :is(th,td){font-size:var(--ui-type-body,14px)!important;text-align:right!important;font-weight:400!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table :is(th,td):first-child{width:19%!important;text-align:left!important;font-weight:650!important;padding-left:7px!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table tbody td:nth-child(3){color:var(--accent)!important;font-weight:700!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table tfoot :is(th,td){font-weight:700!important;text-align:right!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table :is(th,td)>button.sm-drill{font:inherit!important;line-height:inherit!important;color:inherit!important;min-height:23px!important;height:23px!important;min-width:0!important;padding:0!important;margin:0!important;display:flex!important;justify-content:flex-end!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table th>button.sm-drill{justify-content:flex-start!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=visit] .sc-readable-table :is(th,td):last-child{min-width:0!important;width:16%!important;padding-right:6px!important;padding-left:3px!important}
+}
+@media screen and (min-width:1100px){
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved>.sc-analysis-grid{grid-template-columns:minmax(0,46fr) minmax(0,54fr)!important;gap:5px 16px!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=staff] .pdf-manager-card:not([data-staff-show-methods]) .sc-readable-table{table-layout:fixed!important;width:100%!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=staff] .pdf-manager-card:not([data-staff-show-methods]) .sc-readable-table tr>:first-child{width:19%!important;min-width:0!important;max-width:none!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=staff] .pdf-manager-card:not([data-staff-show-methods]) .sc-readable-table tr>:is(th,td):not(:first-child){min-width:0!important;width:auto!important;padding-inline:5px!important}
+html[data-review-1210] body.ux383 #globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody#globalStatsBody .contact-design-approved .report-flow-group[data-report-flow-group=staff] .pdf-manager-card:not([data-staff-show-methods]) .sc-readable-table tr>:last-child{width:22%!important}
+}
+</style>
+
+<style id="ff-compact-list-1228">
+.ff-compact-listhead,.ff-identity-v2 .ff-compact-row{display:grid;grid-template-columns:minmax(0,33fr) minmax(0,29fr) minmax(0,17fr) minmax(0,21fr);align-items:center;gap:10px}
+.ff-compact-listhead{padding:8px 4px;border-bottom:1px solid var(--line);color:var(--text-dim,#747687);font-size:12px;font-weight:650}
+.ff-compact-person{display:flex;flex-direction:column;min-width:0;gap:3px;overflow-wrap:anywhere}
+.ff-compact-person b{font-size:13px;color:inherit}.ff-compact-person small{font-size:11px;opacity:.75}
+.ff-compact-row-actions{display:flex;gap:4px;align-items:center}.ff-compact-row-actions button{font-size:12px;min-height:28px!important;white-space:normal}
+.ff-compact-row .ff-compact-record{text-align:left;opacity:.8;font-size:12px}
+@media(max-width:620px){.ff-compact-listhead,.ff-identity-v2 .ff-compact-row{grid-template-columns:minmax(0,36fr) minmax(0,29fr) minmax(0,14fr) minmax(0,21fr);gap:4px}.ff-compact-person b{font-size:11px}.ff-compact-person small,.ff-compact-row .ff-compact-record{font-size:10px}.ff-compact-row-actions button{font-size:10px;padding-inline:4px}.ff-compact-row-actions>.ff-picked{display:none}}
 </style>
