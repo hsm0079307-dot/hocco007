@@ -12618,7 +12618,16 @@ const cache=new WeakMap();
 function events(ex){
  if(!ex)return[];const cached=cache.get(ex);if(cached&&cached.people===ex.people&&cached.contacts===ex.contactEvents&&cached.reports===ex.reportEvents&&cached.stamp===ex.syncedAt)return cached.value;const info=ex.importInfo||{},people=Array.isArray(ex.people)?ex.people:[],byId=new Map(people.map(p=>[pid(p),p])),map=new Map(),byPersonDate=new Map();
  const end=info.asOfDate||'9999-12-31';
- const getPerson=e=>{if(e.personId&&byId.has(str(e.personId)))return byId.get(str(e.personId));const found=people.filter(p=>norm(p.name)===norm(e.name)&&(!e.unit||norm(p.unit)===norm(e.unit)));return found.length===1?found[0]:null};
+ let fallbackNames=null,fallbackUnits=null;
+ const getPerson=e=>{
+  if(e.personId&&byId.has(str(e.personId)))return byId.get(str(e.personId));
+  if(!fallbackNames){fallbackNames=new Map();fallbackUnits=new Map();
+    const add=(map,k,v)=>{let list=map.get(k);if(!list){list=[];map.set(k,list)}list.push(v)};
+    for(const p of people){const name=norm(p.name);add(fallbackNames,name,p);add(fallbackUnits,JSON.stringify([name,norm(p.unit)]),p);}
+  }
+  const name=norm(e.name),found=e.unit?(fallbackUnits.get(JSON.stringify([name,norm(e.unit)]))||[]):(fallbackNames.get(name)||[]);
+  return found.length===1?found[0]:null;
+ };
  function put(e){if(!/^\d{4}-\d{2}-\d{2}$/.test(str(e.date))||e.date>end)return;const p=getPerson(e);if(ex.snapshotPolicy==='latest-workbook-only-v1'&&!p)return;const item={...e,personId:e.personId||(p?pid(p):pid(e)),name:e.name||p?.name||'',manager:e.manager||p?.manager||'',unit:e.unit||p?.unit||'',parcel:e.parcel||p?.parcel||'',role:e.role||p?.role||'',method:e.method||'미분류',sourceRow:e.sourceRow||p?.sourceRow||'',memberFlag:e.memberFlag||p?.memberFlag||'',text:str(e.text)};const k=item.personId+'|'+item.date+'|'+item.method;const old=map.get(k);if(old){if(item.text&&!old.text)old.text=item.text}else {map.set(k,item);const day=item.personId+'|'+item.date;if(!byPersonDate.has(day))byPersonDate.set(day,[]);byPersonDate.get(day).push(item)}}
  const raw=[...(Array.isArray(ex.contactEvents)?ex.contactEvents:[]),...(Array.isArray(ex.reportEvents)?ex.reportEvents:[])];raw.forEach(put);
  // Recover date-only cells from previously uploaded version-1 ledgers without another upload.
@@ -17488,6 +17497,7 @@ function updateMapNewsForSiteV52(site){
   if(window.innerWidth <= 820 || !site) return;
   requestAnimationFrame(()=>{
     requestAnimationFrame(()=>{
+      if(currentView!=='detail'||String(currentDetailId)!==String(site.id))return;
       ensureRecentNewsPanelV52();
       fetchRecentSiteNewsV52(site);
       fetchPoscoNewsV59();
@@ -30127,6 +30137,30 @@ function renderRelationshipChart(site,free=false){
 }
 
 let activeTabOnlyRender=0;
+let siteEffectToken=0,siteEffectFrame=0,siteNewsTimer=0,detailRefreshTimer=0;
+function scheduleDetailSiteRefresh(site){
+  clearTimeout(detailRefreshTimer);
+  const selected=String(site.id);
+  detailRefreshTimer=setTimeout(()=>{
+    detailRefreshTimer=0;
+    if(currentView==='detail'&&String(currentDetailId)===selected)refreshLogsForSiteIfNeeded(site);
+  },120);
+}
+function scheduleSelectedSiteEffects(site){
+  const token=++siteEffectToken,selected=String(site.id);
+  if(siteEffectFrame)cancelAnimationFrame(siteEffectFrame);
+  clearTimeout(siteNewsTimer);
+  const current=()=>token===siteEffectToken&&currentView==='detail'&&String(currentDetailId)===selected;
+  // Let the new detail paint before Leaflet tears down layers and creates the new focus.
+  siteEffectFrame=requestAnimationFrame(()=>{
+    siteEffectFrame=requestAnimationFrame(()=>{
+      siteEffectFrame=0;if(!current())return;
+      focusMapOnSite(site);
+    });
+  });
+  // Avoid fetching news for every intermediate site during keyboard navigation.
+  siteNewsTimer=setTimeout(()=>{siteNewsTimer=0;if(current())updateMapNewsForSiteV52(site);},280);
+}
 var disposeSiteManageMenu=null;
 function releaseSiteManageMenu(){if(disposeSiteManageMenu){const close=disposeSiteManageMenu;disposeSiteManageMenu=null;close();}}
   function renderCurrentSiteTabOnly(site){
@@ -30143,7 +30177,7 @@ function releaseSiteManageMenu(){if(disposeSiteManageMenu){const close=disposeSi
     if(!panel) return;
     releaseSiteManageMenu();
     delete panel.dataset.detailRenderedSite;
-    if(!activeTabOnlyRender||detailTab==='일지')refreshLogsForSiteIfNeeded(site);
+    if(!activeTabOnlyRender||detailTab==='일지')scheduleDetailSiteRefresh(site);
     const stepIdx = MAIN_STAGES.indexOf(site.stage);
     const steps = MAIN_STAGES.map((st,i)=>{
       const done = stepIdx>-1 && i<stepIdx;
@@ -30413,10 +30447,7 @@ function releaseSiteManageMenu(){if(disposeSiteManageMenu){const close=disposeSi
 
     renderDetailBody(site);
     panel.dataset.detailRenderedSite=String(site.id);
-    if(!activeTabOnlyRender){
-      focusMapOnSite(site);
-      updateMapNewsForSiteV52(site);
-    }
+    if(!activeTabOnlyRender)scheduleSelectedSiteEffects(site);
     if(innerWidth>=1000){
       const header=panel.querySelector('.detail-head-top'),tabs=panel.querySelector('.detail-tabs'),strip=header?.querySelector('.site-action-strip');
       if(header&&tabs&&tabs.parentElement!==header)header.insertBefore(tabs,strip?.parentElement===header?strip:null);
@@ -33502,8 +33533,10 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
     const style=getComputedStyle(document.body);
     return style.getPropertyValue('--dashboard-choice-accent').trim() || style.getPropertyValue('--accent').trim() || '#79559b';
   }
+  let detailMapFocusRevision=0;
   function focusMapOnSite(site){
     if(!map) return;
+    const focusRevision=++detailMapFocusRevision,fromDetail=currentView==='detail',focusId=String(site.id);
     const preserveIsolationView=mapIsolationActive&&mapIsolationCenteredId===site.id;
     if(mapIsolationActive){mapIsolationSiteId=site.id;mapIsolationCenteredId=site.id;}
     installMapIsolationControls();
@@ -33559,6 +33592,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
     // 브라우저에 실제로 반영되기 전일 수 있음 → 다음 프레임에서 재계산
     requestAnimationFrame(()=>{
       requestAnimationFrame(()=>{
+        if(focusRevision!==detailMapFocusRevision||(fromDetail&&(currentView!=='detail'||String(currentDetailId)!==focusId)))return;
         map.invalidateSize();
         if(preserveIsolationView)return;
         // The desktop detail map defaults to one step wider. The full-area
@@ -33780,6 +33814,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
   // zone 데이터(z) + 그 폴리곤의 카카오 객체(w)를 함께 들고 있어서, 겹침 여부가 바뀌면(=sites가 바뀌면)
   // 폴리곤을 다시 만들지 않고 표시/숨김만 다시 계산할 수 있게 한다
   let agendaZoneItems = [];
+  let agendaZonesHidden=false,agendaZoneBuildResume=null;
   let agendaZonesBuilding = false;
   // 대략적인 가로/세로 크기(도 단위)를 미리 계산해서, 너무 작은 구역은 클릭 판정에서 제외할 때 씀
   function zoneBBoxSizeDeg(p){
@@ -33791,12 +33826,17 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
     return Math.max(maxLat-minLat, maxLng-minLng);
   }
   function buildAgendaZonesOnce(){
-    if(agendaZonesBuilt || agendaZonesBuilding || !agendaZoneLayer || !map) return;
+    if(agendaZonesBuilding&&agendaZoneBuildResume&&currentView!=='detail'){
+      const resume=agendaZoneBuildResume;agendaZoneBuildResume=null;setTimeout(resume,0);return;
+    }
+    if(agendaZonesBuilt || agendaZonesBuilding || !agendaZoneLayer || !map || currentView==='detail') return;
     if(typeof AGENDA_ZONES==='undefined') return;
     agendaZonesBuilding = true;
     let i = 0;
     const CHUNK = 200; // 한 번에 이 정도씩만 만들고, 나머지는 다음 틱에 이어서 만들어서 화면이 안 멈추게 함
     function step(){
+      // Building thousands of map shapes is only needed in the overview, never while switching sites.
+      if(currentView==='detail'){agendaZoneBuildResume=step;return;}
       const end = Math.min(i+CHUNK, AGENDA_ZONES.length);
       for(; i<end; i++){
         const z = AGENDA_ZONES[i];
@@ -33816,7 +33856,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
         setTimeout(step, 0);
       }else{
         agendaZonesBuilt = true;
-        agendaZonesBuilding = false;
+        agendaZonesBuilding = false;agendaZoneBuildResume=null;agendaOverlapSignature=null;
         showAgendaZones(); // 다 만든 뒤 최종적으로 한 번 더 표시/숨김 정리
       }
     }
@@ -33832,6 +33872,8 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
   function showAgendaZones(){
     try{
       if(!map || !agendaZoneLayer) return;
+      if(currentView==='detail'){hideAgendaZones();return;}
+      agendaZonesHidden=false;
       buildAgendaZonesOnce();
       const sig = Array.isArray(sites) ? sites.map(s=>s.name).sort().join('|') : '';
       if(sig !== agendaOverlapSignature){
@@ -33863,8 +33905,11 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
   function hideAgendaZones(){
     try{
       if(!agendaZoneLayer) return;
-      agendaZoneLayer.items.forEach(it=>{ if(it._kobj) it._kobj.setMap(null); });
-      agendaZoneItems.forEach(item=>{ item._shown = false; }); // 다음 showAgendaZones()에서 다시 정확히 그려지도록 캐시 초기화
+      // Adjacent detail switches do not need to hide thousands of already hidden polygons again.
+      if(!agendaZonesHidden){
+        agendaZoneItems.forEach(item=>{if(item._shown!==false&&item.w?._kobj){item.w._kobj.setMap(null);item._shown=false;}});
+        agendaZonesHidden=true;
+      }
       closeAgendaZonePopup();
     }catch(e){ console.error('의제처리구역 숨김 실패', e); }
   }
@@ -41397,20 +41442,23 @@ function uxOpenSite(id,{retainTab=false}={}){
   if(chart?.__beforeSiteChange&&!chart.__beforeSiteChange())return false;
   if((editMode||editingLogId||logFormOpen)&&!confirm('현재 입력 중인 내용은 저장되지 않을 수 있습니다. 다른 현장으로 이동할까요?'))return false;
  }
- v17Remember();uiCaptureBrowse(document.getElementById('detailBody'));uiApplySelectedPeriod();
- // A quick link may be outside active filters: clear only filters obstructing this selection.
- const visibleSite=filteredSites().some(x=>String(x.id)===String(id));
+ v17Remember();uiApplySelectedPeriod();
+ // Existing list rows identify visible choices without recalculating all filters.
+ const existingList=switching&&!compareMode&&!mapIsolationActive?document.getElementById('masterList'):null;
+ const existingRows=existingList?[...existingList.querySelectorAll('.name-item')]:[];
+ const existingPicked=existingRows.find(row=>String(row.dataset.id)===String(id)&&!row.hidden);
+ const reuse=!!(existingPicked&&document.querySelector('#masterPanel>.detail'));
+ if(!reuse)uiCaptureBrowse(document.getElementById('detailBody')); // full sidebar replacement only
+ // Quick links outside filters still use the original filter-clearing behavior.
+ const visibleSite=reuse||filteredSites().some(x=>String(x.id)===String(id));
  if(!visibleSite){selectedStage='전체';selectedDistrict=null;selectedManagers.clear();selectedNameIds.clear();searchText='';quickFilter='all';uxFavoriteOnly=false;const input=uxById('searchInput');if(input)input.value=''}
  if(switching){uiExplicitDetailTab=true;editingLogId=null;logFormOpen=false;mgrBreakdownManagerFilter=null;window.rcCurrentSnapshot=null;}
  currentDetailId=id;currentView='detail';detailTab=nextTab;editMode=false;
  document.body.classList.add('ux-mobile-detail');document.body.classList.remove('ux-mobile-list');
  const fresh=sites.find(x=>String(x.id)===String(id));
- // On desktop, switching between visible sites in the same list never changes the filters.
- // Keep the existing list, all-site totals, map controls, and listeners intact.
- const list=window.innerWidth>=1000&&switching&&visibleSite&&!compareMode&&!mapIsolationActive?document.getElementById('masterList'):null;
- const rows=list?[...list.querySelectorAll('.name-item')]:[];
- const picked=rows.find(row=>String(row.dataset.id)===String(id)&&!row.hidden);
- if(fresh&&picked&&document.querySelector('#masterPanel>.detail')){
+ // The detail layout is already active; reuse list, map controls, statistics, and listeners at all widths.
+ const list=reuse?existingList:null,rows=reuse?existingRows:[],picked=reuse?existingPicked:null;
+ if(fresh&&picked){
   for(const row of rows){
    const active=row===picked;
    if(row.classList.contains('active')!==active)row.classList.toggle('active',active);
@@ -41423,7 +41471,7 @@ function uxOpenSite(id,{retainTab=false}={}){
   if(document.activeElement===list)picked.scrollIntoView({block:'nearest'});
  }else renderAll();
  ensureRenderedSiteDetail(fresh);
- refreshLogsForSiteIfNeeded(fresh||s);return true;
+ return true; // renderDetailPanel schedules the single background refresh
 }
 function uxOpenHeaderSitePicker(trigger,includeAll=false){
  if(document.querySelector('.dashboard-site-picker'))return;
@@ -42106,6 +42154,7 @@ function v16Reset(){
  document.body.classList.remove('ux-mobile-detail');document.body.classList.add('ux-mobile-list');
  renderAll();resetMapToSeoul();v16Sync();v16ResizeMap();
 }
+let v16SyncFrame=0;
 function v16Sync(){
  const main=document.querySelector('#app .main');if(!main)return;
  let bar=document.getElementById('mobileWorkspace16');
@@ -42140,7 +42189,7 @@ function v16Sync(){
   ribbon.querySelector('span').textContent=active?'선택 현장 · '+active.name:'현장을 선택하면 지도와 상세가 연결됩니다';
   ribbon.querySelector('button').hidden=!active;
  }
- requestAnimationFrame(()=>{v16Detail();v17Refresh()});
+ if(!v16SyncFrame)v16SyncFrame=requestAnimationFrame(()=>{v16SyncFrame=0;v16Detail();v17Refresh()});
 }
 function v16Detail(){
  const body=document.getElementById('detailBody');
@@ -43943,7 +43992,8 @@ function uiCaptureBrowse(root){
  const detailOpen=[...root.querySelectorAll('details')].map((el,i)=>[uiDetailsKey(el,i),el.open]);
  const toggles=[...root.querySelectorAll('.mgr-interest-toggle')].map(el=>[el.getAttribute('aria-controls'),el.getAttribute('aria-expanded')==='true']);
  const searches=[...root.querySelectorAll('#mgrOwnerSearchInput,#reportSearchInput')].map(el=>[el.id,el.value]);
- const scrolls=[root,...root.querySelectorAll('[id]')].filter(el=>el.scrollHeight>el.clientHeight+1&&el.clientHeight>0).map(el=>[el.id,el.scrollTop,el.scrollLeft]);
+ const scrolls=[[root.id,root.scrollTop,root.scrollLeft]];
+ for(const el of root.querySelectorAll('[id]')){const top=el.scrollTop,left=el.scrollLeft;if(top||left)scrolls.push([el.id,top,left]);}
  const parent=root.closest('#masterPanel,#contactReportModalBox,#globalStatsModalBox');if(parent?.id&&parent!==root)scrolls.push([parent.id,parent.scrollTop,parent.scrollLeft]);
  uiBrowseMemory.set(root.__uiBrowseKey,{detailOpen,toggles,searches,scrolls,page:window.scrollY});
  if(uiBrowseMemory.size>100)uiBrowseMemory.delete(uiBrowseMemory.keys().next().value);
@@ -45786,7 +45836,7 @@ function uiBrowsingInstall(){
   const wrapped=function(...args){uiCaptureBrowse(document.getElementById(id));const result=original(...args);uiRestoreBrowse(document.getElementById(id));return result};
   if(name==='renderDetailBody')renderDetailBody=wrapped;else if(name==='renderContactReport')renderContactReport=wrapped;else if(name==='renderIntegratedSummary')renderIntegratedSummary=wrapped;else if(name==='renderGlobalStats')renderGlobalStats=wrapped;else renderCalendarView=wrapped;
  }
- const panel=renderDetailPanel;renderDetailPanel=function(...args){const root=document.getElementById('detailBody');uiCaptureBrowse(root);const previous=root?.__uiBrowseKey?JSON.parse(root.__uiBrowseKey):null;const remembered=uiSiteViews.get(JSON.stringify([uxAccountKey(),currentOffice,args[0]?.id]));if(!uiExplicitDetailTab&&remembered&&detailTab==='개요'&&(root?.__uiSuspended||(previous&&previous[3]!==args[0]?.id))){detailTab=remembered.tab;mgrBreakdownSubTab=remembered.subtab;mgrOwnerSubView=remembered.ownerView;mgrBreakdownManagerFilter=remembered.manager;}uiExplicitDetailTab=false;const result=panel(...args);uiRestoreBrowse(document.getElementById('detailBody'));return result};
+ const panel=renderDetailPanel;renderDetailPanel=function(...args){const root=document.getElementById('detailBody');uiCaptureBrowse(root);const previous=root?.__uiBrowseKey?JSON.parse(root.__uiBrowseKey):null;const remembered=uiSiteViews.get(JSON.stringify([uxAccountKey(),currentOffice,args[0]?.id]));if(!uiExplicitDetailTab&&remembered&&detailTab==='개요'&&(root?.__uiSuspended||(previous&&previous[3]!==args[0]?.id))){detailTab=remembered.tab;mgrBreakdownSubTab=remembered.subtab;mgrOwnerSubView=remembered.ownerView;mgrBreakdownManagerFilter=remembered.manager;}uiExplicitDetailTab=false;return panel(...args)};
  const side=renderSidebar;renderSidebar=function(...args){const result=side(...args);scheduleUiDecoration();return result};
  const highlightTimers=new WeakMap();
  function scheduleInputHighlight(input){
