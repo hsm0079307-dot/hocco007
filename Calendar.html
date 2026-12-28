@@ -249,16 +249,31 @@ const session=()=>window.CalendarAuthentication?.current();
 const same=(a,b)=>!!a&&!!b&&a.token===b.token&&a.role===b.role;
 function state(year){
  const auth=session();if(!auth)return {status:'auth'};
- const old=cache.get(year);if(old&&same(old.auth,auth)&&(old.status==='loading'||Date.now()-old.at<30000))return old;
- const entry={auth,status:'loading',at:Date.now()};cache.set(year,entry);
+ const old=cache.get(year),valid=old&&same(old.auth,auth);
+ if(valid&&(old.inFlight||Date.now()-old.at<30000))return old;
+ // Keep the last verified data on screen during a background revalidation.
+ // Never reuse it across a login change or a denied read.
+ const entry=valid?old:{auth,status:'loading',at:0};
+ entry.inFlight=true;cache.set(year,entry);
+ const previousStatus=entry.status,previousValues=entry.values,previousError=!!entry.refreshError;
+ const stillCurrent=()=>same(session(),auth)&&cache.get(year)===entry;
  const url=new URL('https://stately-sfogliatella-7ab674.netlify.app/.netlify/functions/password-access');
  url.searchParams.set('action','data');url.searchParams.set('path','/offices/__calendar_sync_v1__/year_'+year+'.json');
  fetch(url.href,{method:'GET',headers:{Authorization:'Bearer '+auth.token,'X-Firebase-ETag':'true'},cache:'no-store',signal:AbortSignal.timeout(20000)})
- .then(async response=>{if(!response.ok)throw Error('조회 실패');const doc=await response.json();if(doc!==null&&(!doc||doc.schema!==1||!doc.values||typeof doc.values!=='object'))throw Error('일정 형식 오류');
-  if(!same(session(),auth)||cache.get(year)!==entry)return;
-  entry.status='ready';entry.values=doc?.values||{};
- }).catch(()=>{if(same(session(),auth)&&cache.get(year)===entry)entry.status='error';}).finally(()=>{
-  if(same(session(),auth)&&cache.get(year)===entry){entry.at=Date.now();window.dispatchEvent(new Event('calendar-next-year-loaded'));}
+ .then(async response=>{
+  if(response.status===401||response.status===403){if(stillCurrent()){entry.status='auth';delete entry.values;delete entry.refreshError;}return;}
+  if(!response.ok)throw Error('조회 실패');
+  const doc=await response.json();if(doc!==null&&(!doc||doc.schema!==1||!doc.values||typeof doc.values!=='object'))throw Error('일정 형식 오류');
+  if(!stillCurrent())return;
+  entry.status='ready';entry.values=doc?.values||{};delete entry.refreshError;
+ }).catch(()=>{if(stillCurrent()){
+  if(entry.status==='ready')entry.refreshError=true;
+  else entry.status='error';
+ }}).finally(()=>{
+  if(!stillCurrent())return;
+  entry.inFlight=false;entry.at=Date.now();
+  const equal=window.CalendarSyncCore?.equal||((a,b)=>JSON.stringify(a)===JSON.stringify(b));
+  if(previousStatus!==entry.status||previousError!==!!entry.refreshError||!equal(previousValues,entry.values))window.dispatchEvent(new Event('calendar-next-year-loaded'));
  });
  return entry;
 }
@@ -296,7 +311,8 @@ function context(date,entry){
  return {date,data,events,status,booking,visible,hidden,closure,block,groups,slotHtml};
 }
 window.CalendarNextYearRead={state,context};
-window.addEventListener('calendar-access-changed',()=>{cache.clear();window.dispatchEvent(new Event('calendar-next-year-loaded'));});
+let cacheAuth=session();
+window.addEventListener('calendar-access-changed',()=>{const now=session();if((!cacheAuth&&!now)||same(cacheAuth,now))return;cacheAuth=now;cache.clear();window.dispatchEvent(new Event('calendar-next-year-loaded'));});
 })();
 </script>
 <script id="calendar-closure-journal">
@@ -9314,7 +9330,7 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
     if(next.selected.size)days.style.setProperty('grid-template-rows','repeat('+(weeks-firstWeek)+', minmax(140px, auto)) '+'36px 28px repeat('+next.selected.size+', minmax(140px, auto))','important');
     for(const entry of entries){
       const {date}=entry;
-      if(entry.heading){const label=document.createElement('h4');label.className='fd-extra-week-title';label.textContent=entry.heading+(cross&&cross.status!=='ready'?' · '+(cross.status==='loading'?'일정 불러오는 중':cross.status==='auth'?'입장 필요':'일정 조회 실패 (다시 선택해 주세요)'):'');days.append(label);const weekdays=document.createElement('div');weekdays.className='fd-next-month-weekdays fd-weekdays';weekdays.innerHTML=['월','화','수','목','금','토','일'].map((day,i)=>'<div class="fd-weekday '+(i===5?'sat':i===6?'sun':'')+'">'+day+'</div>').join('');days.append(weekdays);}
+      if(entry.heading){const label=document.createElement('h4');label.className='fd-extra-week-title';label.textContent=entry.heading+(cross&&cross.status!=='ready'?' · '+(cross.status==='loading'?'일정 불러오는 중':cross.status==='auth'?'입장 필요':'일정 조회 실패 (다시 선택해 주세요)'):cross?.refreshError?' · 갱신 지연 (이전 일정 표시)':'');days.append(label);const weekdays=document.createElement('div');weekdays.className='fd-next-month-weekdays fd-weekdays';weekdays.innerHTML=['월','화','수','목','금','토','일'].map((day,i)=>'<div class="fd-weekday '+(i===5?'sat':i===6?'sun':'')+'">'+day+'</div>').join('');days.append(weekdays);}
       if(cutoff&&date<cutoff){const blank=document.createElement('span');blank.className='fd-fold-blank';blank.setAttribute('aria-hidden','true');days.appendChild(blank);continue;}
       const d=new Date(date);const k=key(d),other=d.getMonth()!==entry.month,crossYear=d.getFullYear()!==CalendarFoundation.year,ctx=crossYear?CalendarNextYearRead.context(iso(d),cross):null,vis=crossYear?(ctx?['gallery','tour','lounge'].filter(kind=>({gallery:showGallery,tour:showTour,lounge:showLounge}[kind])).flatMap(kind=>ctx.events(kind).filter(v=>!siteFilter||calendarSiteMatches(v.site,siteFilter))):[]):rawEvents(k);const b=document.createElement('button');b.type='button';b.className='fd-day '+(other?'other ':'')+(d.getDay()===0?'sun ':'')+(d.getDay()===6?'sat ':'')+(k===selectedKey&&!other?'selected ':'')+(d.getTime()===todayD.getTime()?'today ':'');
       if(other){b.disabled=true;b.className='fd-day other';b.innerHTML='<span class="fd-daynum">'+d.getDate()+'</span>';b.setAttribute('aria-label',dateLabel(d));days.appendChild(b);continue;}
@@ -9519,7 +9535,13 @@ body.pro-customer-open .pro-customer-sheet{opacity:1;visibility:visible;pointer-
   }
   window.addEventListener('calendar-data-applied',refreshSharedSchedule);
   window.addEventListener('calendar-next-year-loaded',()=>{if(app&&desktop()){renderCalendar();const dialog=q('#fdDaySchedulePopup[open]'),date=dialog?.dataset.previewDate;if(date){const [y,m,d]=date.split('-').map(Number);if(y!==CalendarFoundation.year)openDaySchedule(m+'-'+d,date);}}});
-  window.addEventListener('focus',()=>{if(app&&desktop()&&viewDate?.getMonth()===11&&nextWeekPreferences[nextWeekInfo().id]?.length)renderCalendar();});
+  function revalidateNextYear(){
+    if(!app||!desktop()||!viewDate||document.visibilityState==='hidden')return;
+    const next=nextWeekInfo();
+    if(next.date.getFullYear()!==CalendarFoundation.year&&nextWeekPreferences[next.id]?.length)CalendarNextYearRead.state(next.date.getFullYear());
+  }
+  window.addEventListener('focus',revalidateNextYear);
+  window.addEventListener('calendar-shared-read-complete',revalidateNextYear);
 
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(init,50));else setTimeout(init,50);
   window.addEventListener('resize',()=>{if(desktop()){if(!app){init();return;}render()}});
@@ -11313,6 +11335,9 @@ html body #formOverlay.booking-editor:has(.modal-actions>button[onclick="submitF
     error.code='LOUNGE_CAPACITY_CONFLICT';throw error;
    }
   }
+  let lastPaintAuth=null,lastAppliedValues=null,lastPaintCapture=null;
+  const samePaintAuth=()=>!!auth&&lastPaintAuth?.token===auth.token&&lastPaintAuth?.role===auth.role;
+  const rememberPaint=values=>{lastPaintAuth=auth;lastAppliedValues=values;lastPaintCapture=A.capture();};
   const client=C.createClient({base:existing?.base||initial,local:initial,initialized:existing?.initialized||false,
    validateBeforeWrite:validateSharedCapacity,
    blocked:()=>A.editing(),
@@ -11321,7 +11346,15 @@ html body #formOverlay.booking-editor:has(.modal-actions>button[onclick="submitF
     if(generation!==closureJournal?.generation()){const error=Error('다른 탭의 휴관 변경 내용을 다시 확인합니다.');error.code='CLOSURE_RETRY';throw error;}
     return result;
    },write:(value,etag)=>request('PUT',value,etag),
-   apply:values=>{if(!C.equal(values,A.capture())){backup();A.apply(values);}else A.refresh?.();},
+   apply:values=>{
+    const current=A.capture(),sameSession=samePaintAuth();
+    // On a no-change poll, avoid replacing the entire calendar (and avoid
+    // rerendering solely because the adapter normalized absent empty fields).
+    if(sameSession&&C.equal(values,lastAppliedValues)&&C.equal(current,lastPaintCapture))return;
+    if(!C.equal(values,current)){backup();A.apply(values);}
+    else if(!sameSession)A.refresh?.();
+    rememberPaint(values);
+   },
    changed:state=>{try{F.native.set.call(localStorage,cacheKey,JSON.stringify(state));}catch{status('기기 저장 공간이 부족합니다. 백업을 내려받아 주세요.');}}
   });
   async function synchronize(options={}){
@@ -11338,7 +11371,7 @@ html body #formOverlay.booking-editor:has(.modal-actions>button[onclick="submitF
     await window.CalendarOverflowStorage.flush();
     const pending=auth.role==='admin'?(closureJournal?.list()||[]):[];
     client.stageClosures?.(pending);
-    const result=await client.sync(auth.role==='calendar'?{discard:true}:options);empty=!!result.empty;clearConflict();
+    const result=await client.sync(auth.role==='calendar'?{discard:true}:options);empty=!!result.empty;clearConflict();window.dispatchEvent(new Event('calendar-shared-read-complete'));
     if(auth.role==='admin'&&!empty){
       const remote=client.snapshot().base;
       closureJournal?.acknowledge(pending,remote);
@@ -11381,7 +11414,12 @@ html body #formOverlay.booking-editor:has(.modal-actions>button[onclick="submitF
        }
       }catch{}
     }
-    if(auth.role==='calendar'){if(empty)A.apply({manual_schedule_data_v1:{GALLERY_ROWS:{},TOUR_ROWS:{},LOUNGE_ROWS:{},GALLERY_CLOSED:{}},calendar_checkmarks_v1:{},person_memos_v1:{}});status('조회 전용 · 동기화 완료');return {ok:true,message:lastMessage};}
+    if(auth.role==='calendar'){
+     if(empty){const values={manual_schedule_data_v1:{GALLERY_ROWS:{},TOUR_ROWS:{},LOUNGE_ROWS:{},GALLERY_CLOSED:{}},calendar_checkmarks_v1:{},person_memos_v1:{}};
+      if(!samePaintAuth()||!C.equal(values,lastAppliedValues)||!C.equal(A.capture(),lastPaintCapture)){A.apply(values);rememberPaint(values);}
+     }
+     status('조회 전용 · 동기화 완료');return {ok:true,message:lastMessage};
+    }
     if(empty){status('관리 → 일정 저장으로 동기화 시작');if(client.snapshot().dirty)queue();return {ok:false,message:lastMessage};}
     else if(client.snapshot().dirty){status('추가 변경 내용 저장 대기');queue();return {ok:false,message:lastMessage};}
     else{status('동기화 완료 · '+new Date().toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'}));return {ok:true,message:lastMessage};}
