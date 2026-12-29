@@ -16033,20 +16033,53 @@ async function mfRetrySync(){
     const check={label:item.label||field,value:item.officialValue||'공식 원문 미확보',tone:!stale&&item.status==='difference'?'difference':'uncertain',reason:stale?'등록값이 검증 후 변경됐습니다. 재검증이 필요합니다.':item.reason,url:item.sourceUrl,source:item.sourceTitle||'공식 자료',checkedAt:overviewAuditCheckedLabel(audit.checkedAt),publishedAt:item.sourceDate||''};
     OVERVIEW_OFFICIAL_CHECKS.push(check);overviewRuntimeChecks.set(id,check);return check;
   }
-  function overviewAuditDot(site,field,value){
-    const current=overviewCurrentServerCheck(site,field,value);if(current===null)return '';
+  function overviewAuditCheck(site,field,value){
+    const current=overviewCurrentServerCheck(site,field,value);if(current===null)return null;
     const checks=overviewFieldChecks(site,field);
-    const check=current||checks.find(check=>check.kind!=='unverifiedSnapshot'&&overviewCheckMismatch(check,value))||checks.find(check=>check.kind==='unverifiedSnapshot'&&overviewCheckMismatch(check,value));if(!check)return '';
+    return current||checks.find(check=>check.kind!=='unverifiedSnapshot'&&overviewCheckMismatch(check,value))||checks.find(check=>check.kind==='unverifiedSnapshot'&&overviewCheckMismatch(check,value))||null;
+  }
+  function overviewAuditGroupItems(site,section){
+    const fields=section==='stage'?String(site.stageDetail||'').split('\n').filter(x=>x.trim()).map(x=>['stageDetail',x]):['progressStage','unionMembers','households','area','totalFloorArea','scale','managementCompany','designCompany','trustCompany'].map(k=>[k,site[k]]);
+    return fields.map(([field,value])=>{const check=overviewAuditCheck(site,field,value);return check?{index:OVERVIEW_OFFICIAL_CHECKS.indexOf(check),current:String(value??'')}:null;}).filter(x=>x&&x.index>=0);
+  }
+  function overviewAuditGroupButton(site,section){
+    const items=overviewAuditGroupItems(site,section);
+    if(!items.length)return '';
+    const label=section==='stage'?'진행단계':'사업현황';
+    return '<button type="button" class="overview-audit-group no-print" data-overview-audit-group="'+escapeHtml(JSON.stringify(items))+'" data-audit-section="'+label+'" aria-haspopup="dialog" aria-label="'+label+' 확인 '+items.length+'건" title="'+label+' 확인 자료 보기"><svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h8"/></svg></button>';
+  }
+  function overviewAuditDot(site,field,value){
+    const check=overviewAuditCheck(site,field,value);if(!check)return '';
     const index=OVERVIEW_OFFICIAL_CHECKS.indexOf(check);
     return '<button type="button" class="overview-audit-dot '+(check.tone==='uncertain'?'is-uncertain':'is-difference')+' no-print" data-overview-audit="'+index+'" data-audit-current="'+escapeHtml(String(value))+'" aria-label="'+escapeHtml(check.label+(check.tone==='uncertain'?' 확인 보류':' 공식 자료와 차이'))+'" title="'+escapeHtml(check.label+(check.tone==='uncertain'?' · 확인 보류: ':' · 공식 자료: ')+check.value)+'"></button>';
   }
   function overviewStageDetail(site,value,opts){
-    return String(value||'').split('\n').map(line=>{
-      const dot=overviewAuditDot(site,'stageDetail',line),html=renderRichText(line,opts);if(!dot)return html;
-      // Keep the date column and put the dot directly after this line's content.
-      const at=html.lastIndexOf('</span></div>');return at>=0?html.slice(0,at)+dot+html.slice(at):html+dot;
-    }).join('');
+    return String(value||'').split('\n').map(line=>renderRichText(line,opts)).join('');
   }
+  document.addEventListener('click',event=>{
+    const button=event.target.closest('[data-overview-audit-group]');if(!button)return;
+    event.preventDefault();
+    let items;try{items=JSON.parse(button.dataset.overviewAuditGroup);}catch{return;}
+    if(!Array.isArray(items)||!items.length)return;
+    const prior=document.getElementById('overviewAuditPopover');if(prior){const same=prior.__trigger===button;prior.remove();if(same){button.focus();return;}}
+    const section=button.dataset.auditSection==='진행단계'?'진행단계':'사업현황';
+    const popup=document.createElement('div');popup.id='overviewAuditPopover';popup.className='overview-audit-group-popup';popup.setAttribute('role','dialog');popup.setAttribute('aria-label',section+' 확인 자료');popup.__trigger=button;
+    const escape=escapeHtml;
+    const list=items.map(item=>{
+      const check=OVERVIEW_OFFICIAL_CHECKS[Number(item.index)];if(!check)return '';
+      const label=escape(check.label||section);
+      let url='';try{const u=new URL(check.url);if(['http:','https:'].includes(u.protocol))url=u.href;}catch{}
+      return '<section class="overview-audit-group-item"><strong>'+label+' <small>'+(check.tone==='uncertain'?'확인 보류':'자료 차이')+'</small></strong><dl><dt>현재</dt><dd>'+escape(item.current)+'</dd><dt>'+(check.tone==='uncertain'?'참고 자료':'공식 자료')+'</dt><dd>'+escape(check.value)+'</dd></dl>'+(check.reason?'<p class="overview-audit-reason">'+escape(check.reason)+'</p>':'')+(url?'<a href="'+escape(url)+'" target="_blank" rel="noopener noreferrer">'+escape(check.source||'공식 자료')+' ↗</a>':'')+'<small>'+(check.publishedAt?'자료 '+escape(check.publishedAt)+' · ':'')+'확인 '+escape(check.checkedAt||'')+'</small></section>';
+    }).join('');
+    if(!list)return;
+    popup.innerHTML='<button type="button" class="overview-audit-close" aria-label="닫기">×</button><strong>'+section+' 확인 자료</strong><div class="overview-audit-group-list">'+list+'</div>';
+    document.body.append(popup);
+    const rect=button.getBoundingClientRect(),w=popup.offsetWidth,h=popup.offsetHeight;
+    popup.style.left=Math.max(10,Math.min(rect.right-w,window.innerWidth-w-10))+'px';
+    popup.style.top=Math.max(10,Math.min(rect.bottom+6,window.innerHeight-h-10))+'px';
+    const close=popup.querySelector('button');close.onclick=()=>{popup.remove();if(button.isConnected)button.focus()};close.focus();
+  });
+  document.addEventListener('keydown',event=>{const popup=document.getElementById('overviewAuditPopover');if(event.key==='Escape'&&popup?.classList.contains('overview-audit-group-popup')){event.preventDefault();popup.remove();if(popup.__trigger?.isConnected)popup.__trigger.focus();}});
   document.addEventListener('click',event=>{
     const button=event.target.closest('[data-overview-audit]');if(!button)return;
     const check=OVERVIEW_OFFICIAL_CHECKS[Number(button.dataset.overviewAudit)];if(!check)return;
@@ -16056,7 +16089,7 @@ async function mfRetrySync(){
     document.body.append(popup);const rect=button.getBoundingClientRect();popup.style.left=Math.max(10,Math.min(rect.left,window.innerWidth-290))+'px';popup.style.top=Math.max(10,Math.min(rect.bottom+6,window.innerHeight-popup.offsetHeight-10))+'px';
     popup.querySelector('button').onclick=()=>{popup.remove();button.focus()};
   });
-  document.addEventListener('click',event=>{const popup=document.getElementById('overviewAuditPopover');if(popup&&!event.target.closest('#overviewAuditPopover,[data-overview-audit]'))popup.remove();});
+  document.addEventListener('click',event=>{const popup=document.getElementById('overviewAuditPopover');if(popup&&!event.target.closest('#overviewAuditPopover,[data-overview-audit],[data-overview-audit-group]'))popup.remove();});
   document.addEventListener('keydown',event=>{if(event.key==='Escape')document.getElementById('overviewAuditPopover')?.remove();});
 
   function sheetSpecBlock(s){
@@ -31736,17 +31769,17 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
         </div>
       ` : `
         <div class="detail-quad-box">
-          <div class="spec-heading" style="border-bottom:var(--overview-business-divider,0)!important;">${overviewSectionIcon('business')} 사업현황 ${guestMode ? '' : '<button class="quad-edit-btn no-print" data-quad-edit="1" title="수정">✏</button>'}</div>
+          <div class="spec-heading" style="border-bottom:var(--overview-business-divider,0)!important;">${overviewSectionIcon('business')} 사업현황 ${guestMode ? '' : '<button class="quad-edit-btn no-print" data-quad-edit="1" title="수정">✏</button>'}${guestMode?'':overviewAuditGroupButton(site,'business')}</div>
           <div class="status-clean-grid">
-            <div class="status-clean-row"><span class="status-clean-label">사업단계</span><span class="status-clean-value">${escapeHtml(site.progressStage||'-')}${overviewAuditDot(site,'progressStage',site.progressStage)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">조합원</span><span class="status-clean-value num-value">${escapeHtml(site.unionMembers||'-')}${overviewAuditDot(site,'unionMembers',site.unionMembers)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">신축세대</span><span class="status-clean-value num-value">${escapeHtml(site.households||'-')}${overviewAuditDot(site,'households',site.households)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">구역면적</span><span class="status-clean-value num-value">${site.area?escapeHtml(site.area)+'㎡':'-'}${overviewAuditDot(site,'area',site.area)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">연면적</span><span class="status-clean-value num-value">${site.totalFloorArea?escapeHtml(site.totalFloorArea)+'㎡':'-'}${overviewAuditDot(site,'totalFloorArea',site.totalFloorArea)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">규모</span><span class="status-clean-value">${escapeHtml(site.scale||'-')}${overviewAuditDot(site,'scale',site.scale)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">정비업체</span><span class="status-clean-value">${escapeHtml(site.managementCompany||'-')}${overviewAuditDot(site,'managementCompany',site.managementCompany)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">설계업체</span><span class="status-clean-value">${escapeHtml(site.designCompany||'-')}${overviewAuditDot(site,'designCompany',site.designCompany)}</span></div>
-            <div class="status-clean-row"><span class="status-clean-label">신탁사</span><span class="status-clean-value">${escapeHtml(site.trustCompany||'-')}${overviewAuditDot(site,'trustCompany',site.trustCompany)}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">사업단계</span><span class="status-clean-value">${escapeHtml(site.progressStage||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">조합원</span><span class="status-clean-value num-value">${escapeHtml(site.unionMembers||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">신축세대</span><span class="status-clean-value num-value">${escapeHtml(site.households||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">구역면적</span><span class="status-clean-value num-value">${site.area?escapeHtml(site.area)+'㎡':'-'}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">연면적</span><span class="status-clean-value num-value">${site.totalFloorArea?escapeHtml(site.totalFloorArea)+'㎡':'-'}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">규모</span><span class="status-clean-value">${escapeHtml(site.scale||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">정비업체</span><span class="status-clean-value">${escapeHtml(site.managementCompany||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">설계업체</span><span class="status-clean-value">${escapeHtml(site.designCompany||'-')}</span></div>
+            <div class="status-clean-row"><span class="status-clean-label">신탁사</span><span class="status-clean-value">${escapeHtml(site.trustCompany||'-')}</span></div>
             <div class="status-clean-row status-clean-rivals"><span class="status-clean-label">타사(활동사)</span><span class="status-clean-value rival-company-values">${rivalCompanies(site).length?rivalCompanies(site).map(company=>`<span class="rival-company-value">${escapeHtml(company)}</span>`).join(''):'-'}</span></div>
           </div>
         </div>
@@ -31760,7 +31793,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
         </div>
       ` : `
         <div class="detail-quad-box">
-          <div class="spec-heading">${overviewSectionIcon('stage')} ${heading} ${guestMode ? '' : '<button class="quad-edit-btn no-print" data-quad-edit="1" title="수정">✏</button>'}</div>
+          <div class="spec-heading">${overviewSectionIcon('stage')} ${heading} ${guestMode ? '' : '<button class="quad-edit-btn no-print" data-quad-edit="1" title="수정">✏</button>'}${!guestMode&&editId==='e_stageDetail'?overviewAuditGroupButton(site,'stage'):''}</div>
           <div class="spec-stage-detail"${editId==='e_stageDetail'&&value&&String(value).split('\n').length>1?' data-stage-two style="--stage-half:'+Math.ceil(String(value).split('\n').length/2)+'"':''}>${value ? (editId==='e_stageDetail'?overviewStageDetail(site,value,opts):renderRichText(value,opts)) : '-'}</div>
         </div>
       `;
@@ -79684,4 +79717,29 @@ if(calendar)win.openCalendarSpeedDiagnostic=open;
 .rc-assist-dialog .rq-strategy-issue .rq-strategy-ref{margin:6px 0;}
 .rc-assist-dialog .rq-strategy-next{display:block;color:var(--text-main);font-size:var(--ui-type-small,12px);line-height:1.55;margin-top:5px;}
 .rc-assist-dialog .rq-strategy-conclusion{font-weight:650;font-size:var(--ui-type-body,14px);}
+</style>
+
+<style id="overview-audit-group-1229">
+@media screen{
+html body.ux383 #app#app#app#app#app#app #detailBody#detailBody .overview-core-grid .spec-heading>.overview-audit-group{
+ display:inline-flex!important;align-items:center!important;justify-content:center!important;flex:none!important;
+ margin:0 0 0 auto!important;padding:0!important;width:24px!important;min-width:24px!important;max-width:24px!important;height:24px!important;min-height:24px!important;max-height:24px!important;border:1px solid var(--line,#cad4dd)!important;border-radius:5px!important;background:transparent!important;box-shadow:none!important;color:var(--text-dim,#64778b)!important;cursor:pointer!important;vertical-align:middle!important;
+}
+html body.ux383 #detailBody .overview-audit-group svg{display:block!important;width:15px!important;height:15px!important;flex:none!important}
+html body.ux383 :is(.project-progress-header-flow,.project-progress-mobile-audit) button.overview-audit-dot::before{content:"≡"!important;display:inline-flex!important;align-items:center!important;justify-content:center!important;background:transparent!important;border:1px solid var(--line,#cbd4de)!important;color:var(--text-dim,#64778b)!important;border-radius:3px!important;width:13px!important;height:13px!important;font-size:12px!important;line-height:1!important;}
+html body.ux383:is(.guest-mode,.guest-viewer-readonly,.guest-readonly) #app#app#app#app#app#app #detailBody#detailBody .overview-core-grid .spec-heading>.overview-audit-group{display:none!important}
+#overviewAuditPopover.overview-audit-group-popup{width:360px!important;max-width:calc(100vw - 20px)!important;max-height:calc(100dvh - 20px)!important;overflow:auto!important;overscroll-behavior:contain;}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item{padding:10px 0;border-bottom:1px solid var(--line,#e1e7ec);}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item:last-child{border-bottom:0;padding-bottom:0}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item>strong{display:block;font-size:13px}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item>strong>small{font-weight:400;margin-left:6px;color:var(--text-dim,#718197)}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item>small{display:block;color:var(--text-dim,#718197);margin-top:5px}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item>a{display:block;color:var(--accent,#52778b);text-decoration:underline;}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-group-item dl{margin:6px 0;gap:3px 6px}
+#overviewAuditPopover.overview-audit-group-popup .overview-audit-reason{margin:4px 0;}
+}
+@media screen and (max-width:820px){
+html body.ux383 #app#app#app#app#app#app #detailBody#detailBody .overview-core-grid .spec-heading>.overview-audit-group{width:22px!important;height:22px!important;min-width:22px!important;min-height:22px!important;}
+}
+@media print{.overview-audit-group,#overviewAuditPopover{display:none!important;}}
 </style>
