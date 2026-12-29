@@ -17652,19 +17652,71 @@ window.addEventListener('resize', ()=>{
     if(rivalReadOnly()||!(await ensureUnlocked()))throw Error('관리자 모드에서 저장할 수 있습니다.');
     if(editMode||logFormOpen)throw Error('입력 중인 보고서나 현장 정보를 먼저 저장하거나 취소해 주세요.');
     if(mfPendingValue())throw Error('미전송 변경을 먼저 저장한 뒤 다시 시도해 주세요. 입력 내용은 유지됩니다.');
-    for(let attempt=0;attempt<3;attempt++){
-      const res=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store',headers:{'X-Firebase-ETag':'true'}});
-      if(!res.ok)throw Error('최신 자료를 받지 못했습니다. 연결 상태를 확인해 주세요.');
-      const fresh=await res.json(),etag=res.headers.get('ETag');if(!fresh.offices||!etag)throw Error('서버 저장 버전을 확인하지 못했습니다.');
-      update(fresh);fresh.dataVersion=Date.now()+'-rival';
-      const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
-      if(wr.status===412){if(attempt<2)continue;throw Error('다른 저장이 계속 진행 중입니다. 잠시 후 다시 저장해 주세요. 입력 내용은 유지됩니다.');}
-      if(!wr.ok)throw Error('서버에 저장하지 못했습니다. 입력 내용은 유지됩니다.');
-      allOfficesData=fresh.offices;sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
-      localDataVersion=fresh.dataVersion;lastSavedStateSnapshot=uxClone(allOfficesData);
-      try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));}catch(cacheError){mfCacheWarning=true;}
-      syncState='ok';renderSyncStatus();return fresh;
+    const active=window.dashboardPasswordAccess?.identity();
+    const stillHere=()=>!rivalReadOnly()&&active?.role==='admin'&&window.dashboardPasswordAccess?.identity()===active&&!mfPendingValue()&&!editMode&&!logFormOpen;
+    if(!stillHere())throw Error('관리자 연결을 확인해 주세요.');
+    const api={base:FIREBASE_DATA_WRITE_URL,get:(url,tag)=>fetch(url,{cache:'no-store',headers:tag?{'X-Firebase-ETag':'true'}:{},signal:AbortSignal.timeout(25000)}),put:(url,tag,value)=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(value),signal:AbortSignal.timeout(25000)})};
+    const response=await api.get(api.base,false);
+    if(!response.ok)throw Error('최신 자료를 받지 못했습니다. (HTTP '+response.status+')');
+    const fresh=await response.json();if(!fresh?.offices)throw Error('서버 자료를 확인하지 못했습니다.');
+    const keys=['rivalPeople','rivalCompanyDetails','rivalReportHiddenCompanies'];
+    const slots=[];
+    for(const [office,list] of Object.entries(fresh.offices))if(Array.isArray(list))list.forEach((site,index)=>{if(site)slots.push({office,index,id:String(site.id),name:site.name,old:Object.fromEntries(keys.map(k=>[k,site[k]===undefined?undefined:uxClone(site[k])]))});});
+    update(fresh);
+    const changed=slots.map(slot=>{const site=fresh.offices[slot.office][slot.index],patch=keys.filter(k=>!rivalFirebaseEqual(slot.old[k],site[k])).map(k=>({key:k,value:site[k]}));return{...slot,patch};}).filter(slot=>slot.patch.length);
+    if(!stillHere())throw Error('관리자 연결이 변경되었습니다. 입력은 유지됩니다.');
+    if(!changed.length)return fresh;
+    const prepared=[];
+    // Validate every affected site before writing any record. No whole-database PUT.
+    for(const slot of changed){
+      if(!stillHere())throw Error('관리자 연결이 변경되었습니다. 입력은 유지됩니다.');
+      if(slots.filter(x=>x.id===slot.id&&x.name===slot.name).length!==1)throw Error('저장 현장 식별이 중복됩니다. 입력은 유지됩니다.');
+      const url=api.base.replace(/\.json$/,'/offices/'+encodeURIComponent(slot.office)+'/'+slot.index+'.json');
+      const rr=await api.get(url,true),tag=rr.headers.get('etag');
+      if(!rr.ok||!tag)throw Error('현장 최신 정보 확인 실패 (HTTP '+rr.status+'). 입력은 유지됩니다.');
+      const remote=await rr.json();
+      if(String(remote?.id)!==slot.id||remote?.name!==slot.name)throw Error('현장 위치가 변경되었습니다. 입력은 유지됩니다.');
+      const next={...remote},fields=[];
+      for(const {key,value} of slot.patch){
+        if(rivalFirebaseEqual(remote[key],value))continue;
+        if(!rivalFirebaseEqual(remote[key],slot.old[key]))throw Error('다른 기기에서 타사 자료를 수정했습니다. 입력은 유지됩니다.');
+        if(value===undefined)delete next[key];else next[key]=value;
+        fields.push(key);
+      }
+      prepared.push({...slot,url,tag,remote,next,fields});
     }
+    let confirmed=0,actualWrites=0,saveError=null;
+    for(const slot of prepared){
+      try{
+        if(!stillHere())throw Error('관리자 연결이 변경되었습니다.');
+        let saved=slot.remote;
+        if(slot.fields.length){
+          if(window.SiteRecovery)await window.SiteRecovery.capture(slot.office,slot.remote,slot.next,slot.fields,'타사 자료 저장',stillHere);
+          if(!stillHere())throw Error('관리자 연결 변경 · 저장 중단');
+          let wr;try{wr=await api.put(slot.url,slot.tag,slot.next);}catch{}
+          if(wr?.status===412)throw Error('저장 직전에 다른 변경이 발생했습니다.');
+          let check;try{const r=await api.get(slot.url,false);if(r.ok)check=await r.json();}catch{}
+          if(String(check?.id)!==slot.id||check?.name!==slot.name||slot.fields.some(k=>!rivalFirebaseEqual(check[k],slot.next[k])))throw Error('서버 저장 결과 확인 실패'+(wr?' (HTTP '+wr.status+')':'')+'.');
+          saved=check;actualWrites++;
+        }
+        fresh.offices[slot.office][slot.index]=saved;confirmed++;
+      }catch(error){saveError=error;break;}
+    }
+    if(actualWrites&&stillHere())await monthlyImportVersion(api,stillHere);
+    let latest;
+    if(stillHere()){
+      try{const r=await api.get(api.base,false);if(r.ok){const v=await r.json();if(v?.offices)latest=v;}}catch{}
+      // Never copy the unverified proposed values into local data after a partial failure.
+      if(latest||!saveError){
+        const result=latest||fresh;
+        allOfficesData=result.offices;sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
+        localDataVersion=result.dataVersion;lastSavedStateSnapshot=uxClone(allOfficesData);
+        try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));}catch{mfCacheWarning=true;}
+        syncState='ok';renderSyncStatus();
+      }
+    }
+    if(saveError)throw Error((confirmed?'저장 확인 '+confirmed+'/'+prepared.length+'개 현장. 나머지 확인 필요. ':'')+saveError.message+' 입력 내용은 유지됩니다.');
+    return latest||fresh;
   }
   function rivalApplyPeople(owner,baseline,records){
     const before=new Map((baseline||[]).map(p=>[p.id,p])),after=new Map((records||[]).map(p=>[p.id,p]));
