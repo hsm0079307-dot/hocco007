@@ -46691,6 +46691,152 @@ function uiBrowsingInstall(){
 uiBrowsingInstall();
 window.addEventListener('perf1228-start',()=>{const b=window.Perf1228Bridge;if(!b)return;b.bind(()=>renderMainScreen,v=>renderMainScreen=v,'첫 화면','화면 구성 실행 시간');b.bind(()=>renderDetailPanel,v=>renderDetailPanel=v,'현장 이동','화면 구성 실행 시간');b.bind(()=>renderDetailBody,v=>renderDetailBody=v,null,'화면 구성 실행 시간');b.bind(()=>renderContactReport,v=>renderContactReport=v,'보고서','화면 구성 실행 시간');b.bind(()=>renderIntegratedSummary,v=>renderIntegratedSummary=v,'통합접촉현황','화면 구성 실행 시간');b.bind(()=>renderGlobalStats,v=>renderGlobalStats=v,'현장관리','화면 구성 실행 시간');b.bind(()=>renderCalendarView,v=>renderCalendarView=v,'일정','화면 구성 실행 시간');b.bind(()=>readDetailSiteRecord,v=>readDetailSiteRecord=v,'현장 이동','자료 조회 시작 실행 시간');});
 
+
+/* site-recovery-1228: scoped to dashboard runtime */
+
+(function(root){
+'use strict';
+const DAY=86400000,TTL=30*DAY,MAX_SITE=5,MAX_RECORDS=80,MAX_BYTES=120*1024*1024;
+const allowed=f=>typeof f==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(f)&&!['id','name','office','guestDrafts','adminPasswordHash','guestAccounts','__officialChanged','constructor','prototype'].includes(f);
+const identity=()=>root.dashboardPasswordAccess?.identity();
+const admin=()=>!guestMode&&!guestViewerMode&&identity()?.role==='admin';
+const matching=(r,p)=>r&&String(r.id)===String(p.siteId)&&r.name===p.siteName;
+const siteKey=p=>JSON.stringify([p.office,String(p.siteId),p.siteName]);
+const same=(a,b)=>monthlyImportSame(a,b);
+const pack=v=>v===undefined?{absent:true}:{value:v};
+const unpack=v=>v.absent?undefined:v.value;
+async function hash(v){
+ const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(monthlyImportCanon(v))));
+ return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+}
+async function prepare(office,remote,next,fields,kind='현장 저장'){
+ if(!office||!remote?.id||!remote.name)throw Error('백업 대상 현장을 확인하지 못했습니다.');
+ if(!matching(next,{siteId:remote.id,siteName:remote.name}))return null; // Identity-renaming paths are intentionally excluded.
+ const entry={id:crypto.randomUUID(),office,siteId:String(remote.id),siteName:remote.name,at:Date.now(),kind,fields:[]};
+ for(const field of [...new Set(fields)]){
+  if(!allowed(field)||same(remote[field],next[field]))continue;
+  entry.fields.push({field,before:pack(remote[field]),afterHash:await hash(next[field])});
+ }
+ return entry.fields.length?entry:null;
+}
+function retention(meta,newMeta,now=Date.now()){
+ const ordered=[newMeta,...meta.filter(x=>x.id!==newMeta.id&&x.at>=now-TTL)].sort((a,b)=>b.at-a.at);
+ let bytes=0;const sites=new Map(),keep=[];
+ for(const m of ordered){const key=siteKey(m),n=sites.get(key)||0;if(n>=MAX_SITE||keep.length>=MAX_RECORDS||bytes+m.bytes>MAX_BYTES)continue;sites.set(key,n+1);bytes+=m.bytes;keep.push(m.id);}
+ if(!keep.includes(newMeta.id))throw Error('현장 백업 용량을 초과했습니다. 이번 저장은 멈췄습니다.');
+ return meta.filter(m=>!keep.includes(m.id)).map(m=>m.id);
+}
+function dbOpen(){return new Promise((resolve,reject)=>{
+ if(!root.indexedDB)return reject(Error('기기 백업 저장소를 사용할 수 없습니다.'));
+ const r=root.indexedDB.open('hocco-site-recovery-v1',1);
+ r.onupgradeneeded=()=>{r.result.createObjectStore('records',{keyPath:'id'});r.result.createObjectStore('meta',{keyPath:'id'});};
+ r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('다른 창이 백업을 사용 중입니다.'));
+});}
+async function save(entry){
+ const db=await dbOpen();return new Promise((resolve,reject)=>{
+  const tx=db.transaction(['meta','records'],'readwrite'),ms=tx.objectStore('meta'),rs=tx.objectStore('records');
+  tx.oncomplete=()=>{db.close();resolve(true);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('기기 백업 저장 실패'));};
+  const {fields,...metadata}=entry;
+  const m={...metadata,labels:fields.map(f=>f.field),bytes:new Blob([JSON.stringify(entry)]).size};
+  const get=ms.getAll();get.onsuccess=()=>{try{for(const id of retention(get.result,m)){ms.delete(id);rs.delete(id);}rs.put(entry);ms.put(m);}catch(e){try{tx.abort();}catch{}reject(e);}};
+ });
+}
+async function get(store,id){const db=await dbOpen();return new Promise((resolve,reject)=>{
+ const tx=db.transaction(store,'readonly'),op=id?tx.objectStore(store).get(id):tx.objectStore(store).getAll();let result;
+ op.onsuccess=()=>{result=op.result;};tx.oncomplete=()=>{db.close();resolve(result);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('백업 조회 실패'));};
+});}
+async function capture(office,remote,next,fields,kind,guard=()=>true){
+ if(!admin())throw Error('관리자 연결 변경 · 저장 중단');
+ const active=identity(),entry=await prepare(office,remote,next,fields,kind);
+ if(!entry)return;
+ if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
+ try{await save(entry);}catch(e){throw Error('저장 전 기기 백업 실패 · 원래 자료를 유지했습니다. '+(e.message||''));}
+ if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
+}
+async function plan(entry,remote){
+ if(!entry||entry.at<Date.now()-TTL||!matching(remote,entry))throw Error('이 백업의 현장 또는 보관 기간을 확인해주세요.');
+ const changes=[],rows=[];
+ for(const f of entry.fields){
+  if(!allowed(f.field)||!f.before||typeof f.afterHash!=='string')throw Error('백업 항목 확인 필요');
+  const target=unpack(f.before),now=remote[f.field];
+  const state=same(now,target)?'already':await hash(now)===f.afterHash?'ready':'conflict';
+  if(state==='ready')changes.push({field:f.field,before:now,value:target});
+  rows.push({field:f.field,state,current:describe(now),previous:describe(target)});
+ }
+ return {rows,changes,conflict:rows.some(r=>r.state==='conflict')};
+}
+function describe(v){
+ if(v===undefined||v===null)return '없음';
+ if(Array.isArray(v))return v.length.toLocaleString()+'건';
+ if(typeof v==='object'){
+  if(Array.isArray(v.people))return '명부 '+v.people.length.toLocaleString()+'명'+(Array.isArray(v.contactEvents)?' · 접촉 '+v.contactEvents.length.toLocaleString()+'건':'');
+  if(Array.isArray(v.nodes))return '인물 '+v.nodes.length+'명 · 연결 '+(v.edges||[]).length+'건';
+  return Object.keys(v).length.toLocaleString()+'항목';
+ }
+ if(typeof v==='string')return v.length.toLocaleString()+'자';
+ return '값 있음';
+}
+function exactPair(entry){const list=miPairs().filter(p=>p.office===entry.office&&matching(p.site,entry));if(list.length!==1)throw Error('현장 ID·이름·사업소가 일치하지 않습니다.');return list[0];}
+async function current(entry){
+ const p=exactPair(entry),loc=detailSiteLocation(p.site);if(!loc||loc.office!==p.office)throw Error('현장 위치 확인 필요');
+ const {freshSite}=await readDetailSiteRecord(p.site,p.office,loc.idx);
+ if(!matching(freshSite,entry))throw Error('서버에서 선택 현장을 확인하지 못했습니다.');
+ return freshSite;
+}
+function clean(){return admin()&&!mfPendingValue()&&!editMode&&!logFormOpen&&!editingLogId;}
+async function restore(entry,preview,active){
+ if(!clean()||identity()!==active)throw Error('관리자 모드에서 미저장 입력을 먼저 정리해주세요.');
+ if(!preview.changes.length||preview.conflict)throw Error('복구할 수 있는 변경이 없습니다.');
+ const p=exactPair(entry);
+ return mfAdminSiteTransaction(p.site,async remote=>{
+  if(!clean()||identity()!==active)throw Error('관리자 연결 변경 · 복구 중지');
+  const latest=await plan(entry,remote);
+  if(latest.conflict||latest.changes.length!==preview.changes.length||latest.changes.some(c=>!preview.changes.some(v=>v.field===c.field&&same(v.before,c.before)&&same(v.value,c.value))))throw Error('미리보기 이후 변경 · 다시 비교하세요.');
+  return latest.changes;
+ },{office:p.office,validate:r=>{if(!matching(r,entry))throw Error('현장 변경 · 복구 중지');},backupKind:'복구 전 상태'});
+}
+const label=f=>typeof uxFieldNames!=='undefined'&&uxFieldNames[f]||({excelStats:'명부·접촉 이력',ownerBirthDates:'명부 관련 정보',contactSummaryViews:'한줄평가',relationshipChart:'계보도',personRelationshipChart:'인물 관계도',reportSpecialNotesByPeriod:'월간정리',monthlyBriefCoverage:'월간정리 근거',projectProcedure:'사업 진행단계'}[f]||f);
+async function open(){
+ if(!admin()||!(await ensureUnlocked())||!admin()){alert('관리자 로그인 후 이용할 수 있습니다.');return;}
+ const active=identity(),body=document.createElement('div');
+ body.className='site-backup-panel';
+ const modal=uxModal('백업·복구',body);modal.dialog.classList.add('site-backup-modal');
+ const text=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;return e;};
+ let seq=0;
+ const live=()=>body.isConnected&&admin()&&identity()===active;
+ const status=text('p','이 PC·브라우저에 저장된 기록을 불러오는 중…');status.setAttribute('role','status');
+ const select=document.createElement('select');select.setAttribute('aria-label','복구할 백업 선택');
+ const browse=text('button','비교하기');browse.type='button';browse.disabled=true;
+ const pane=document.createElement('section');const info=document.createElement('details');info.append(text('summary','보관 기준'),text('p','이 PC·브라우저만 · 암호화 없음 · 최대 30일, 현장당 5개(용량에 따라 감소). 브라우저 자료 삭제 시 복구 불가. 공용 PC 사용 주의.'));body.append(text('p','이 PC에만 보관 · 30일 / 최대 5개'),status,select,browse,pane,info);
+ let records=[];
+ try{records=(await get('meta')).filter(m=>m.at>=Date.now()-TTL).sort((a,b)=>b.at-a.at);if(!live()){modal.close();return;}}catch(e){status.textContent='기기 백업 조회 실패 · '+(e.message||'');return;}
+ if(!records.length){status.textContent='아직 보관한 자료가 없습니다. 이후 지원되는 현장 저장부터 자동 보관합니다.';return;}
+ for(const m of records){const o=document.createElement('option');o.value=m.id;o.textContent=m.siteName+' · '+new Date(m.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' · '+m.kind;select.append(o);}
+ status.textContent=records.length+'개 백업';browse.disabled=false;
+ select.onchange=()=>{seq++;pane.replaceChildren();};
+ browse.onclick=async()=>{
+  if(!live()){modal.close();return;}if(!clean()){status.textContent='미저장·작성 중인 내용을 먼저 저장하거나 취소해주세요.';return;}
+  const turn=++seq;browse.disabled=true;pane.replaceChildren();status.textContent='선택 현장 서버 최신 자료와 비교 중…';
+  try{
+   const entry=await get('records',select.value);if(!live()||turn!==seq)return;
+   const preview=await plan(entry,await current(entry));if(!live()||turn!==seq)return;
+   pane.append(text('h3',entry.siteName+' · 변경 항목 비교'));
+   const table=document.createElement('table');const head=document.createElement('tr');['항목','현재','복구 후','상태'].forEach(v=>head.append(text('th',v)));table.append(head);
+   for(const r of preview.rows){const tr=document.createElement('tr');[label(r.field),r.current,r.previous,{already:'이미 동일',ready:'복구 가능',conflict:'이후 변경됨'}[r.state]].forEach(v=>tr.append(text('td',v)));table.append(tr);}
+   pane.append(table);status.textContent=preview.conflict?'이후 변경 · 복구 불가':preview.changes.length?'복구 가능':'변경 없음';
+   if(preview.conflict||!preview.changes.length)return;
+   const ck=document.createElement('input');ck.type='checkbox';const caption=text('label','');caption.append(ck,document.createTextNode(' 변경 내용 확인'));
+   const apply=text('button','복구하기');apply.type='button';apply.disabled=true;ck.onchange=()=>apply.disabled=!ck.checked||!live();pane.append(caption,apply);
+   apply.onclick=async()=>{if(!live()||turn!==seq||!ck.checked)return;apply.disabled=true;browse.disabled=true;select.disabled=true;status.textContent='복구 전 상태를 백업하고 서버 저장 결과 확인 중…';
+    try{await restore(entry,preview,active);if(!live())return;status.textContent='서버 복구 확인 완료 · 복구 전 상태도 이 기기에 보관했습니다.';pane.replaceChildren();if(typeof renderAll==='function')renderAll();}catch(e){if(live())status.textContent=e.message||'복구 결과 미확인 · 다시 비교해주세요.';}finally{if(live()){browse.disabled=false;select.disabled=false;}}};
+  }catch(e){if(live()&&turn===seq)status.textContent=e.message||'비교 실패 · 다시 시도해주세요.';}finally{if(live())browse.disabled=false;}
+ };
+}
+root.SiteRecovery={capture,prepare,retention,plan,restore,open,description:describe};
+const btn=document.getElementById('siteRecoveryMenuBtn');if(btn)btn.onclick=open;
+})(window);
+
+/* end site-recovery-1228 */
 })();
 
   </script>
@@ -67512,149 +67658,7 @@ const QualityMonitor = (() => {
 })();
 
 </script><style id="site-recovery-css">.site-backup-panel{display:grid;gap:10px}.site-backup-panel p{margin:0;line-height:1.5}.site-backup-panel select,.site-backup-panel button{font:inherit;padding:8px 12px;border-radius:6px}.site-backup-panel table{width:100%;border-collapse:collapse;margin:10px 0}.site-backup-panel th,.site-backup-panel td{text-align:left;padding:7px;border-bottom:1px solid var(--border,#ddd)}.site-backup-panel h3{font-size:16px;margin:0}.site-backup-panel label{display:block;margin:12px 0}.site-backup-panel section>button{background:#6b4dbe;color:white;border:0}.site-backup-panel button:disabled{opacity:.5}.site-backup-modal{max-width:640px}</style>
-<script id="site-recovery-1228">
-(function(root){
-'use strict';
-const DAY=86400000,TTL=30*DAY,MAX_SITE=5,MAX_RECORDS=80,MAX_BYTES=120*1024*1024;
-const allowed=f=>typeof f==='string'&&/^[A-Za-z][A-Za-z0-9_]*$/.test(f)&&!['id','name','office','guestDrafts','adminPasswordHash','guestAccounts','__officialChanged','constructor','prototype'].includes(f);
-const identity=()=>root.dashboardPasswordAccess?.identity();
-const admin=()=>!guestMode&&!guestViewerMode&&identity()?.role==='admin';
-const matching=(r,p)=>r&&String(r.id)===String(p.siteId)&&r.name===p.siteName;
-const siteKey=p=>JSON.stringify([p.office,String(p.siteId),p.siteName]);
-const same=(a,b)=>monthlyImportSame(a,b);
-const pack=v=>v===undefined?{absent:true}:{value:v};
-const unpack=v=>v.absent?undefined:v.value;
-async function hash(v){
- const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(monthlyImportCanon(v))));
- return Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
-}
-async function prepare(office,remote,next,fields,kind='현장 저장'){
- if(!office||!remote?.id||!remote.name)throw Error('백업 대상 현장을 확인하지 못했습니다.');
- if(!matching(next,{siteId:remote.id,siteName:remote.name}))return null; // Identity-renaming paths are intentionally excluded.
- const entry={id:crypto.randomUUID(),office,siteId:String(remote.id),siteName:remote.name,at:Date.now(),kind,fields:[]};
- for(const field of [...new Set(fields)]){
-  if(!allowed(field)||same(remote[field],next[field]))continue;
-  entry.fields.push({field,before:pack(remote[field]),afterHash:await hash(next[field])});
- }
- return entry.fields.length?entry:null;
-}
-function retention(meta,newMeta,now=Date.now()){
- const ordered=[newMeta,...meta.filter(x=>x.id!==newMeta.id&&x.at>=now-TTL)].sort((a,b)=>b.at-a.at);
- let bytes=0;const sites=new Map(),keep=[];
- for(const m of ordered){const key=siteKey(m),n=sites.get(key)||0;if(n>=MAX_SITE||keep.length>=MAX_RECORDS||bytes+m.bytes>MAX_BYTES)continue;sites.set(key,n+1);bytes+=m.bytes;keep.push(m.id);}
- if(!keep.includes(newMeta.id))throw Error('현장 백업 용량을 초과했습니다. 이번 저장은 멈췄습니다.');
- return meta.filter(m=>!keep.includes(m.id)).map(m=>m.id);
-}
-function dbOpen(){return new Promise((resolve,reject)=>{
- if(!root.indexedDB)return reject(Error('기기 백업 저장소를 사용할 수 없습니다.'));
- const r=root.indexedDB.open('hocco-site-recovery-v1',1);
- r.onupgradeneeded=()=>{r.result.createObjectStore('records',{keyPath:'id'});r.result.createObjectStore('meta',{keyPath:'id'});};
- r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('다른 창이 백업을 사용 중입니다.'));
-});}
-async function save(entry){
- const db=await dbOpen();return new Promise((resolve,reject)=>{
-  const tx=db.transaction(['meta','records'],'readwrite'),ms=tx.objectStore('meta'),rs=tx.objectStore('records');
-  tx.oncomplete=()=>{db.close();resolve(true);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('기기 백업 저장 실패'));};
-  const {fields,...metadata}=entry;
-  const m={...metadata,labels:fields.map(f=>f.field),bytes:new Blob([JSON.stringify(entry)]).size};
-  const get=ms.getAll();get.onsuccess=()=>{try{for(const id of retention(get.result,m)){ms.delete(id);rs.delete(id);}rs.put(entry);ms.put(m);}catch(e){try{tx.abort();}catch{}reject(e);}};
- });
-}
-async function get(store,id){const db=await dbOpen();return new Promise((resolve,reject)=>{
- const tx=db.transaction(store,'readonly'),op=id?tx.objectStore(store).get(id):tx.objectStore(store).getAll();let result;
- op.onsuccess=()=>{result=op.result;};tx.oncomplete=()=>{db.close();resolve(result);};tx.onabort=tx.onerror=()=>{db.close();reject(tx.error||Error('백업 조회 실패'));};
-});}
-async function capture(office,remote,next,fields,kind,guard=()=>true){
- if(!admin())throw Error('관리자 연결 변경 · 저장 중단');
- const active=identity(),entry=await prepare(office,remote,next,fields,kind);
- if(!entry)return;
- if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
- try{await save(entry);}catch(e){throw Error('저장 전 기기 백업 실패 · 원래 자료를 유지했습니다. '+(e.message||''));}
- if(identity()!==active||!guard())throw Error('관리자 연결 변경 · 저장 중단');
-}
-async function plan(entry,remote){
- if(!entry||entry.at<Date.now()-TTL||!matching(remote,entry))throw Error('이 백업의 현장 또는 보관 기간을 확인해주세요.');
- const changes=[],rows=[];
- for(const f of entry.fields){
-  if(!allowed(f.field)||!f.before||typeof f.afterHash!=='string')throw Error('백업 항목 확인 필요');
-  const target=unpack(f.before),now=remote[f.field];
-  const state=same(now,target)?'already':await hash(now)===f.afterHash?'ready':'conflict';
-  if(state==='ready')changes.push({field:f.field,before:now,value:target});
-  rows.push({field:f.field,state,current:describe(now),previous:describe(target)});
- }
- return {rows,changes,conflict:rows.some(r=>r.state==='conflict')};
-}
-function describe(v){
- if(v===undefined||v===null)return '없음';
- if(Array.isArray(v))return v.length.toLocaleString()+'건';
- if(typeof v==='object'){
-  if(Array.isArray(v.people))return '명부 '+v.people.length.toLocaleString()+'명'+(Array.isArray(v.contactEvents)?' · 접촉 '+v.contactEvents.length.toLocaleString()+'건':'');
-  if(Array.isArray(v.nodes))return '인물 '+v.nodes.length+'명 · 연결 '+(v.edges||[]).length+'건';
-  return Object.keys(v).length.toLocaleString()+'항목';
- }
- if(typeof v==='string')return v.length.toLocaleString()+'자';
- return '값 있음';
-}
-function exactPair(entry){const list=miPairs().filter(p=>p.office===entry.office&&matching(p.site,entry));if(list.length!==1)throw Error('현장 ID·이름·사업소가 일치하지 않습니다.');return list[0];}
-async function current(entry){
- const p=exactPair(entry),loc=detailSiteLocation(p.site);if(!loc||loc.office!==p.office)throw Error('현장 위치 확인 필요');
- const {freshSite}=await readDetailSiteRecord(p.site,p.office,loc.idx);
- if(!matching(freshSite,entry))throw Error('서버에서 선택 현장을 확인하지 못했습니다.');
- return freshSite;
-}
-function clean(){return admin()&&!mfPendingValue()&&!editMode&&!logFormOpen&&!editingLogId;}
-async function restore(entry,preview,active){
- if(!clean()||identity()!==active)throw Error('관리자 모드에서 미저장 입력을 먼저 정리해주세요.');
- if(!preview.changes.length||preview.conflict)throw Error('복구할 수 있는 변경이 없습니다.');
- const p=exactPair(entry);
- return mfAdminSiteTransaction(p.site,async remote=>{
-  if(!clean()||identity()!==active)throw Error('관리자 연결 변경 · 복구 중지');
-  const latest=await plan(entry,remote);
-  if(latest.conflict||latest.changes.length!==preview.changes.length||latest.changes.some(c=>!preview.changes.some(v=>v.field===c.field&&same(v.before,c.before)&&same(v.value,c.value))))throw Error('미리보기 이후 변경 · 다시 비교하세요.');
-  return latest.changes;
- },{office:p.office,validate:r=>{if(!matching(r,entry))throw Error('현장 변경 · 복구 중지');},backupKind:'복구 전 상태'});
-}
-const label=f=>typeof uxFieldNames!=='undefined'&&uxFieldNames[f]||({excelStats:'명부·접촉 이력',ownerBirthDates:'명부 관련 정보',contactSummaryViews:'한줄평가',relationshipChart:'계보도',personRelationshipChart:'인물 관계도',reportSpecialNotesByPeriod:'월간정리',monthlyBriefCoverage:'월간정리 근거',projectProcedure:'사업 진행단계'}[f]||f);
-async function open(){
- if(!admin()||!(await ensureUnlocked())||!admin()){alert('관리자 로그인 후 이용할 수 있습니다.');return;}
- const active=identity(),body=document.createElement('div');
- body.className='site-backup-panel';
- const modal=uxModal('백업·복구',body);modal.dialog.classList.add('site-backup-modal');
- const text=(tag,t)=>{const e=document.createElement(tag);e.textContent=t;return e;};
- let seq=0;
- const live=()=>body.isConnected&&admin()&&identity()===active;
- const status=text('p','이 PC·브라우저에 저장된 기록을 불러오는 중…');status.setAttribute('role','status');
- const select=document.createElement('select');select.setAttribute('aria-label','복구할 백업 선택');
- const browse=text('button','비교하기');browse.type='button';browse.disabled=true;
- const pane=document.createElement('section');const info=document.createElement('details');info.append(text('summary','보관 기준'),text('p','이 PC·브라우저만 · 암호화 없음 · 최대 30일, 현장당 5개(용량에 따라 감소). 브라우저 자료 삭제 시 복구 불가. 공용 PC 사용 주의.'));body.append(text('p','이 PC에만 보관 · 30일 / 최대 5개'),status,select,browse,pane,info);
- let records=[];
- try{records=(await get('meta')).filter(m=>m.at>=Date.now()-TTL).sort((a,b)=>b.at-a.at);if(!live()){modal.close();return;}}catch(e){status.textContent='기기 백업 조회 실패 · '+(e.message||'');return;}
- if(!records.length){status.textContent='아직 보관한 자료가 없습니다. 이후 지원되는 현장 저장부터 자동 보관합니다.';return;}
- for(const m of records){const o=document.createElement('option');o.value=m.id;o.textContent=m.siteName+' · '+new Date(m.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'})+' · '+m.kind;select.append(o);}
- status.textContent=records.length+'개 백업';browse.disabled=false;
- select.onchange=()=>{seq++;pane.replaceChildren();};
- browse.onclick=async()=>{
-  if(!live()){modal.close();return;}if(!clean()){status.textContent='미저장·작성 중인 내용을 먼저 저장하거나 취소해주세요.';return;}
-  const turn=++seq;browse.disabled=true;pane.replaceChildren();status.textContent='선택 현장 서버 최신 자료와 비교 중…';
-  try{
-   const entry=await get('records',select.value);if(!live()||turn!==seq)return;
-   const preview=await plan(entry,await current(entry));if(!live()||turn!==seq)return;
-   pane.append(text('h3',entry.siteName+' · 변경 항목 비교'));
-   const table=document.createElement('table');const head=document.createElement('tr');['항목','현재','복구 후','상태'].forEach(v=>head.append(text('th',v)));table.append(head);
-   for(const r of preview.rows){const tr=document.createElement('tr');[label(r.field),r.current,r.previous,{already:'이미 동일',ready:'복구 가능',conflict:'이후 변경됨'}[r.state]].forEach(v=>tr.append(text('td',v)));table.append(tr);}
-   pane.append(table);status.textContent=preview.conflict?'이후 변경 · 복구 불가':preview.changes.length?'복구 가능':'변경 없음';
-   if(preview.conflict||!preview.changes.length)return;
-   const ck=document.createElement('input');ck.type='checkbox';const caption=text('label','');caption.append(ck,document.createTextNode(' 변경 내용 확인'));
-   const apply=text('button','복구하기');apply.type='button';apply.disabled=true;ck.onchange=()=>apply.disabled=!ck.checked||!live();pane.append(caption,apply);
-   apply.onclick=async()=>{if(!live()||turn!==seq||!ck.checked)return;apply.disabled=true;browse.disabled=true;select.disabled=true;status.textContent='복구 전 상태를 백업하고 서버 저장 결과 확인 중…';
-    try{await restore(entry,preview,active);if(!live())return;status.textContent='서버 복구 확인 완료 · 복구 전 상태도 이 기기에 보관했습니다.';pane.replaceChildren();if(typeof renderAll==='function')renderAll();}catch(e){if(live())status.textContent=e.message||'복구 결과 미확인 · 다시 비교해주세요.';}finally{if(live()){browse.disabled=false;select.disabled=false;}}};
-  }catch(e){if(live()&&turn===seq)status.textContent=e.message||'비교 실패 · 다시 시도해주세요.';}finally{if(live())browse.disabled=false;}
- };
-}
-root.SiteRecovery={capture,prepare,retention,plan,restore,open,description:describe};
-const btn=document.getElementById('siteRecoveryMenuBtn');if(btn)btn.onclick=open;
-})(window);
-</script>
+
 </body>
 </html>
 
