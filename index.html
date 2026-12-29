@@ -4362,6 +4362,62 @@ function briefCompactReport(value){
  return compact.replace(/\uE100(\d+)\uE101/g,(_,i)=>keep[Number(i)]);
 }
 
+function reportRefDisplay(value){
+ // Report references are internal; show their dates only, without losing the stored evidence.
+ return String(value??'').replace(/[（(［\[][^）)］\]\n]*\bR[0-9a-f]{16}\b[^）)］\]\n]*[）)］\]]/gi,part=>{
+  const inner=part.slice(1,-1);
+  const plain=inner.replace(/\bR[0-9a-f]{16}\b/gi,'').replace(/(?:^|[;·,，])\s*(?=[;·,，]|$)/g,'').replace(/^[\s;·,，]+|[\s;·,，]+$/g,'').trim();
+  const dates=[...new Set(inner.match(/20\d{2}-\d{2}-\d{2}/g)||[])];
+  const residue=inner.replace(/\bR[0-9a-f]{16}\b|20\d{2}-\d{2}-\d{2}|[\s;·,，]/gi,'');
+  if(!residue)return dates.length?'('+dates.join(' · ')+')':'';
+  return plain?part[0]+plain+part.slice(-1):'';
+ }).replace(/[ \t]+(?=\n|$)/g,'');
+}
+function reportRefSourceDisplay(value){
+ return reportRefDisplay(value).split('\n').map(line=>line.replace(/\bR[0-9a-f]{16}\b/gi,'').replace(/^[ \t]*[·;,，]+[ \t]*/,'').replace(/[ \t]*[·;,，]+[ \t]*$/,'').replace(/([·;,，])[ \t]*[·;,，]+/g,'$1').trimEnd()).join('\n');
+}
+// Keep editable previews simple. Recover exact original source fragments for each cited line.
+// Ambiguous structural edits are not silently reassigned to another report.
+function reportRefRestore(raw,edited){
+ raw=String(raw??'');edited=String(edited??'');
+ const shown=reportRefDisplay(raw);
+ if(edited===shown)return raw;
+ const old=raw.split('\n'),vis=shown.split('\n'),next=edited.split('\n');
+ const ref=/[（(［\[][^）)］\]\n]*\bR[0-9a-f]{16}\b[^）)］\]\n]*[）)］\]]/gi;
+ const used=new Set(),map=new Map(),pending=[];
+ for(let i=0;i<old.length;i++){
+  const refs=old[i].match(ref)||[];
+  if(!refs.length)continue;
+  const exact=next.map((x,j)=>x===vis[i]?j:-1).filter(j=>j>=0&&!used.has(j));
+  const duplicates=vis.filter(x=>x===vis[i]).length;
+  if(exact.length===1&&duplicates===1){map.set(exact[0],old[i]);used.add(exact[0]);}
+  else pending.push({i,refs});
+ }
+ for(const {i,refs} of pending){
+  if(next.length!==old.length||used.has(i)||[...map].some(([j,v])=>j!==old.indexOf(v)))throw Error('근거가 있는 문장은 한 줄씩 수정해 주세요.');
+  const identicalElsewhere=next.some((x,j)=>j!==i&&x===vis[i]);
+  if(identicalElsewhere&&next[i]!==vis[i])throw Error('근거가 있는 문장의 순서를 유지해 주세요.');
+  const visibleDates=[...new Set(refs.flatMap(x=>x.match(/20\d{2}-\d{2}-\d{2}/g)||[]))];
+  let line=next[i];
+  for(const fragment of refs){
+   const display=reportRefDisplay(fragment);
+   if(display){
+    if(!line.includes(display)||line.indexOf(display)!==line.lastIndexOf(display))throw Error('보고일은 유지하고 문장만 수정해 주세요.');
+    line=line.replace(display,fragment);
+   }else line=line.trimEnd()+' '+fragment;
+  }
+  if(visibleDates.some(d=>!line.includes(d)))throw Error('보고일은 유지해 주세요.');
+  map.set(i,line);used.add(i);
+ }
+ return next.map((line,i)=>map.has(i)?map.get(i):line).join('\n');
+}
+function reportRefBindEdit(area,raw,onValid){
+ area.value=reportRefDisplay(raw);
+ area.oninput=()=>{
+  try{const value=reportRefRestore(raw,area.value);area.setCustomValidity('');onValid(value);}
+  catch(e){area.setCustomValidity(e.message);}
+ };
+}
 function briefReportSources(value){
  return [...String(value||'').matchAll(/[（(［\[]([^）)］\]]*\bR[0-9a-f]{4,}\b[^）)］\]]*)[）)］\]]/gi)].map(m=>m[0]);
 }
@@ -4378,7 +4434,7 @@ function briefDisplayReportText(value,preserveSentences=false){
   .replace(/\s*·(?=\s*(?:\n|$))/g,'')
   .replace(/[ \t]*·[ \t]+/g,' · ')
   .replace(/[ \t]+(?=\n|$)/g,'').trim();
- return text.replace(/\uE300(\d+)\uE301/g,(_,i)=>quotes[Number(i)]).replace(/\uE310(\d+)\uE311/g,(_,i)=>sources[Number(i)]);
+ return reportRefDisplay(text.replace(/\uE300(\d+)\uE301/g,(_,i)=>quotes[Number(i)]).replace(/\uE310(\d+)\uE311/g,(_,i)=>sources[Number(i)]));
 }
 function briefReportBody(value,preserveSentences=false){
  let text=briefCompactReport(briefReportSentenceStyle(value));
@@ -4421,7 +4477,7 @@ function briefContextDisplay(value,site){
 
 function briefReportMonthlyMarkup(value,esc,site,period){
  value=MonthlyBriefReview.review(value);
- const text=briefReportBody(MonthlyBriefDateDisplay.format(briefContextDisplay(value,site),{period}),true),lines=text.split(/\r?\n/),bullet=/^\s*(?:[•●◦▪‣∙·]\s*|[-*]\s+)/;
+ const text=briefReportBody(reportRefDisplay(MonthlyBriefDateDisplay.format(briefContextDisplay(value,site),{period})),true),lines=text.split(/\r?\n/),bullet=/^\s*(?:[•●◦▪‣∙·]\s*|[-*]\s+)/;
  if(!lines.some(line=>bullet.test(line)))return '<div class="bf-manual">'+esc(text)+'</div>';
  const items=[],intro=[];
  for(const line of lines){
@@ -18618,7 +18674,7 @@ window.addEventListener('resize', ()=>{
     return [...records.values()];
   }
   function managementDisplayText(value){
-    return contactReportNoteDisplay(value).replace(/\r\n?/g,'\n').replace(/\\n/g,'\n').replace(/[▣■□]\s*/g,'• ');
+    return reportRefSourceDisplay(contactReportNoteDisplay(value)).replace(/\r\n?/g,'\n').replace(/\\n/g,'\n').replace(/[▣■□]\s*/g,'• ');
   }
   function managementDisplayName(name){return String(name||'').replace(/목동\s*(\d+)\s*단지/g,'목동 $1단지').replace(/신림\s*(\d+)\s*구역/g,'신림 $1구역');}
   function managementNameKey(name){
@@ -19181,7 +19237,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
   function managementNotesMarkup(items,siteId,showMonths,esc,site){
     const groups=new Map();items.forEach((item,index)=>{const month=showMonths?item.month:'';if(!groups.has(month))groups.set(month,[]);groups.get(month).push({item,index});});
     const years=new Set(items.map(x=>x.month?.slice(0,4)));
-    const disclosure=(item={})=>`<button type="button" class="management-note-toggle" aria-expanded="false" aria-label="발췌 정보 및 수정·저장" title="발췌 정보 및 수정·저장">▼</button><div class="management-note-popover" hidden>${item.sourceText?`<div class="management-note-source">${esc(item.sourceText)}</div>`:''}<button class="management-map-link" data-management-notes-edit="${esc(siteId)}" data-edit-month="${esc(item.month||'')}">수정 · 저장</button></div>`;
+    const disclosure=(item={})=>`<button type="button" class="management-note-toggle" aria-expanded="false" aria-label="발췌 정보 및 수정·저장" title="발췌 정보 및 수정·저장">▼</button><div class="management-note-popover" hidden>${item.sourceText?`<div class="management-note-source">${esc(reportRefSourceDisplay(item.sourceText))}</div>`:''}<button class="management-map-link" data-management-notes-edit="${esc(siteId)}" data-edit-month="${esc(item.month||'')}">수정 · 저장</button></div>`;
     const sections=[...groups].sort((a,b)=>b[0].localeCompare(a[0])).map(([month,rows])=>{
       const heading=showMonths?`<div class="management-note-month">${years.size>1?esc(month.slice(2,4))+'년 ':''}${Number(month.slice(5))}월:</div>`:'';
       return `<section class="management-note-month-group">${heading}${rows.map(({item,index})=>{
@@ -37855,7 +37911,7 @@ function reportBriefSite(row){
 function bfEvidenceMarkup(refs,label='보고 근거'){
  const rows=(refs||[]).filter(Boolean);
  if(!rows.length)return '';
- return `<details class="bf-evidence-fold"><summary>${escapeHtml(label)} <span>${rows.length}건</span></summary>${rows.map(r=>`<div class="bf-evidence-record"><div class="bf-evidence-meta">${escapeHtml([r.date,r.name,r.author?'보고 담당 '+r.author:'',/^R[0-9a-f]+$/i.test(String(r.id||''))?r.id:''].filter(Boolean).join(' · '))}</div><p>${escapeHtml(r.text||r._fallback||'')}</p></div>`).join('')}</details>`;
+ return `<details class="bf-evidence-fold"><summary>${escapeHtml(label)} <span>${rows.length}건</span></summary>${rows.map(r=>`<div class="bf-evidence-record"><div class="bf-evidence-meta">${escapeHtml([r.date,r.name,r.author?'보고 담당 '+r.author:''].filter(Boolean).join(' · '))}</div><p>${escapeHtml(r.text||r._fallback||'')}</p></div>`).join('')}</details>`;
 }
 function bfFollowupItems(logs,range){
  const rows=[],seen=new Map();
@@ -38027,13 +38083,13 @@ function bfEdit(site,requestedRange,requestedMode){
  const monthly=mode==='month',field=monthly?'reportSpecialNotesByPeriod':'briefingEdits',baseline=uxClone(site[field]||null),manual=new Set(Object.keys(existing?.sections||{}));
  const fields=monthly?[...HoccoBrief.fields,['check','추가 확인 사항']]:HoccoBrief.fields;
  const host=document.createElement('div'),modal=uxModal((monthly?'월간정리 수정':'핵심 브리핑 수정')+' · '+range.start+' ~ '+range.end,host);
- host.innerHTML=`<p>${monthly?'월간정리와 전체 현장표 특이사항에 동일하게 저장됩니다.':'변경한 항목만 이 기간에 저장됩니다.'}</p>${fields.map(([k,t])=>`<label class="bf-edit-label">${t}<textarea data-bf-field="${k}" rows="6">${escapeHtml(contactReportNoteDisplay(manual.has(k)?existing.sections[k]:monthly?'':bfAutoText(data,k)))}</textarea></label>${monthly?'':`<button class="btn" data-bf-reset="${k}">이 항목을 자동 초안으로 되돌리기</button>`}`).join('')}<p class="bf-save-status" role="status"></p><button class="btn btn-primary" id="bfSave">이 기간에 저장</button>`;
+ host.innerHTML=`<p>${monthly?'월간정리와 전체 현장표 특이사항에 동일하게 저장됩니다.':'변경한 항목만 이 기간에 저장됩니다.'}</p>${fields.map(([k,t])=>`<label class="bf-edit-label">${t}<textarea data-bf-field="${k}" rows="6">${escapeHtml(monthly?reportRefDisplay(manual.has(k)?existing.sections[k]:''):contactReportNoteDisplay(manual.has(k)?existing.sections[k]:bfAutoText(data,k)))}</textarea></label>${monthly?'':`<button class="btn" data-bf-reset="${k}">이 항목을 자동 초안으로 되돌리기</button>`}`).join('')}<p class="bf-save-status" role="status"></p><button class="btn btn-primary" id="bfSave">이 기간에 저장</button>`;
  host.querySelectorAll('textarea').forEach(t=>t.oninput=()=>manual.add(t.dataset.bfField));
  host.querySelectorAll('[data-bf-reset]').forEach(b=>b.onclick=()=>{const k=b.dataset.bfReset;manual.delete(k);host.querySelector(`[data-bf-field="${k}"]`).value=bfAutoText(data,k)});
  host.querySelector('#bfSave').onclick=async e=>{
   const b=e.currentTarget,status=host.querySelector('.bf-save-status');b.disabled=true;
   const value=uxClone(baseline||{}),sections={};
-  (monthly?fields.map(([k])=>k):[...manual]).forEach(k=>sections[k]=host.querySelector(`[data-bf-field="${k}"]`).value.trim());
+  try{(monthly?fields.map(([k])=>k):[...manual]).forEach(k=>{const t=host.querySelector(`[data-bf-field="${k}"]`);sections[k]=(monthly?reportRefRestore(existing?.sections?.[k]||'',t.value):t.value).trim();});}catch(err){status.textContent=err.message;b.disabled=false;return;}
   if(monthly)value['m-'+range.start.slice(0,7)]=bfMonthlyNote(sections);
   else if(manual.size)value[range.key]={sections,start:range.start,end:range.end,mode,updatedAt:new Date().toISOString(),author:currentGuest?.name||'관리자'};
   else delete value[range.key];
@@ -39503,7 +39559,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
               <button type="button" class="report-site-note-saved-btn no-print" data-saved-target="${sid}" title="주요 내용과 같은 정리 보기">핵심정리</button>
             </div>
             <div class="report-site-note-view" data-view-for="${sid}">${displayValue}</div>
-            ${guestMode ? '' : `<textarea class="report-site-note-textarea" style="display:none;" data-site-id="${sid}" data-office="${escapeHtml(r.office||'')}" data-saved="${escapeHtml(saved||'')}" rows="2" placeholder="이 현장 특이사항을 입력하세요">${escapeHtml(contactReportNoteDisplay(saved||''))}</textarea><div class="visit-note-controls no-print" style="display:none"><button type="button" class="btn visit-note-save">저장</button><button type="button" class="btn visit-note-cancel">취소</button><small role="status"></small></div>`}
+            ${guestMode ? '' : `<textarea class="report-site-note-textarea" style="display:none;" data-site-id="${sid}" data-office="${escapeHtml(r.office||'')}" data-saved="${escapeHtml(saved||'')}" rows="2" placeholder="이 현장 특이사항을 입력하세요">${escapeHtml(reportRefDisplay(saved||''))}</textarea><div class="visit-note-controls no-print" style="display:none"><button type="button" class="btn visit-note-save">저장</button><button type="button" class="btn visit-note-cancel">취소</button><small role="status"></small></div>`}
           </div>`;
         }).join('')}
       </div>
@@ -39803,9 +39859,9 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       controls.querySelector('.visit-note-save').onclick=async e=>{
         const button=e.currentTarget,status=controls.querySelector('[role="status"]');button.disabled=true;status.textContent='저장 중…';
         try{
-          await saveSiteReportNote(ta.dataset.siteId,ta.dataset.office,ta.value,currentReportPeriodKey());
-          ta.dataset.saved=ta.value;savedView=ta.value;view.textContent=contactReportNoteDisplay(ta.value)||'특이사항 없음';view.style.display='block';ta.style.display='none';controls.style.display='none';
-          const row=rows.find(r=>r.id===ta.dataset.siteId);if(row){row.reportSpecialNotesByPeriod={...(row.reportSpecialNotesByPeriod||{}),[currentReportPeriodKey()]:ta.value}}
+          const restored=reportRefRestore(ta.dataset.saved||'',ta.value);await saveSiteReportNote(ta.dataset.siteId,ta.dataset.office,restored,currentReportPeriodKey());
+          ta.dataset.saved=restored;savedView=ta.value;view.textContent=reportRefDisplay(restored)||'특이사항 없음';view.style.display='block';ta.style.display='none';controls.style.display='none';
+          const row=rows.find(r=>r.id===ta.dataset.siteId);if(row){row.reportSpecialNotesByPeriod={...(row.reportSpecialNotesByPeriod||{}),[currentReportPeriodKey()]:restored}}
         }catch(error){status.textContent='저장 실패: '+error.message+' (입력 내용 유지)'}finally{button.disabled=false}
       };
       controls.querySelector('.visit-note-cancel').onclick=()=>{ta.value=savedView;view.style.display='block';ta.style.display='none';controls.style.display='none'};
@@ -39986,12 +40042,12 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
         const row=document.createElement('details'),title=document.createElement('summary');
         title.textContent=item.month+' / '+item.office+' / '+item.siteName;row.append(title);
         if(item.hasNote){
-          const old=document.createElement('pre');old.textContent='기존 월간정리\n'+item.before;row.append(old);
-          const label=document.createElement('label');label.textContent='정돈 후 월간정리';const area=document.createElement('textarea');area.value=item.after;area.oninput=()=>item.after=area.value;label.append(area);row.append(label);
+          const old=document.createElement('pre');old.textContent='기존 월간정리\n'+reportRefDisplay(item.before);row.append(old);
+          const label=document.createElement('label');label.textContent='정돈 후 월간정리';const area=document.createElement('textarea');reportRefBindEdit(area,item.after,value=>item.after=value);label.append(area);row.append(label);
         }
         if(Array.isArray(item.afterEdit))item.afterEdit.forEach((entry,i)=>{
-          const old=document.createElement('pre');old.textContent='기존 총괄 특이사항\n'+String(item.beforeEdit[i]?.text||'');row.append(old);
-          const label=document.createElement('label');label.textContent='정돈 후 총괄 특이사항';const area=document.createElement('textarea');area.value=entry.text||'';area.oninput=()=>entry.text=area.value;label.append(area);row.append(label);
+          const old=document.createElement('pre');old.textContent='기존 총괄 특이사항\n'+reportRefDisplay(item.beforeEdit[i]?.text||'');row.append(old);
+          const label=document.createElement('label');label.textContent='정돈 후 총괄 특이사항';const area=document.createElement('textarea');reportRefBindEdit(area,entry.text||'',value=>entry.text=value);label.append(area);row.append(label);
         });
         preview.append(row);
       }
@@ -40002,7 +40058,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     }
     el('Open').onclick=()=>{dialog.showModal();load();};el('Reload').onclick=load;el('Close').onclick=()=>{if(!busy)dialog.close();};dialog.addEventListener('cancel',e=>{if(busy)e.preventDefault();});
     async function save(undo){
-      if(busy||(!undo&&!draft.length))return;lock(true);status.textContent=undo?'이전 문장으로 되돌리는 중…':'전체 문장 정돈 저장 중…';
+      if(busy||(!undo&&!draft.length))return;if(!undo){const invalid=[...preview.querySelectorAll('textarea')].find(t=>!t.checkValidity());if(invalid){invalid.closest('details').open=true;invalid.reportValidity();return;}}lock(true);status.textContent=undo?'이전 문장으로 되돌리는 중…':'전체 문장 정돈 저장 중…';
       try{
         if(guestMode||!(await ensureUnlocked()))throw Error('관리자 잠금 해제 후 저장할 수 있습니다.');
         if(editMode||logFormOpen||document.querySelector('.report-site-note-textarea[style*="display: block"]'))throw Error('편집 중인 내용을 먼저 저장하거나 취소해 주세요.');
