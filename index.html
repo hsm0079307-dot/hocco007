@@ -17740,6 +17740,91 @@ window.addEventListener('resize', ()=>{
       const remote=Object.values(fresh.offices).filter(Array.isArray).flat().find(s=>String(s.id)===String(owner.id));owner.rivalPeople=remote.rivalPeople;return true;
     }catch(error){rivalPersist.lastError=error.message;return false;}
   }
+  // Inline activity registration uses existing person id + storage owner, never name matching.
+  // External references are activity labels only; no dashboard site or report is created.
+  function rivalActivityKey(value){return String(value||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();}
+  function rivalExternalActivityId(value){return 'rival-external-'+[...rivalActivityKey(value)].map(ch=>ch.codePointAt(0).toString(16)).join('-');}
+  function rivalActivityOptions(owners=rivalSites().map(site=>({site,office:rivalSiteOffice(site)}))){
+    const options=owners.map(({site,office})=>({id:String(site.id),name:String(site.name||'').replace(/\s+/g,' ').trim(),office:office||'',district:site.district||''})).filter(s=>s.name);
+    const counts=new Map();
+    options.forEach(s=>{const k=rivalActivityKey(s.name);counts.set(k,(counts.get(k)||0)+1);});
+    options.forEach(s=>{s.label=counts.get(rivalActivityKey(s.name))>1?s.name+' ('+[s.office,s.district].filter(Boolean).join(' · ')+')':s.name;});
+    const labels=new Map();options.forEach(s=>{const k=rivalActivityKey(s.label);labels.set(k,(labels.get(k)||0)+1);});
+    options.forEach(s=>{if(labels.get(rivalActivityKey(s.label))>1)s.label+=' ['+s.id+']';});
+    return options.sort((a,b)=>a.label.localeCompare(b.label,'ko',{numeric:true}));
+  }
+  function rivalResolveActivitySite(input,owners){
+    const name=String(input||'').normalize('NFKC').replace(/\s+/g,' ').trim();
+    if(!name||[...name].length>80||/[;|,，/\x00-\x1f\x7f]/.test(name))throw Error('현장명 하나를 80자 이내로 입력해 주세요.');
+    const key=rivalActivityKey(name),options=rivalActivityOptions(owners);
+    const exact=options.filter(s=>rivalActivityKey(s.label)===key||rivalActivityKey(s.name)===key);
+    if(exact.length===1)return exact[0];
+    if(exact.length>1)throw Error('같은 이름의 현장이 있습니다. 검색 목록에서 사업소까지 선택해 주세요.');
+    // Match the established unambiguous 목동 단지 shorthand, not arbitrary substrings.
+    const short=v=>rivalActivityKey(v).replace(/^목동(\d+)단지$/,'목동$1');
+    const candidates=options.filter(s=>short(s.name)===short(name));
+    if(candidates.length===1)return candidates[0];
+    if(candidates.length>1)throw Error('같은 이름의 현장이 있습니다. 검색 목록에서 사업소까지 선택해 주세요.');
+    return {id:rivalExternalActivityId(name),name,external:true};
+  }
+  async function rivalAddPersonActivity(person,input){
+    const localOwners=rivalSites().filter(s=>String(s.id)===String(person.ownerId));
+    if(localOwners.length!==1)throw Error('등록 현장이 변경되었습니다. 새로고침 후 확인해 주세요.');
+    const localOwner=localOwners[0],rawMatches=(localOwner.rivalPeople||[]).filter(p=>p.id===person.id);
+    if(rawMatches.length!==1)throw Error('등록 인원 정보가 중복되거나 변경되었습니다. 명단을 확인해 주세요.');
+    const raw=rawMatches[0];
+    // Resolve on the latest server snapshot, not a stale search result.
+    return rivalAtomicUpdate(data=>{
+      const owners=Object.entries(data.offices||{}).filter(([,list])=>Array.isArray(list)).flatMap(([office,list])=>list.filter(Boolean).map(site=>({site,office})));
+      const matches=owners.filter(({site})=>String(site.id)===String(localOwner.id)&&site.name===localOwner.name);
+      const people=owners.flatMap(({site})=>(site.rivalPeople||[]).filter(p=>p&&p.id===person.id).map(p=>({site,p})));
+      if(matches.length!==1||people.length!==1||people[0].site!==matches[0].site)throw Error('인원의 등록 위치가 변경되거나 중복됩니다. 명단을 확인해 주세요.');
+      const current=people[0].p;
+      if(['company','manager','phone'].some(k=>!rivalFirebaseEqual(raw[k],current[k])))throw Error('다른 기기에서 인원 정보를 변경했습니다. 명단을 다시 확인해 주세요.');
+      const desired=rivalResolveActivitySite(input,owners),id=desired.id;
+      const ids=(current.siteIds||[]).map(String);
+      if(ids.includes(id))throw Error('이미 등록된 활동현장입니다.');
+      const names={...(current.siteNames||{})},same=ids.filter(x=>rivalActivityKey(names[x])===rivalActivityKey(desired.name));
+      // A manually added name can later become a registered site; preserve the name
+      // while linking the real site id, without adding another copy of the activity.
+      const uniqueRealName=owners.filter(({site})=>rivalActivityKey(site.name)===rivalActivityKey(desired.name)).length===1;
+      const priorManual=!desired.external&&uniqueRealName?same.filter(x=>x.startsWith('rival-external-')):[];
+      if(desired.external&&same.length)throw Error('이미 등록된 활동현장입니다.');
+      current.siteIds=[...ids.filter(x=>!priorManual.includes(x)),id];
+      priorManual.forEach(x=>delete names[x]);current.siteNames={...names,[id]:desired.name};
+      current.updatedAt=new Date().toISOString();
+    });
+  }
+  function rivalInlineActivityMarkup(person){
+    if(rivalReadOnly())return '';
+    const attrs=' data-rival-person="'+escapeHtml(String(person.id))+'" data-rival-owner="'+escapeHtml(String(person.ownerId))+'"';
+    return '<button type="button" class="rival-activity-add-toggle" data-rival-add-toggle'+attrs+' aria-label="'+escapeHtml(person.manager+' 활동현장 추가')+'" aria-expanded="false">＋</button>';
+  }
+  function rivalBindInlineActivity(cards,draw){
+    const saving=new Set();
+    cards.addEventListener('click',event=>{
+      const button=event.target.closest('[data-rival-add-toggle]');if(!button||rivalReadOnly())return;
+      const row=button.closest('.rival-person-chip'),form=row?.querySelector('.rival-activity-add-form');
+      if(!form)return;
+      if(saving.has(button.dataset.rivalOwner+'|'+button.dataset.rivalPerson))return;
+      form.hidden=!form.hidden;
+      button.textContent=form.hidden?'＋':'−';button.setAttribute('aria-expanded',String(!form.hidden));
+      if(!form.hidden)form.querySelector('input')?.focus({preventScroll:true});
+    });
+    cards.addEventListener('submit',async event=>{
+      const form=event.target.closest('.rival-activity-add-form');if(!form)return;
+      event.preventDefault();
+      const key=form.dataset.rivalOwner+'|'+form.dataset.rivalPerson;
+      if(saving.has(key)||rivalReadOnly())return;
+      const input=form.querySelector('input'),button=form.querySelector('[type="submit"]'),status=form.querySelector('[role="status"]');
+      const person=rivalPeople().find(p=>String(p.id)===form.dataset.rivalPerson&&String(p.ownerId)===form.dataset.rivalOwner);
+      if(!person){status.textContent='등록 인원을 다시 확인해 주세요.';return;}
+      saving.add(key);button.disabled=true;input.disabled=true;status.textContent='';
+      try{await rivalAddPersonActivity(person,input.value);draw();}
+      catch(error){status.textContent='저장하지 못했습니다. '+(error.message||'다시 시도해 주세요.');}
+      finally{saving.delete(key);button.disabled=false;input.disabled=false;}
+    });
+  }
   function rivalCompanyKey(company){return encodeURIComponent(company).replace(/\./g,'%2E');}
   function rivalFirebaseEqual(a,b){
     function canonical(value){
@@ -17775,7 +17860,7 @@ window.addEventListener('resize', ()=>{
     const info=rivalCompanyInfo(site,company);
     const people=rivalPeople().filter(p=>p.company===company&&(scope==='all'||(p.siteIds||[]).map(String).includes(String(site.id)))).sort((a,b)=>rivalPersonOrder(site,a,b));
     const originals=people.map(p=>{const owner=rivalSites().find(s=>String(s.id)===p.ownerId);return {ownerId:p.ownerId,ownerName:owner.name,raw:JSON.parse(JSON.stringify(owner.rivalPeople.find(x=>x.id===p.id)))};});
-    const names=new Map(rivalSites().map(s=>[String(s.id),s.name]));
+    const names=new Map(rivalActivityOptions().map(s=>[s.id,s.label]));
     people.forEach(p=>p.regionInput=(p.siteIds||[]).map(id=>names.get(String(id))||p.siteNames?.[id]||'').filter(Boolean).join(', '));
     const form=document.createElement('form');form.className='rival-company-settings';
     form.innerHTML='<div class="rival-company-fields">'+[['promoterCount','홍보 인원'],['agency','기획사'],['office','사무실'],['lounge','라운지']].map(([key,label])=>'<label>'+label+'<input name="'+key+'" '+(key==='promoterCount'?'type="number" min="0" step="1" placeholder="명" ':'')+(['office','lounge'].includes(key)?'placeholder="여러 주소는 쉼표로 구분" ':'')+'value="'+escapeHtml(info[key]??'')+'"></label>').join('')+'</div><p>명단을 직접 수정하고 ↑ ↓로 순서를 바꾼 뒤 저장하세요.</p><div class="rival-order-list"></div><p class="rival-settings-status" role="status"></p><button type="submit" class="btn btn-primary">전체 저장</button>';
@@ -17920,7 +18005,12 @@ window.addEventListener('resize', ()=>{
       if(!company||!manager)errors.push((index+1)+'행: 시공사와 담당을 입력해 주세요.');
       const names=regions.split(/[,，;/|]+/).map(x=>x.trim()).filter(Boolean),matched=[];
       if(!names.length)matched.push(site);
-      for(const name of names){const found=available.filter(s=>normalize(s.name)===normalize(name));if(found.length===1)matched.push(found[0]);else errors.push((index+1)+'행: 활동 지역 「'+name+'」을 정확히 확인해 주세요.');}
+      for(const name of names){const explicit=rivalActivityOptions().filter(s=>rivalActivityKey(s.label)===rivalActivityKey(name));const found=explicit.length===1?available.filter(s=>String(s.id)===explicit[0].id):available.filter(s=>normalize(s.name)===normalize(name));if(found.length===1)matched.push(found[0]);else if(!found.length){
+        // Permit names explicitly registered as manual activity references; preserve their existing id.
+        const manual=rivalPeople().flatMap(p=>(p.siteIds||[]).map(String).filter(id=>id.startsWith('rival-external-')&&rivalActivityKey(p.siteNames?.[id])===rivalActivityKey(name)).map(id=>({id,name:p.siteNames[id]})));
+        const unique=[...new Map(manual.map(m=>[m.id,m])).values()];
+        if(unique.length===1)matched.push(unique[0]);else errors.push((index+1)+'행: 활동 지역 「'+name+'」을 정확히 확인해 주세요.');
+      }else errors.push((index+1)+'행: 활동 지역 「'+name+'」을 정확히 확인해 주세요.');}
       records.push({company,manager,phone,vehicle,note,siteIds:[...new Set(matched.map(s=>String(s.id)))],siteNames:Object.fromEntries(matched.map(s=>[String(s.id),s.name])),regionInput:regions});
     });
     return {records,errors};
@@ -17968,7 +18058,9 @@ window.addEventListener('resize', ()=>{
     if(rivalReadOnly()||!(await ensureUnlocked()))return;
     document.getElementById('rivalEditor')?.remove();
     const dialog=document.createElement('dialog');dialog.id='rivalEditor';dialog.className='rival-editor';
-    const p=person||{id:'rival-'+crypto.randomUUID(),siteIds:[String(site.id)]},available=rivalSites().sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+    const p=person||{id:'rival-'+crypto.randomUUID(),siteIds:[String(site.id)]},available=rivalSites().slice();
+    (p.siteIds||[]).map(String).filter(id=>id.startsWith('rival-external-')&&p.siteNames?.[id]&&!available.some(s=>String(s.id)===id)).forEach(id=>available.push({id,name:p.siteNames[id],district:''}));
+    available.sort((a,b)=>a.name.localeCompare(b.name,'ko'));
     dialog.innerHTML=`<form><div class="rival-editor-head"><h3>${person?'타사 인원 수정':'타사 인원 등록'}</h3><button type="button" data-close>닫기</button></div><div class="rival-form-grid">${[['company','시공사',true],['manager','담당',true],['phone','연락처',false],['vehicle','차량번호',false]].map(([key,label,required])=>`<label>${label}${required?' *':''}<input name="${key}" ${required?'required':''} value="${escapeHtml(p[key]||'')}" ${key==='phone'?'type="tel"':''}></label>`).join('')}</div><label class="rival-note-field">비고<textarea name="note" rows="2">${escapeHtml(p.note||'')}</textarea></label><fieldset><legend>활동 지역 · 여러 현장 선택 가능 *</legend><input type="search" id="rivalRegionSearch" placeholder="현장명 검색"><div class="rival-region-options">${available.map(s=>`<label><input type="checkbox" name="regions" value="${escapeHtml(String(s.id))}" ${(p.siteIds||[]).map(String).includes(String(s.id))?'checked':''}><span>${escapeHtml(s.name)}</span><small>${escapeHtml(s.district||'')}</small></label>`).join('')}</div></fieldset><p class="rival-form-message" role="status"></p><div class="rival-editor-actions"><button type="button" data-close>취소</button><button type="submit" class="rival-primary">저장</button></div></form>`;
     document.body.append(dialog);dialog.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>dialog.close());
     dialog.querySelector('#rivalRegionSearch').oninput=e=>dialog.querySelectorAll('.rival-region-options label').forEach(l=>l.hidden=!l.textContent.toLowerCase().includes(e.target.value.toLowerCase()));
@@ -18036,7 +18128,7 @@ window.addEventListener('resize', ()=>{
   }
   function rivalOverviewTables(people,compact=false,sortBy='name'){
     const mobile=typeof window!=='undefined'&&window.matchMedia&&window.matchMedia('(max-width:760px)').matches;
-    if(compact)return '<div class="rival-overview-roster-scroll rival-person-chip-scroll"><div class="rival-person-chip-grid">'+rivalSortPromoters(people,sortBy).map(p=>'<div class="rival-person-chip"><strong>'+escapeHtml(p.manager)+'</strong><span class="rival-person-chip-region">'+escapeHtml(p.activity||'—')+'</span></div>').join('')+'</div></div>';
+    if(compact)return '<div class="rival-overview-roster-scroll rival-person-chip-scroll"><div class="rival-person-chip-grid">'+rivalSortPromoters(people,sortBy).map(p=>'<div class="rival-person-chip'+(rivalReadOnly()?'':' rival-activity-addable')+'"><strong>'+escapeHtml(p.manager)+'</strong><span class="rival-person-chip-region">'+escapeHtml(p.activity||'—')+'</span>'+rivalInlineActivityMarkup(p)+(rivalReadOnly()?'':'<form class="rival-activity-add-form" data-rival-person="'+escapeHtml(String(p.id))+'" data-rival-owner="'+escapeHtml(String(p.ownerId))+'" hidden><span aria-hidden="true">＋</span><input type="text" maxlength="80" required list="rivalActivitySiteNames" placeholder="현장명 검색 또는 입력" aria-label="현장명 검색 또는 입력" autocomplete="off"><button type="submit">저장</button><small role="status" aria-live="polite"></small></form>')+'</div>').join('')+'</div></div>';
     const headings=compact?'<th>성함</th><th>활동지역</th>':'<th>No</th><th>성함</th><th>연락처</th><th>활동지역</th>';
     const cols=compact?'<col style="width:20%"><col>':'<col style="width:22px"><col style="width:'+(mobile?'25%':'11%')+'"><col style="width:94px"><col>';
     const cells=(p,i)=>compact?(p?'<td title="'+escapeHtml(p.manager)+'">'+escapeHtml(p.manager)+'</td><td class="rival-overview-activity" title="'+escapeHtml(p.activity||'—')+'">'+escapeHtml(p.activity||'—')+'</td>':'<td colspan="2"></td>'):p?'<td>'+(i+1)+'.</td><td title="'+escapeHtml(p.manager)+'">'+escapeHtml(p.manager)+'</td><td class="rival-contact-phone">'+escapeHtml(p.phone||'')+'</td><td class="rival-overview-activity" title="'+escapeHtml(p.activity||'—')+'">'+escapeHtml(p.activity||'—')+'</td>':'<td colspan="4"></td>';
@@ -18300,6 +18392,7 @@ window.addEventListener('resize', ()=>{
     let activated=false,officeFilter='',viewMode='roster',activityOpenOnArrival=false,promoterSort='name';
     const workspace=content.querySelector('.rival-overview-workspace'),activityHost=content.querySelector('.rival-overview-activity-host');
     const companyBar=content.querySelector('#rivalOverviewCompanies');
+    rivalBindInlineActivity(cards,draw);
     content.addEventListener('change',event=>{
       if(event.target.id!=='rivalPromoterSort')return;
       event.stopPropagation();promoterSort=event.target.value;draw();
@@ -18364,6 +18457,7 @@ window.addEventListener('resize', ()=>{
       if(!select.value&&registeredPeople){
         cards.innerHTML='<section class="rival-registered-people-column"><div class="rival-promoter-heading-row"><h4 class="rival-registered-people-heading">홍보요원 <span>'+registeredPeople+'명</span></h4><select id="rivalPromoterSort" aria-label="홍보요원 정렬"><option value="name"'+(promoterSort==='name'?' selected':'')+'>성함 오름차순</option><option value="site"'+(promoterSort==='site'?' selected':'')+'>현장 오름차순</option></select></div>'+cards.innerHTML+'</section>';
       }else if(!select.value&&!registeredPeople){cards.innerHTML='';}
+      if(!select.value&&registeredPeople&&!rivalReadOnly())cards.insertAdjacentHTML('beforeend','<datalist id="rivalActivitySiteNames">'+rivalActivityOptions().map(s=>'<option value="'+escapeHtml(s.label)+'"></option>').join('')+'</datalist>');
       cards.querySelectorAll('[data-overview-company]').forEach(node=>{const open=()=>edit(rivalSites().find(s=>String(s.id)===node.dataset.overviewSite),node.dataset.overviewCompany);node.ondblclick=open;node.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};});
       showLocationMap(groups);
     }
@@ -67659,6 +67753,20 @@ const QualityMonitor = (() => {
 
 </script><style id="site-recovery-css">.site-backup-panel{display:grid;gap:10px}.site-backup-panel p{margin:0;line-height:1.5}.site-backup-panel select,.site-backup-panel button{font:inherit;padding:8px 12px;border-radius:6px}.site-backup-panel table{width:100%;border-collapse:collapse;margin:10px 0}.site-backup-panel th,.site-backup-panel td{text-align:left;padding:7px;border-bottom:1px solid var(--border,#ddd)}.site-backup-panel h3{font-size:16px;margin:0}.site-backup-panel label{display:block;margin:12px 0}.site-backup-panel section>button{background:#6b4dbe;color:white;border:0}.site-backup-panel button:disabled{opacity:.5}.site-backup-modal{max-width:640px}</style>
 
+
+<style id="rival-inline-activity-1229">
+@media screen{
+body.ux383 #rivalOverviewContent #rivalOverviewDetails .rival-person-chip.rival-activity-addable{grid-template-columns:minmax(72px,100px) minmax(0,1fr) 24px!important;column-gap:8px!important;align-items:center!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-toggle{appearance:none!important;border:0!important;background:transparent!important;box-shadow:none!important;color:var(--accent,#7551a6)!important;padding:0!important;min-width:24px!important;width:24px!important;min-height:26px!important;height:26px!important;font-size:16px!important;line-height:1!important;cursor:pointer!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form[hidden]{display:none!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form:not([hidden]){display:grid!important;grid-column:1/-1!important;grid-template-columns:20px minmax(0,1fr) auto!important;align-items:center!important;gap:5px!important;background:color-mix(in srgb,var(--accent,#7551a6) 9%,var(--card,#fff))!important;padding:6px!important;border-radius:5px!important;margin:1px 0 2px!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form>span{color:var(--accent,#7551a6)!important;text-align:center!important;font-size:16px!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form>input{box-sizing:border-box!important;width:100%!important;min-width:0!important;height:29px!important;min-height:29px!important;padding:4px 6px!important;border:1px solid var(--line,#ddd)!important;border-radius:4px!important;background:var(--card,#fff)!important;color:var(--text-main)!important;font-size:var(--ui-type-small,12px)!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form>button{box-sizing:border-box!important;height:29px!important;min-height:29px!important;border:0!important;border-radius:4px!important;background:var(--accent,#7551a6)!important;color:#fff!important;font-size:var(--ui-type-small,12px)!important;padding:4px 10px!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form>small{grid-column:2/-1!important;color:var(--text-dim)!important;font-size:var(--ui-type-small,12px)!important;white-space:normal!important;overflow-wrap:anywhere!important;}
+body.ux383 #rivalOverviewContent .rival-activity-add-form>small:empty{display:none!important;}
+}
+</style>
 </body>
 </html>
 
