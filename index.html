@@ -4612,6 +4612,86 @@ function briefReportMonthlyMarkup(value,esc,site,period){
  root.MonthlyBriefCleanup={clean,plan,apply,restore};
 })(typeof window==='undefined'?globalThis:window);
 </script>
+<script id="monthlyCleanupTargetedEngine">
+// Conditional site-sized writes for existing monthly text cleanup. No AI and no root PUT.
+async function monthlyCleanupSaveSites(draft,fresh,undo,api,stillHere,progress,engine){
+ const confirmed=[],held=[],uncertain=[],groups=new Map();
+ const fields=['reportSpecialNotesByPeriod','managementNoteEdits','monthlyBriefStyleBackup','monthlyBriefCoverage'];
+ const same=(a,b)=>monthlyImportSame(a,b);
+ const sameFields=(a,b)=>fields.every(key=>same(a?.[key],b?.[key]));
+ function group(item){const key=JSON.stringify([item.office,item.siteId,item.siteName]);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);}
+ if(undo){
+  for(const [office,arr] of Object.entries(fresh.offices||{})){
+   if(!Array.isArray(arr))continue;
+   for(const site of arr){if(!site)continue;for(const [month,b] of Object.entries(site.monthlyBriefStyleBackup||{}))group({office,siteId:String(site.id),siteName:site.name,month,backup:b});}
+  }
+ }else for(const item of draft)group(item);
+ const correct=(site,item)=>String(site?.id)===item.siteId&&site?.name===item.siteName;
+ const base=api.base.replace(/\.json$/,'');
+ let stopped=false,n=0,serverFailures=0;
+ for(const unit of groups.values()){
+  n++;const item=unit[0],hold=reason=>unit.forEach(x=>held.push({item:x,reason}));
+  if(stopped||!stillHere()){hold('저장 중단 · 아직 요청하지 않음');continue;}
+  progress?.(item,n,groups.size);
+  const arr=fresh.offices?.[item.office],slots=Array.isArray(arr)?arr.map((s,i)=>correct(s,item)?i:-1).filter(i=>i>=0):[];
+  if(slots.length!==1){hold('현장 위치 확인 필요');continue;}
+  const url=base+'/offices/'+encodeURIComponent(item.office)+'/'+slots[0]+'.json';
+  let remote,tag;
+  try{const r=await api.get(url,true);if(r.ok){tag=r.headers.get('etag');remote=await r.json();}}catch{}
+  if(!tag||!correct(remote,item)){hold('최신 현장 정보 확인 실패');stopped=true;continue;}
+  const pending=[],already=[];
+  if(undo){
+   // Match the exact backup snapshot chosen when the run began. Never undo a newer edit or backup.
+   for(const x of unit){
+    const backup=remote.monthlyBriefStyleBackup?.[x.month];
+    if(!backup){const b=x.backup;if((remote.reportSpecialNotesByPeriod?.[b.key]??null)===b.before&&same(remote.managementNoteEdits?.[x.month]??null,b.beforeEdit))already.push(x);else held.push({item:x,reason:'되돌리기 정보 없음 · 최신 문장 확인'});continue;}
+    if(!same(backup,x.backup)){held.push({item:x,reason:'다른 기기에서 되돌리기 정보 변경'});continue;}
+    if((remote.reportSpecialNotesByPeriod?.[backup.key]??null)!==backup.after||!same(remote.managementNoteEdits?.[x.month]??null,backup.afterEdit)){
+     held.push({item:x,reason:'정돈 후 직접 수정한 내용 있음'});continue;
+    }
+    pending.push(x);
+   }
+  }else{
+   for(const x of unit){
+    const matchesBefore=(remote.reportSpecialNotesByPeriod?.[x.key]??null)===x.before&&same(remote.managementNoteEdits?.[x.month]??null,x.beforeEdit);
+    const b=remote.monthlyBriefStyleBackup?.[x.month];
+    const matchesAfter=(remote.reportSpecialNotesByPeriod?.[x.key]??null)===x.after&&same(remote.managementNoteEdits?.[x.month]??null,x.afterEdit);
+    if(matchesAfter&&b&&b.before===x.before&&b.after===x.after&&same(b.beforeEdit,x.beforeEdit)&&same(b.afterEdit,x.afterEdit)){already.push(x);continue;}
+    if(!matchesBefore){held.push({item:x,reason:'다른 기기에서 기존 문장 변경'});continue;}
+    pending.push(x);
+   }
+  }
+  already.forEach(x=>confirmed.push({item:x,remote,unchanged:true}));
+  if(!pending.length)continue;
+  let next;
+  try{
+   if(undo){
+    // The existing restore engine sees just the approved backups. Preserve all other months.
+    const selected=Object.fromEntries(pending.map(x=>[x.month,remote.monthlyBriefStyleBackup[x.month]]));
+    const remaining={...remote.monthlyBriefStyleBackup};for(const x of pending)delete remaining[x.month];
+    next=engine.restore({[item.office]:[{...remote,monthlyBriefStyleBackup:selected}]}).offices[item.office][0];
+    next.monthlyBriefStyleBackup={...remaining,...next.monthlyBriefStyleBackup};
+   }else next=engine.apply({[item.office]:[remote]},pending)[item.office][0];
+  }catch(e){pending.forEach(x=>held.push({item:x,reason:e.message}));continue;}
+  if(!stillHere()){pending.forEach(x=>held.push({item:x,reason:'관리자 연결 변경'}));stopped=true;continue;}
+  if(typeof window!=='undefined'&&window.SiteRecovery)try{await window.SiteRecovery.capture(item.office,remote,next,fields,undo?'월간 정돈 되돌리기':'월간 문장 정돈',stillHere);}catch(e){pending.forEach(x=>held.push({item:x,reason:e.message}));stopped=true;continue;}
+  if(!stillHere()){pending.forEach(x=>held.push({item:x,reason:'관리자 연결 변경'}));stopped=true;continue;}
+  let wr;try{wr=await api.put(url,tag,next);}catch{}
+  if(wr?.status===412){pending.forEach(x=>held.push({item:x,reason:'저장 직전 다른 기기에서 현장 변경'}));continue;}
+  if(wr&&!wr.ok&&wr.status<500){pending.forEach(x=>held.push({item:x,reason:'서버 저장 거절 ('+wr.status+')'}));stopped=true;continue;}
+  let saved;try{const r=await api.get(url,false);if(r.ok){const data=await r.json();if(correct(data,item))saved=data;}}catch{}
+  if(saved&&sameFields(saved,next)){
+   pending.forEach(x=>confirmed.push({item:x,remote:saved,unchanged:false}));serverFailures=0;continue;
+  }
+  if(saved&&sameFields(saved,remote)){
+   pending.forEach(x=>held.push({item:x,reason:'서버 저장 실패 '+(wr?.status||'연결 끊김')+' · 기존 문장 유지 확인'}));
+   if(++serverFailures>=2)stopped=true;continue;
+  }
+  pending.forEach(x=>uncertain.push({item:x,reason:'저장 후 확인 실패 · 최신 정리 다시 불러오기'}));stopped=true;
+ }
+ return {confirmed,held,uncertain,total:[...groups.values()].reduce((s,g)=>s+g.length,0)};
+}
+</script>
 <script id="monthlyImportTargetedEngine">
 // Monthly import: conditional per-site transactions, no root-sized PUT.
 function monthlyImportCanon(v){
@@ -39927,26 +40007,43 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
         if(guestMode||!(await ensureUnlocked()))throw Error('관리자 잠금 해제 후 저장할 수 있습니다.');
         if(editMode||logFormOpen||document.querySelector('.report-site-note-textarea[style*="display: block"]'))throw Error('편집 중인 내용을 먼저 저장하거나 취소해 주세요.');
         if(mfPendingValue())throw Error('미전송 변경을 먼저 저장해 주세요.');
-        const res=await fetch(FIREBASE_DATA_WRITE_URL,{cache:'no-store',headers:{'X-Firebase-ETag':'true'}});
-        if(!res.ok)throw Error('서버 자료를 확인하지 못했습니다.');
-        const fresh=await res.json(),etag=res.headers.get('ETag');if(!etag||!fresh.offices)throw Error('서버 버전을 확인하지 못했습니다.');
-        let count=draft.length;
-        if(undo){const restored=MonthlyBriefCleanup.restore(fresh.offices);count=restored.count;if(!count)throw Error('되돌릴 문장 정돈 내역이 없습니다.');fresh.offices=restored.offices;}
-        else{
-          for(const item of draft){
-            // Keep manual overview notes associated with their exact monthly summary after preview edits.
-            if(Array.isArray(item.afterEdit))item.afterEdit.forEach((entry,i)=>{if(item.beforeEdit[i]?.summaryHash===MonthlyReportExport.signature(item.before||''))entry.summaryHash=MonthlyReportExport.signature(item.after||'');});
-          }
-          fresh.offices=MonthlyBriefCleanup.apply(fresh.offices,draft);
+        const active=window.dashboardPasswordAccess?.identity();
+        if(active?.role!=='admin')throw Error('관리자 연결을 확인해 주세요.');
+        const stillHere=()=>!guestMode&&window.dashboardPasswordAccess?.identity()===active&&!mfPendingValue();
+        const api={base:FIREBASE_DATA_WRITE_URL,
+          get:(url,tag)=>fetch(url,{cache:'no-store',headers:tag?{'X-Firebase-ETag':'true'}:{},signal:AbortSignal.timeout(25000)}),
+          put:(url,tag,value)=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(value),signal:AbortSignal.timeout(25000)})};
+        const res=await api.get(api.base,false);
+        if(!res.ok)throw Error('서버 자료를 확인하지 못했습니다. 문장 정돈 내용은 유지됩니다.');
+        const fresh=await res.json();if(!fresh?.offices)throw Error('서버 현장 정보를 확인하지 못했습니다.');
+        if(!undo)for(const item of draft){
+          if(Array.isArray(item.afterEdit))item.afterEdit.forEach((entry,i)=>{if(item.beforeEdit[i]?.summaryHash===MonthlyReportExport.signature(item.before||''))entry.summaryHash=MonthlyReportExport.signature(item.after||'');});
         }
-        fresh.dataVersion=Date.now()+'-monthly-brief-style';
-        const wr=await fetch(FIREBASE_DATA_WRITE_URL,{method:'PUT',headers:{'Content-Type':'application/json','if-match':etag},body:JSON.stringify(fresh)});
-        if(wr.status===412)throw Error('다른 기기에서 내용이 변경되어 저장하지 않았습니다. 최신 정리를 다시 불러오세요.');
-        if(!wr.ok)throw Error('서버 저장 실패 ('+wr.status+').');
-        allOfficesData=fresh.offices;sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);localDataVersion=fresh.dataVersion;lastSavedStateSnapshot=uxClone(allOfficesData);syncState='ok';
-        try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));renderSyncStatus();}catch(_){}
-        draft=[];preview.replaceChildren();try{renderContactReport();}catch(_){}
-        status.textContent=count+'개 월별 현장 정리 '+(undo?'되돌리기':'문장 정돈')+' 저장 완료. 총괄 특이사항과 현장 월간정리에 반영했습니다.';
+        const result=await monthlyCleanupSaveSites(draft,fresh,undo,api,stillHere,(item,n,total)=>{status.textContent=n+'/'+total+' 현장 · '+item.siteName+' '+(undo?'되돌리기':'저장')+' 및 확인 중…';},MonthlyBriefCleanup);
+        const count=result.confirmed.length;
+        if(!result.total){status.textContent='되돌릴 문장 정돈 내역이 없습니다.';return;}
+        const metadataOk=!result.confirmed.some(r=>!r.unchanged)||await monthlyImportVersion(api,stillHere);
+        let latest=null;if(stillHere())try{const r=await api.get(api.base,false);if(r.ok){const x=await r.json();if(x?.offices)latest=x;}}catch{}
+        if(stillHere()){
+          if(latest){allOfficesData=latest.offices;localDataVersion=latest.dataVersion;changeLog=latest.changeLog;lastSavedStateSnapshot=uxClone(allOfficesData);syncState='ok';}
+          else{
+            for(const {item,remote} of result.confirmed)for(const data of [allOfficesData,lastSavedStateSnapshot]){
+              const found=data?.[item.office]?.find(s=>String(s.id)===item.siteId&&s.name===item.siteName);
+              if(found)for(const field of ['reportSpecialNotesByPeriod','managementNoteEdits','monthlyBriefStyleBackup','monthlyBriefCoverage'])found[field]=uxClone(remote[field]||{});
+            }
+            syncState='bad';mfSyncError='문장 정돈 저장 확인 · 최신 서버 자료 재확인 필요';
+          }
+          sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):(allOfficesData[currentOffice]||[]);
+          try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));renderSyncStatus();renderContactReport();}catch(_){}
+        }
+        if(!undo){const done=new Set(result.confirmed.map(v=>v.item));draft=draft.filter(x=>!done.has(x));draw();}
+        else if(count){draft=[];preview.replaceChildren();}
+        const rest=result.held.length+result.uncertain.length;
+        if(rest){
+          status.textContent='저장 확인 '+count+'건 / 보류 '+result.held.length+'건 / 미확인 '+result.uncertain.length+'건. '+[...result.uncertain,...result.held].slice(0,3).map(r=>r.item.siteName+' '+r.reason).join(' / ')+(metadataOk&&latest?'':' · 최신 동기화 확인 필요');
+          return;
+        }
+        status.textContent=count+'개 월별 현장 정리 '+(undo?'되돌리기':'문장 정돈')+' 저장 확인 완료. 총괄 특이사항과 현장 월간정리에 반영했습니다.'+(metadataOk&&latest?'':' · 최신 동기화 확인을 위해 새로고침하세요.');
       }catch(e){status.textContent=e.message;}finally{lock(false);}
     }
     el('Save').onclick=()=>save(false);el('Undo').onclick=()=>save(true);
