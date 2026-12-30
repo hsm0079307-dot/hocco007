@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html data-review-1210 lang="ko" data-purple-1210="reference">
-<head><style id="desktop-contact-unified-approved-1230">
+<head><style id="sidebar-title-wash-remove-1230">@layer sidebar-title-wash-remove-1230 { @media screen and (min-width:821px){ #sidebar .sidebar-column-v21 > .sidebar-head.sidebar-ref-head{background:transparent!important;background-image:none!important;} } }</style><style id="desktop-contact-unified-approved-1230">
 @layer desktop-contact-unified-approved-1230 {
  .desktop-staff-label1230,.desktop-staff-text1230,.desktop-staff-note1230{display:none!important}
  @media screen and (min-width:821px){
@@ -19526,6 +19526,26 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
   }
   function managementNoteItems(site,month){
     const groups=managementNoteGroups(site);
+    // Index this site's logs only if a note actually references a date, once per model.
+    // Reuse exact source-date labels; no change to evidence or note text.
+    let logsByDate=null;
+    const sourceByDate=new Map();
+    function sourcesFor(dates){
+      if(!dates.length)return '';
+      if(!logsByDate){
+        logsByDate=new Map();
+        const logs=typeof miReportLogs==='function'?miReportLogs(site):(site.logs||[]);
+        for(const log of logs){
+          const date=String(log.date||'').slice(0,10);
+          if(!logsByDate.has(date))logsByDate.set(date,[]);
+          logsByDate.get(date).push(log);
+        }
+      }
+      return dates.map(date=>{
+        if(!sourceByDate.has(date))sourceByDate.set(date,managementNoteSources(site,[date],logsByDate));
+        return sourceByDate.get(date);
+      }).join('\n');
+    }
     const items=period=>{
       const saved=site.reportSpecialNotesByPeriod||{},key='m-'+period;
       const hasSummary=Object.prototype.hasOwnProperty.call(saved,key);
@@ -19551,7 +19571,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
         // Formatting only: no re-summary, synonym replacement, roster-name substitution, or raw-log mixing.
         const text=reportStyleText(line.replace(/^[•▣■□*\-]\s*/,'').trim()).trim();
         if(!text)continue;
-        const sourceText=[period+' 월간 정리',section,evidence,managementNoteSources(site,dates)].filter(Boolean).join('\n');
+        const sourceText=[period+' 월간 정리',section,evidence,sourcesFor(dates)].filter(Boolean).join('\n');
         const prior=out.find(x=>x.text===text);
         if(prior){prior.dates=[...new Set([...prior.dates,...dates])];if(sourceText&&!prior.sourceText.includes(sourceText))prior.sourceText+='\n'+sourceText;continue;}
         out.push({text,month:period,dates,sourceText,sourceKind:'monthly-summary',section});
@@ -19561,10 +19581,11 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
     if(month)return items(month);
     return [...groups].sort((a,b)=>b[0].localeCompare(a[0])).flatMap(([key])=>items(key));
   }
-  function managementNoteSources(site,dates){
-    const logs=typeof miReportLogs==='function'?miReportLogs(site):(site.logs||[]);
+  function managementNoteSources(site,dates,logsByDate=null){
+    if(!dates.length)return '';
+    const logs=logsByDate?null:(typeof miReportLogs==='function'?miReportLogs(site):(site.logs||[]));
     return dates.map(date=>{
-      const matches=logs.filter(l=>String(l.date||'').slice(0,10)===date),seen=new Set();
+      const matches=logsByDate?(logsByDate.get(date)||[]):logs.filter(l=>String(l.date||'').slice(0,10)===date),seen=new Set();
       const details=matches.map(l=>'보고: '+(l.author||'미기재')+(l.contactName||l.owner?' · 접촉: '+(l.contactName||l.owner):'')).filter(t=>{if(seen.has(t))return false;seen.add(t);return true});
       return date+(details.length?' '+(details.length>1?'관련 보고 · ':'')+details.join(' / '):' · 보고자 확인 필요');
     }).join('\n');
@@ -19591,9 +19612,9 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
       try{await bfSaveField(site,'managementNoteEdits',baseline,value);modal.close();onSaved();}catch(err){status.textContent=err.message;b.disabled=false;}
     };load();
   }
-  function managementNotes(site,month){
+  function managementNotes(site,month,items=managementNoteItems(site,month)){
     let prior='';
-    return managementNoteItems(site,month).map(x=>{
+    return items.map(x=>{
       const heading=!month&&x.month!==prior?Number(x.month.slice(5))+'월:\n':'';prior=x.month;
       return heading+'• '+x.text+(x.sourceText?'\n'+x.sourceText:'');
     }).join('\n');
@@ -19643,7 +19664,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
   }
   function managementEvents(site){return managementTimeline(site).rows.filter(e=>e.full).map(e=>({date:e.date,label:e.label}));}
   function managementModel(site,week,noteMonth=''){
-    const ref=managementReference(site),ev=managementEvents(site);
+    const ref=managementReference(site),timeline=managementTimeline(site),ev=timeline.rows.filter(e=>e.full).map(e=>({date:e.date,label:e.label})),noteItems=managementNoteItems(site,noteMonth);
     const range=(start,end)=>ev.filter(e=>e.date>=start&&e.date<=end).map(e=>e.date.slice(5).replace('-','/')+' '+e.label).join('\n');
     return {
       site,region:site.district||'',name:site.name||'',location:site.address||site.location||site.district||'',manager:site.manager||'',
@@ -19651,8 +19672,8 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
       selection:site.contractorSelectionTime??site.selectionTime??ref.selection??'',
       scale:[['구역면적',site.area?site.area+'㎡':''],['연면적',site.totalFloorArea?site.totalFloorArea+'㎡':''],['규모',site.scale],['조합원',site.unionMembers],['신축세대',site.households]].filter(x=>x[1]).map(x=>'• '+x.join(': ')).join('\n'),
       partners:[['신탁',site.trustCompany],['정비',site.managementCompany],['설계',site.designCompany]].filter(x=>x[1]).map(x=>'• '+x.join(': ')).join('\n'),
-      stage:site.progressStage||site.stage||'',schedule:[...managementTimeline(site).rows.map(e=>e.date.slice(2).replaceAll('-','. ')+(scheduleStatusLabel(e)?' ['+scheduleStatusLabel(e)+']':'')+' '+e.label),...managementTimeline(site).plain].join('\n'),
-      thisWeek:range(week.start,week.end),nextWeek:range(week.next,week.nextEnd),notes:managementNotes(site,noteMonth),noteItems:managementNoteItems(site,noteMonth),
+      stage:site.progressStage||site.stage||'',schedule:[...timeline.rows.map(e=>e.date.slice(2).replaceAll('-','. ')+(scheduleStatusLabel(e)?' ['+scheduleStatusLabel(e)+']':'')+' '+e.label),...timeline.plain].join('\n'),
+      thisWeek:range(week.start,week.end),nextWeek:range(week.next,week.nextEnd),notes:managementNotes(site,noteMonth,noteItems),noteItems,
       rivals:managementRivals(site)
     };
   }
@@ -19686,27 +19707,25 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
     const content=document.createElement('div');content.id='managementSheetContent';
     const esc=x=>escapeHtml(String(x??''));
     let entries=managementSites(),page=0,showAllForPrint=false;const pageSize=15,modelCache=new Map();
-    content.innerHTML=`<div class="management-toolbar"><label>사업소 <select id="managementOffice"><option value="">전체</option>${['강서사업소','강남사업소','강북사업소'].map(o=>`<option value="${o}">${o.replace('사업소','')}</option>`).join('')}</select></label><label>검색 <input id="managementSearch" placeholder="현장·담당·협력업체 검색"></label><label>지역 <select id="managementRegion"><option value="">전체</option>${[...new Set(entries.map(r=>r.site.district).filter(Boolean))].sort().map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label><label>특이사항 <select id="managementNoteMonth"><option value="">전체 월</option><option value="__date__">현재 월</option>${[...new Set(entries.flatMap(r=>[...managementNoteGroups(r.site).keys()]))].sort().reverse().map(m=>`<option value="${m}">${m==='__undated__'?'월 미지정':m.slice(2,4)+'년 '+Number(m.slice(5))+'월'}</option>`).join('')}</select></label><label>기준일 <input type="date" id="managementDate"></label><label><input type="checkbox" id="managementSelected"> 선택 현장만</label><span id="managementCount"></span><button type="button" id="managementRefresh">최신 자료 불러오기</button><span id="managementRefreshStatus" role="status"></span><button type="button" id="managementExport">엑셀 저장</button><button type="button" id="managementPrint">인쇄</button></div><div class="management-scroll" tabindex="0" aria-label="전체 현장 관리표"><table class="management-table"><colgroup>${[36,64,98,126,66,82,140,112,95,70,188,145,145,194,154].map(w=>`<col style="width:${w}px">`).join('')}</colgroup><thead></thead><tbody></tbody></table></div>`;
+    content.innerHTML=`<div class="management-toolbar"><label>사업소 <select id="managementOffice"><option value="">전체</option>${['강서사업소','강남사업소','강북사업소'].map(o=>`<option value="${o}">${o.replace('사업소','')}</option>`).join('')}</select></label><label>검색 <input id="managementSearch" placeholder="현장·담당·협력업체 검색"></label><label>지역 <select id="managementRegion"><option value="">전체</option>${[...new Set(entries.map(r=>r.site.district).filter(Boolean))].sort().map(x=>`<option value="${esc(x)}">${esc(x)}</option>`).join('')}</select></label><label>특이사항 <select id="managementNoteMonth"><option value="">전체 월</option><option value="__date__">현재 월</option>${[...new Set(entries.flatMap(r=>[...managementNoteGroups(r.site).keys()]))].sort().reverse().map(m=>`<option value="${m}">${m==='__undated__'?'월 미지정':m.slice(2,4)+'년 '+Number(m.slice(5))+'월'}</option>`).join('')}</select></label><label>기준일 <input type="date" id="managementDate"></label><label><input type="checkbox" id="managementSelected"> 선택 현장만</label><span id="managementCount"></span><button type="button" id="managementRefresh">최신 자료 불러오기</button><span id="managementRefreshStatus" role="status"></span><button type="button" id="managementExport">엑셀 저장</button><button type="button" id="managementPrint">인쇄</button><button type="button" id="managementPrintSummary">요약 인쇄</button></div><div class="management-scroll" tabindex="0" aria-label="전체 현장 관리표"><table class="management-table"><colgroup>${[36,64,98,126,66,82,140,112,95,70,188,145,145,194,154].map(w=>`<col style="width:${w}px">`).join('')}</colgroup><thead></thead><tbody></tbody></table></div>`;
     const modal=uxModal(window.innerWidth<=820?'총괄':'전체 현장표',content);modal.dialog.classList.add('management-sheet-modal');
     const cards=document.createElement('div');cards.className='management-mobile-cards';content.querySelector('.management-scroll').append(cards);
     if(window.innerWidth<=820){
       const toolbar=content.querySelector('.management-toolbar'),more=document.createElement('details');more.className='management-mobile-filter-more';more.innerHTML='<summary>추가 필터 · 내보내기</summary><div class="management-mobile-filter-fields"></div>';
       const fields=more.querySelector('div');for(const id of ['managementRegion','managementDate','managementSelected'])fields.append(content.querySelector('#'+id).closest('label'));
-      for(const id of ['managementExport','managementPrint'])fields.append(content.querySelector('#'+id));toolbar.append(more);
+      for(const id of ['managementExport','managementPrint','managementPrintSummary'])fields.append(content.querySelector('#'+id));toolbar.append(more);
     }
     let visibleRows=[],matchedEntries=[], miniMaps=[], mapObserver=null, mapFrame=0; const mapQueue=new Set();
+    const scheduleMiniMap=fn=>typeof requestIdleCallback==='function'?requestIdleCallback(fn,{timeout:300}):requestAnimationFrame(fn);
+    const cancelMiniMap=id=>{if(!id)return;if(typeof cancelIdleCallback==='function'&&typeof requestIdleCallback==='function')cancelIdleCallback(id);else cancelAnimationFrame(id);};
     const pager=document.createElement('nav');pager.className='management-pages';pager.setAttribute('aria-label','전체 현장표 페이지');content.append(pager);
     const modelFor=(entry,week,month)=>{const key=String(entry.site.id)+'|'+week.start+'|'+month;let cached=modelCache.get(key);if(!cached||cached.site!==entry.site){cached={site:entry.site,row:{...managementModel(entry.site,week,month),office:entry.office}};modelCache.set(key,cached);}return cached.row;};
     const allVisibleRows=()=>{const week=selectedWeek(),month=content.querySelector('#managementNoteMonth').value==='__date__'?dateInput.value.slice(0,7):content.querySelector('#managementNoteMonth').value;return matchedEntries.map(entry=>modelFor(entry,week,month));};
-    function clearMaps(){mapObserver?.disconnect();mapObserver=null;cancelAnimationFrame(mapFrame);mapFrame=0;mapQueue.clear();miniMaps.forEach(m=>{m.overlays.forEach(o=>o.setMap(null));});miniMaps=[];}
+    function clearMaps(){mapObserver?.disconnect();mapObserver=null;cancelMiniMap(mapFrame);mapFrame=0;mapQueue.clear();miniMaps.forEach(m=>{m.overlays.forEach(o=>o.setMap(null));});miniMaps=[];}
     modal.setOnClose?.(clearMaps);
-    function drawLocations(force=false){
-      if(window.innerWidth<=820)return;
-      const ready=typeof kakao!=='undefined'&&kakao.maps?.Map;
-      if(!ready){content.querySelectorAll('[data-management-map]').forEach(n=>{n.textContent='지도를 불러오지 못했습니다.';});return;}
-      const draw=node=>{
-        if(node.dataset.drawn)return;
-        const site=visibleRows.find(r=>String(r.site.id)===node.dataset.managementMap)?.site;if(!site)return;
+    function drawManagementMap(node,site,collection=miniMaps){
+        if(node.dataset.drawn||!site)return;
+        if(typeof kakao==='undefined'||!kakao.maps?.Map){node.textContent='지도를 불러오지 못했습니다.';return;}
         const polygon=(site.polygon||[]).filter(p=>Array.isArray(p)&&p.length>=2&&Number.isFinite(Number(p[0]))&&Number.isFinite(Number(p[1]))).map(p=>[Number(p[0]),Number(p[1])]);
         const lat=Number(site.lat),lng=Number(site.lng);
         if(!polygon.length&&(!site.lat||!site.lng||!Number.isFinite(lat)||!Number.isFinite(lng))){node.textContent='위치 미등록';return;}
@@ -19715,7 +19734,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
           const points=polygon.length>=3?polygon:[[lat,lng]];
           const center=new kakao.maps.LatLng(points[0][0],points[0][1]);
           const mini=new kakao.maps.Map(node,{center,level:5});mini.setDraggable(false);mini.setZoomable(false);
-          const overlays=[];miniMaps.push({map:mini,overlays,node,site});
+          const overlays=[];collection.push({map:mini,overlays,node,site});
           if(polygon.length>=3){
             const path=polygon.map(p=>new kakao.maps.LatLng(p[0],p[1]));
             const shape=new kakao.maps.Polygon({map:mini,path,strokeColor:'#178b77',strokeWeight:2,fillColor:'#4fb89e',fillOpacity:.35});overlays.push(shape);
@@ -19723,7 +19742,12 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
             mini.relayout();mini.setBounds(bounds,8,8,8,8);
           }else{const marker=new kakao.maps.Marker({map:mini,position:center});overlays.push(marker);mini.relayout();mini.setCenter(center);}
         }catch(error){node.textContent='지도를 불러오지 못했습니다.';}
-      };
+    }
+    function drawLocations(force=false){
+      if(window.innerWidth<=820)return;
+      const ready=typeof kakao!=='undefined'&&kakao.maps?.Map;
+      if(!ready){content.querySelectorAll('[data-management-map]').forEach(n=>{n.textContent='지도를 불러오지 못했습니다.';});return;}
+      const draw=node=>drawManagementMap(node,visibleRows.find(r=>String(r.site.id)===node.dataset.managementMap)?.site);
       const nodes=content.querySelectorAll('[data-management-map]');
       if(force){nodes.forEach(draw);return;}
       function drawNext(){
@@ -19732,11 +19756,11 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
         if(!node)return;
         mapQueue.delete(node);
         if(node.isConnected){draw(node);mapObserver?.unobserve(node);}
-        if(mapQueue.size)mapFrame=requestAnimationFrame(drawNext);
+        if(mapQueue.size)mapFrame=scheduleMiniMap(drawNext);
       }
       function queue(node){
         mapQueue.add(node);
-        if(!mapFrame)mapFrame=requestAnimationFrame(drawNext);
+        if(!mapFrame)mapFrame=scheduleMiniMap(drawNext);
       }
       if(typeof IntersectionObserver==='undefined'){nodes.forEach(queue);return;}
       mapObserver=new IntersectionObserver(entries=>{
@@ -19835,25 +19859,42 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
       const printWindow=window.open('','_blank');
       if(!printWindow){alert('인쇄 창이 차단됐습니다. 팝업을 허용한 뒤 다시 눌러 주세요.');return;}
       printWindow.document.write('<!doctype html><meta charset="utf-8"><p>지도와 인쇄 자료를 준비하고 있습니다…</p>');printWindow.document.close();
+      const printMaps=[],mapStage=document.createElement('div');
+      mapStage.style.cssText='position:absolute;left:-20000px;top:0;width:1280px;pointer-events:none;display:flex;flex-wrap:wrap;gap:4px;';
+      document.body.append(mapStage);
       try{
-        showAllForPrint=true;render();
-        const week=selectedWeek(),offices=[...new Set(visibleRows.map(row=>row.office).filter(Boolean))];
+        const printRows=allVisibleRows(),week=selectedWeek(),offices=[...new Set(printRows.map(row=>row.office).filter(Boolean))];
         const office=content.querySelector('#managementOffice').value||(offices.length===1?offices[0]:'');
         const title=office?office.replace(/사업소$/,'')+' 현장표':'전체 현장표';
-        try{drawLocations(true);}catch{} // Map availability must not prevent printing the records.
-        await window.dashboardWaitPrintMaps(content);
+        const originals=new Map(miniMaps.filter(m=>m.node.isConnected).map(m=>[String(m.site.id),m.node]));
+        const mapNodes=new Map();
+        let queued=0;
+        for(const row of printRows){
+          if(printWindow.closed)return;
+          const key=String(row.site.id),prior=originals.get(key);
+          if(prior&&prior.querySelector('img,canvas,svg')){mapNodes.set(key,prior);continue;}
+          if(!row.site.lat&&!row.site.lng&&!(row.site.polygon||[]).length)continue;
+          const node=document.createElement('div');node.className='management-mini-map';
+          node.style.cssText='width:114px;height:96px;position:relative;overflow:hidden;flex:0 0 114px;';
+          mapStage.append(node);mapNodes.set(key,node);
+          try{drawManagementMap(node,row.site,printMaps);}catch{}
+          if(++queued%3===0)await new Promise(resolve=>setTimeout(resolve,0));
+        }
+        await Promise.all([window.dashboardWaitPrintMaps(mapStage),window.dashboardWaitPrintMaps(content)]);
         if(printWindow.closed)return;
         const widths=[3,5,8,8,5,6,9,8,6,5,11,9,9,12,10];
         const makePage=(rows,offset)=>'<table class="management-print-table"><colgroup>'+widths.map(w=>'<col style="width:'+(w/widths.reduce((a,b)=>a+b,0)*100)+'%">').join('')+'</colgroup><thead><tr>'+headers(week).map(h=>'<th scope="col">'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map((row,i)=>'<tr>'+values(row,offset+i).map((value,column)=>{
           const excerpt=String(managementDisplayText(value??'')).replace(/\r\n?/g,'\n').trim();
           let markup='<div class="management-print-text">'+esc(excerpt)+'</div>';
-          if(column===3){const original=[...content.querySelectorAll('[data-management-map]')].find(node=>node.dataset.managementMap===String(row.site.id));markup='<div>'+markup+'</div>'+window.dashboardPrintMap(original);}
+          if(column===2&&row.site.status)markup+='<small>'+esc(row.site.status)+'</small>';
+          if(column===3){const original=mapNodes.get(String(row.site.id));const map=window.dashboardPrintMap(original);markup='<div>'+markup+'</div>'+map;if(!map)markup+='<small>'+esc(original?.textContent?.trim()?'지도 미표시':(row.site.lat||row.site.lng||(row.site.polygon||[]).length?'지도 미표시':'위치 미등록'))+'</small>';}
           return '<td><div class="management-print-cell">'+markup+'</div></td>';
         }).join('')+'</tr>').join('')+'</tbody></table>';
-        window.dashboardPrintReport({title,subtitle:dateInput.value+' · '+week.start.slice(5)+' ~ '+week.end.slice(5),stats:[['현장',visibleRows.length+'곳'],['사업소',office||'전체']],table:makePage(visibleRows,0),targetWindow:printWindow,wide:true,extraCss:'.management-print-table{font-size:9pt}.management-print-table th{font-size:9pt}.management-print-table td{min-height:0;vertical-align:top}.management-print-cell{height:auto;max-height:none;overflow:visible;white-space:normal}.management-print-text{overflow:visible;white-space:pre-wrap;line-height:1.45;word-break:keep-all}header,.stats{break-after:avoid}.management-print-table thead{display:table-header-group}.management-print-table tr{break-inside:avoid}'});
-      }catch(error){console.error('Management print failed',error);alert('인쇄 자료를 만들지 못했습니다. 화면을 다시 연 뒤 시도해 주세요.');}finally{showAllForPrint=false;render();}
+        window.dashboardPrintReport({title,subtitle:dateInput.value+' · '+week.start.slice(5)+' ~ '+week.end.slice(5),stats:onePaperTotals(printRows),table:makePage(printRows,0),targetWindow:printWindow,wide:true,extraCss:'.management-print-table{font-size:9pt}.management-print-table th{font-size:9pt;background:#eef1f4;color:#253949}.management-print-table th,.management-print-table td{border:1px solid #d4dce0}.management-print-table tbody tr:nth-child(even){background:#fbfbfc}header{border-bottom-color:#665277}.management-print-table td{min-height:0;vertical-align:top}.management-print-cell{height:auto;max-height:none;overflow:visible;white-space:normal}.management-print-text{overflow:visible;white-space:pre-wrap;line-height:1.45;word-break:keep-all}header,.stats{break-after:avoid}.management-print-table thead{display:table-header-group}.management-print-table tr{break-inside:avoid}'});
+      }catch(error){console.error('Management print failed',error);alert('인쇄 자료를 만들지 못했습니다. 화면을 다시 연 뒤 시도해 주세요.');}finally{printMaps.forEach(m=>m.overlays.forEach(o=>o.setMap(null)));mapStage.remove();}
     };
-    content.querySelector('#managementPrint').onclick=()=>{
+    content.querySelector('#managementPrint').onclick=printManagementFull;
+    content.querySelector('#managementPrintSummary').onclick=()=>{
       const rows=allVisibleRows(),week=selectedWeek();
       const label=content.querySelector('#managementOffice').value;
       onePaperPopup({title:label?label+' 현장 요약':'전체 현장 요약',subtitle:week.start+' ~ '+week.end,totals:onePaperTotals(rows),body:onePaperManagement(rows,values,week),full:printManagementFull});
