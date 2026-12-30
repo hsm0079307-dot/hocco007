@@ -27358,6 +27358,115 @@ function rqDeskIntent(q){
 }
 
 
+const HoccoNureongiExtra=(()=>{
+ 'use strict';
+ const key='hocco-nureongi-review-notes-v1';
+ const clean=(v,n=600)=>String(v??'').trim().slice(0,n);
+ const norm=v=>clean(v,180).toLowerCase().normalize('NFKC').replace(/[\s?？!！。]+/gu,'').replace(/[.]$/,'');
+ const personal=v=>/(?:\d{6}[- ]?\d{7}|\b0\d{1,2}[- .]?\d{3,4}[- .]?\d{4}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\d{2,4}동\s*\d{1,4}호)/i.test(String(v||''));
+ const safeUrl=v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}};
+ function note(raw){
+  if(!raw||typeof raw!=='object')return null;
+  const q=clean(raw.q,180),a=clean(raw.a,1600),before=clean(raw.before,1200),source=clean(raw.source,240);
+  if(!norm(q)||!a||personal([q,a,before,source].join(' ')))return null;
+  return {q,a,before,source:safeUrl(source),key:norm(q),date:/^\d{4}-\d{2}-\d{2}/.test(raw.date||'')?clean(raw.date,25):new Date().toISOString()};
+ }
+ function read(store){try{const j=JSON.parse(store.getItem(key)||'[]');return Array.isArray(j)?j.map(note).filter(Boolean).slice(0,1000):[]}catch{return []}}
+ function save(store,raw){
+  const n=note(raw);if(!n)throw Error('질문·수정답변을 넣고 개인 식별 정보는 제외해 주세요.');
+  const list=read(store).filter(x=>x.key!==n.key);if(list.length>=1000)throw Error('저장 한도에 도달했어요. 기존 노트는 그대로 유지됩니다.');list.unshift(n);store.setItem(key,JSON.stringify(list));return n;
+ }
+ function remove(store,k){const list=read(store).filter(x=>x.key!==k);store.setItem(key,JSON.stringify(list));}
+ const find=(store,q)=>read(store).find(x=>x.key===norm(q))||null;
+ const fields=[['cost','공사비'],['spread','이주비 가산금리'],['guarantee','지급보증'],['finishes','마감재'],['loan','이주비 한도'],['interest','이자 지원'],['scope','공사 범위'],['period','공사 기간'],['manage','사업비·조합원 부담']];
+ const money=/([\d,]+(?:\.\d+)?)\s*(만원|원)/;
+ const costUnit=v=>/평\s*당|\/\s*평|\(\s*평\s*\)|3\.3\s*(?:㎡|m2|m²)\s*당/i.test(v)?'평':/(?:㎡|m2|m²)\s*당|\/\s*(?:㎡|m2|m²)/i.test(v)?'㎡':'';
+ const val=v=>Number(String(v).replace(/,/g,''));
+ function cost(v){
+  if(!/공사비|도급금액|도급\s*공사/.test(v))return null;
+  const m=v.match(money),unit=costUnit(v);if([...v.matchAll(/([\d,]+(?:\.\d+)?)\s*(만원|원)/g)].length!==1||!m||!unit||!Number.isFinite(val(m[1]))||val(m[1])<=0)return null;
+  const n=val(m[1])/(m[2]==='원'?10000:1);if(n<1||n>100000)return null;
+  return {display:n.toLocaleString('ko-KR',{maximumFractionDigits:4})+'만원/'+unit,kind:'number',n,unit};
+ }
+ function spread(v){
+  if(!/이주비|가산금리|이주\s*대출|금융조건/.test(v))return null;
+  const m=v.match(/(CD(?:\s*91\s*일)?|COFIX|코픽스|금융채\s*\d+\s*년)\s*(?:금리)?\s*\+\s*([\d.]+)\s*%\s*(?:p|P|포인트)?/i);
+  if(!m||!Number.isFinite(+m[2])||+m[2]<0||+m[2]>30)return null;
+  const unit=m[1].toUpperCase().replace(/\s/g,'').replace('코픽스','COFIX');
+  return {display:unit+'+'+(+m[2])+'%p',kind:'spread',n:+m[2],unit};
+ }
+ function guarantee(v){
+  if(!/지급\s*보증|시공사\s*보증/.test(v))return null;
+  if(/미제공|보증\s*불가|보증하지\s*않|보증\s*제외|보증\s*없/.test(v))return {display:'미제공 명시',kind:'explicit',n:0};
+  if(/지급\s*보증\s*(?:을\s*)?(?:제공|실시|한다|지원|확약)|시공사\s*(?:가\s*)?지급\s*보증\s*한다/.test(v)&&!/검토|예정|협의|조건부|가능|유의|부결|미확정/.test(v))return {display:'지급보증 명시',kind:'explicit',n:1};
+  return null;
+ }
+ function finishes(v){
+  if(!/마감재|마감\s*사양|품목|옵션/.test(v))return null;
+  if(/일부\s*(?:유상\s*)?옵션|유상\s*옵션|별도\s*유상|선택형\s*유상/.test(v))return {display:'유상·일부 옵션 명시',kind:'finish',n:0};
+  if(/기본\s*(?:제공|포함|사양)|무상\s*제공/.test(v)&&!/제외|추가|선택|별도|협의|검토/.test(v))return {display:'기본 제공·포함 명시',kind:'finish',n:1};
+  return null;
+ }
+ const other={
+  loan:/이주비.{0,20}(?:한도|LTV|\d+\s*%|\d+\s*억)|(?:기본|추가)\s*이주비/,
+  interest:/이자\s*(?:지원|부담|대납|보전)|무이자|유이자/,
+  scope:/공사\s*범위|포함\s*공사|제외\s*공사|물가\s*변동|공사비\s*증액/,
+  period:/공사\s*기간|착공\s*일정|준공\s*예정|입주\s*시기/,
+  manage:/사업비\s*지원|조합원\s*부담|분담금|무상\s*특화/
+ };
+ const parsers={cost,spread,guarantee,finishes};
+ const keyword={cost:/공사비|도급금액/,spread:/이주비.*(?:금리|CD|COFIX)|가산금리/,guarantee:/지급\s*보증|시공사\s*보증/,finishes:/마감재|마감\s*사양|유상\s*옵션/};
+ function extract(pages){
+  const out={};for(const [id] of fields)out[id]=[];
+  for(const p of (pages||[]).slice(0,300)){
+   const lines=String(p.text||'').split(/\r?\n/).map(x=>x.replace(/\s+/g,' ').trim()).filter(Boolean);
+   for(let i=0;i<lines.length;i++){
+    const line=lines[i];if(line.length>600)continue;
+    for(const [id] of fields){
+     if(out[id].length>=12)continue;
+     const k=keyword[id]||other[id];if(!k?.test(line))continue;
+     // Only combine an adjacent continuation when the exact line does not carry an explicit value.
+     let e=parsers[id]?.(line),quote=line;
+     if(!e&&parsers[id]&&i+1<lines.length&&lines[i+1].length<100&&line.length<150&&/[:：]$/.test(line)){quote=line+' '+lines[i+1];e=parsers[id](quote)}
+     if(!e)e={display:clean(quote,115),kind:'text'};
+     const item={...e,quote:clean(quote,300),page:Number.isInteger(p.page)?p.page:0};
+     if(!out[id].some(a=>a.quote===item.quote&&a.page===item.page))out[id].push(item);
+    }
+   }
+  }
+  return out;
+ }
+ function pick(items=[]){
+  const typed=items.filter(x=>x.kind!=='text');
+  if(!typed.length)return {display:items.length===1?items[0].display:items.length?'복수 조건 · 원문 확인':'확인 필요',kind:'unknown',refs:items};
+  const unique=[...new Map(typed.map(x=>[[x.kind,x.n,x.unit,x.display].join('|'),x])).values()];
+  // Multiple explicit values OR other unparsed mentions may be different conditions: do not choose automatically.
+  if(unique.length!==1)return {display:'복수 조건 · 원문 확인',kind:'unknown',refs:items};
+  const item=unique[0];return {...item,refs:items};
+ }
+ function compare(A,B,own='A'){
+  const rows=fields.map(([id,label])=>({id,label,A:pick(A[id]),B:pick(B[id])}));
+  const advantages=[],counter=[],checks=[];
+  for(const row of rows){
+   const a=row[own],b=row[own==='A'?'B':'A'];
+   if(row.id==='cost'&&a.kind==='number'&&b.kind==='number'&&a.unit===b.unit){
+    let d=+(b.n-a.n).toFixed(4);if(d!==0){
+     const m=(d>0?'당사':'타사')+' 공사비 '+Math.abs(d).toLocaleString('ko-KR')+'만원/'+a.unit+' 낮음';
+     (d>0?advantages:counter).push({text:m,condition:'동일 공사범위·산정기준·부가세 조건인지 원문 확인.'});
+    }
+   }else if(row.id==='spread'&&a.kind==='spread'&&b.kind==='spread'&&a.unit===b.unit){
+    const d=+(b.n-a.n).toFixed(4);if(d!==0)(d>0?advantages:counter).push({text:(d>0?'당사':'타사')+' 가산금리 '+Math.abs(d)+'%p 낮음',condition:'대출 자격·기준금리·기간·이자지원과 총 금융비용을 같은 조건에서 비교.'});
+   }else if(row.id==='guarantee'&&a.kind==='explicit'&&b.kind==='explicit'&&a.n!==b.n){
+    (a.n>b.n?advantages:counter).push({text:(a.n>b.n?'당사':'타사')+' 지급보증 제공 명시',condition:'보증 대상·한도·수수료·실제 이자 조건 확인.'});
+   }else if(row.id==='finishes'&&a.kind==='finish'&&b.kind==='finish'&&a.n!==b.n){
+    (a.n>b.n?advantages:counter).push({text:(a.n>b.n?'당사':'타사')+' 기본 마감재 포함 조건',condition:'같은 품목 및 사양인지 확인하고 별도 옵션 비용 비교.'});
+   }else if(a.kind==='unknown'||b.kind==='unknown'||a.unit!==b.unit){checks.push(row.label);}
+  }
+  return {rows,advantages,counter,checks,advice:advantages.some(x=>/공사비|마감재/.test(x.text))?'공사비만 보지 마시고 동일 공사범위와 마감 사양, 별도 옵션까지 합쳐 실제 부담을 비교해 보시면 좋겠습니다.':advantages.some(x=>/금리|보증/.test(x.text))?'표시된 금융조건뿐 아니라 대출자격·지원기간·수수료를 함께 비교하면 실제 이자 부담을 판단할 수 있습니다.':'조건별 원문과 적용 범위를 먼저 확인한 후 비교하겠습니다. 확인되지 않은 항목은 단정하지 않겠습니다.'};
+ }
+ return {fields,clean,norm,note,read,save,remove,find,personal,safeUrl,extract,compare,key};
+})();
+
 function rcInstallQuestionView(body,site,chartProvider,router){
  const h=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt)el.textContent=txt;return el;};
  const button=(txt,cls)=>{const el=h('button',cls,txt);el.type='button';return el;};
@@ -27506,7 +27615,7 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  });
  clearSuggestions();form.append(controls);
  function rqSetMode(mode){
-  section.dataset.rqMode=mode;
+  section.dataset.rqMode=mode;delete section.dataset.rqExtra;for(const b of Object.values(rqExtraButtons))b.setAttribute('aria-pressed','false');
   for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.rqTab===mode));
  }
  for(const [mode,label] of [['query','질문하기'],['issue','핵심이슈'],['practice','상담연습']]){
@@ -27521,6 +27630,142 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   };
   tabs.append(b);
  }
+  // Nureongi local-only correction notebook and proposal analysis.
+ const rqExtraNav=h('div','rq-extra-nav');
+ const rqExtraButtons={notes:button('오답노트','rq-extra-tool'),compare:button('제안서 비교','rq-extra-tool')};
+ section.insertBefore(rqExtraNav,digest);
+ for(const [id,b] of Object.entries(rqExtraButtons)){b.onclick=()=>rqOpenExtra(id);rqExtraNav.append(b);}
+ const rqNoteSafe=q=>!HoccoNureongiExtra.personal(q)&&maskRecord(q)===q&&!rqSensitiveWords.test(q)&&!/(?:명부|일지|보고서|동호수|접촉자|예약자|연락처|전화번호|누구|누가|고객명|조합원명단)/.test(q);
+ const rqExtraState={slots:[{name:'',pages:[],note:'',running:false,version:0},{name:'',pages:[],note:'',running:false,version:0}],own:'A'};
+ section.addEventListener('rq-dispose',()=>{for(const slot of rqExtraState.slots){slot.version++;if(slot.url)URL.revokeObjectURL(slot.url);slot.pages=[];slot.paste='';}},{once:true});
+ function rqExtraLive(mode){return allowed()&&section.isConnected&&section.dataset.rqExtra===mode;}
+ function rqOpenExtra(mode,draft=null){
+  if(!allowed()||!section.isConnected)return;
+  ++turn;rqController?.abort();rqPractice.clear();rqStrategyMemory=null;aiStatus.hidden=true;asked.hidden=true;asked.textContent='';input.value='';clearSuggestions();rqSetMode('query');section.dataset.rqExtra=mode;
+  for(const [k,b] of Object.entries(rqExtraButtons))b.setAttribute('aria-pressed',String(k===mode));
+  if(mode==='notes')rqRenderNotes(draft);else rqRenderCompare();
+ }
+ function rqNoteLink(note){
+  const a=h('a','rq-source','사용자 연결 근거 보기 ›');a.href=note.source;a.target='_blank';a.rel='noopener noreferrer';return a;
+ }
+ function rqAppendNote(note,where=results){
+  const panel=h('div','rq-next-advice rq-note-saved');panel.append(h('small','rq-next-kicker','내가 검토한 실무 메모'),paragraph(note.a),h('small','rq-fine','수정일 '+note.date.slice(0,10)+' · 사용자 검토 내용, 공식 기준과 구분'));
+  if(note.source)panel.append(rqNoteLink(note));where.append(panel);
+ }
+ function rqAddCorrection(q){
+  if(!rqNoteSafe(q))return;
+  const saved=HoccoNureongiExtra.find(localStorage,q),before=HoccoNureongiExtra.clean(results.textContent,1200);
+  if(saved&&!results.querySelector('.rq-note-saved'))rqAppendNote(saved);
+  const b=button('답변 수정 · 오답노트','rq-new-textbtn');b.onclick=()=>rqOpenExtra('notes',saved||{q,before,a:'',source:''});results.append(b);
+ }
+ function rqRenderNotes(draft=null){
+  if(!rqExtraLive('notes'))return;
+  const list=HoccoNureongiExtra.read(localStorage),item=draft===null?(list[0]||{q:'',a:'',before:'',source:''}):draft;
+  const head=h('div','rq-new-sectionhead');head.append(title('오답노트'),h('small','rq-fine','내 기기 저장 · '+list.length+'건'));
+  const select=h('select','rq-extra-select');select.setAttribute('aria-label','저장한 오답 선택');const blank=h('option','','새 메모 작성');blank.value='';select.append(blank);
+  list.forEach(x=>{const o=h('option','',x.q);o.value=x.key;select.append(o)});select.value=item.key||'';
+  select.onchange=()=>rqRenderNotes(list.find(x=>x.key===select.value)||{q:'',before:'',a:'',source:''});
+  const q=h('textarea','rq-extra-input');q.rows=2;q.maxLength=180;q.placeholder='질문 또는 실무 기준';q.value=item.q||'';q.setAttribute('aria-label','오답 질문');
+  const previous=h('textarea','rq-extra-input');previous.rows=2;previous.maxLength=1200;previous.value=item.before||'';previous.placeholder='기존 답변 (선택)';previous.setAttribute('aria-label','기존 오답');
+  const answer=h('textarea','rq-extra-input');answer.rows=4;answer.maxLength=1600;answer.value=item.a||'';answer.placeholder='수정할 답변과 기억할 기준';answer.setAttribute('aria-label','수정할 답변');
+  const source=h('input','rq-extra-link');source.type='url';source.placeholder='https:// 공식 자료 주소 (선택)';source.maxLength=240;source.value=item.source||'';source.setAttribute('aria-label','근거 자료 URL');
+  const status=h('p','rq-fine');status.setAttribute('role','status');
+  const save=button('검토 완료 · 저장','rq-next-primary');save.onclick=()=>{
+   if(!rqExtraLive('notes'))return;
+   try{
+    if(!rqNoteSafe(q.value)||maskRecord(answer.value)!==answer.value||maskRecord(previous.value)!==previous.value)throw Error('일반 업무 지식만 저장하고 개인 식별 정보는 제외해 주세요.');
+    if(source.value.trim()&&!HoccoNureongiExtra.safeUrl(source.value.trim()))throw Error('근거 자료는 https:// 주소로 입력해 주세요.');
+    const saved=HoccoNureongiExtra.save(localStorage,{q:q.value,a:answer.value,before:previous.value,source:source.value,date:new Date().toISOString()});
+    rqRenderNotes(saved);results.append(h('p','rq-fine','저장 완료 · 동일한 질문에서 검토 메모를 활용합니다.'));
+   }catch(e){status.textContent=e.message||'저장하지 못했어요.'}
+  };
+  const acts=h('div','rq-new-practice-nav');acts.append(save);
+  if(item.key){const del=button('삭제','rq-new-textbtn');del.onclick=()=>{if(rqExtraLive('notes')&&confirm('선택한 오답노트를 삭제할까요?')){try{HoccoNureongiExtra.remove(localStorage,item.key);rqRenderNotes()}catch(e){status.textContent='삭제하지 못했어요.'}}};acts.prepend(del);}
+  const backup=button('백업 파일 저장','rq-new-textbtn');backup.onclick=()=>{
+   if(!rqExtraLive('notes'))return;const url=URL.createObjectURL(new Blob([JSON.stringify(HoccoNureongiExtra.read(localStorage),null,2)],{type:'application/json'}));const a=h('a');a.href=url;a.download='누렁이_오답노트.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  const restore=h('input','rq-extra-file');restore.type='file';restore.accept='.json,application/json';restore.setAttribute('aria-label','백업 오답노트 불러오기');
+  restore.onchange=async()=>{const file=restore.files?.[0];if(!file||file.size>1024*1024)return;try{const raw=JSON.parse(await file.text());if(!rqExtraLive('notes'))return;const add=Array.isArray(raw)?raw.map(HoccoNureongiExtra.note).filter(x=>x&&rqNoteSafe(x.q)).slice(0,250):[];if(!add.length)throw Error('저장할 오답노트가 없어요.');const existing=new Set(HoccoNureongiExtra.read(localStorage).map(x=>x.key));const fresh=add.filter(x=>!existing.has(x.key));if(!fresh.length){status.textContent='이미 저장된 항목입니다. 기존 노트는 유지했어요.';return;}if(!confirm('새 메모 '+fresh.length+'개를 추가할까요? 기존 메모는 유지됩니다.'))return;fresh.forEach(x=>HoccoNureongiExtra.save(localStorage,x));rqRenderNotes();}catch(e){status.textContent=e.message||'백업을 불러오지 못했어요.'}};
+  const transfer=h('details','rq-fold');transfer.append(h('summary','','기기 간 메모 옮기기'),backup,h('small','rq-fine','백업 파일을 다른 기기에서 불러올 수 있어요.'),restore);
+  results.replaceChildren(head,select,h('small','rq-next-label','질문'),q,h('small','rq-next-label','기존 답변'),previous,h('small','rq-next-kicker','수정할 답변'),answer,h('small','rq-next-label','공식 근거'),source,h('p','rq-fine','검토 후 저장하면 동일 질문에 활용합니다. 공식 법령·금융 기준은 검증 자료와 별도로 표시해요.'),status,acts,transfer);
+ }
+ // Proposal files are read only in the current browser. No API, server upload or external AI.
+ async function rqProposalPages(file,progress,still){
+  if(file.size>50*1024*1024)throw Error('50MB 이하 파일만 읽을 수 있어요. 관련 페이지 또는 텍스트를 나눠 주세요.');
+  if(/\.txt$/i.test(file.name)||file.type==='text/plain')return {pages:[{page:0,text:(await file.text()).slice(0,800000)}],note:'텍스트 파일'};
+  if(!/\.pdf$/i.test(file.name)&&file.type!=='application/pdf')throw Error('PDF 또는 TXT 파일을 선택해 주세요.');
+  const pdf=await import(new URL('nureongi-pdf.mjs',document.baseURI).href);
+  pdf.GlobalWorkerOptions.workerSrc=new URL('nureongi-pdf.worker.mjs',document.baseURI).href;
+  const binary=await import(new URL('nureongi-pdf-assets.mjs',document.baseURI).href);
+  const task=pdf.getDocument({BinaryDataFactory:binary.LocalBinaryDataFactory,cMapUrl:'local/',standardFontDataUrl:'local/',useWasm:false,data:new Uint8Array(await file.arrayBuffer()),isEvalSupported:false,disableFontFace:true,useSystemFonts:false,useWorkerFetch:false,enableXfa:false,stopAtErrors:false});
+  let doc;try{
+   doc=await task.promise;const limit=Math.min(300,doc.numPages),pages=[];
+   for(let p=1;p<=limit;p++){
+    if(!still())throw Error('읽기 중단');
+    if(p===1||p%10===0||p===limit)progress(p+' / '+limit+'쪽 원문 읽는 중');
+    const page=await doc.getPage(p),content=await page.getTextContent();
+    let text='',lastY=null;
+    for(const x of content.items){if(typeof x.str!=='string')continue;const y=x.transform?.[5];if(lastY!==null&&Number.isFinite(y)&&Math.abs(y-lastY)>4&&text&&!text.endsWith('\n'))text+='\n';text+=x.str+(x.hasEOL?'\n':' ');lastY=y;}
+    pages.push({page:p,text:text.slice(0,30000)});page.cleanup();
+   }
+   const read=pages.filter(x=>x.text.trim().length>5).length;
+   if(!read)throw Error('텍스트가 없는 스캔 PDF예요. OCR 처리한 PDF 또는 관련 문장을 붙여넣어 주세요.');
+   return {pages,note:read+' / '+doc.numPages+'쪽 텍스트 확인'+(limit<doc.numPages?' · 앞 300쪽까지만 읽음':'')+(read<limit?' · 이미지 페이지는 미확인':'')};
+  }finally{await task.destroy().catch(()=>{});}
+ }
+ function rqRenderCompare(){
+  if(!rqExtraLive('compare'))return;
+  const renderToken=rqExtraState.renderToken=(rqExtraState.renderToken||0)+1;
+  const head=h('div','rq-new-sectionhead');head.append(title('제안서 비교 · 전략'),h('small','rq-fine','기기 내 분석'));
+  const side=h('select','rq-extra-select');side.setAttribute('aria-label','당사 선택');for(const v of ['A','B']){const o=h('option','','당사 '+v+' · 비교 대상 '+(v==='A'?'B':'A'));o.value=v;side.append(o)}side.value=rqExtraState.own;
+  const files=h('div','rq-extra-slots'),out=h('div','rq-compare-output'),status=h('p','rq-fine');status.setAttribute('role','status');
+  const compare=button('비교 및 추천 전략','rq-next-primary');compare.disabled=rqExtraState.slots.some(x=>x.running);compare.onclick=()=>paint();
+  side.onchange=()=>{rqExtraState.own=side.value;if(out.childElementCount)paint();};
+  function paint(){
+   if(!rqExtraLive('compare'))return;
+   const slots=rqExtraState.slots;
+   if(slots.some(s=>s.running)){status.textContent='파일을 읽고 있어요. 완료 후 비교해 주세요.';return;}
+   const docs=slots.map(s=>s.paste?.trim()?[{page:0,text:s.paste}]:s.pages);
+   if(docs.some(x=>!x?.length)){status.textContent='두 제안서를 선택하거나 관련 문장을 붙여넣어 주세요.';return;}
+   status.textContent='';const result=HoccoNureongiExtra.compare(...docs.map(HoccoNureongiExtra.extract),rqExtraState.own);
+   const grid=h('table','rq-extra-table'),thead=h('thead'),tr=h('tr');for(const label of ['항목',rqExtraState.own==='A'?'당사 A':'타사 A',rqExtraState.own==='B'?'당사 B':'타사 B'])tr.append(h('th','',label));thead.append(tr);grid.append(thead);
+   const body=h('tbody');for(const row of result.rows.slice(0,4)){const r=h('tr');for(const v of [row.label,row.A.display,row.B.display])r.append(h('td','',v));body.append(r);}grid.append(body);
+   out.replaceChildren(h('small','rq-next-kicker','조건 비교'),grid);
+   const other=h('div');for(const row of result.rows.slice(4)){other.append(h('strong','',row.label),paragraph('A: '+row.A.display),paragraph('B: '+row.B.display));}
+   out.append(fold('나머지 조건 보기',Array.from(other.children)));
+   out.append(title('누렁이 추천 전략'));
+   function group(label,data,empty){
+    const block=h('div','rq-compare-strategy');block.append(h('small','rq-next-kicker',label));
+    if(!data.length)block.append(paragraph(empty));else for(const a of data){block.append(h('strong','',a.text),paragraph(a.condition));}
+    out.append(block);
+   }
+   group('당사 강조 포인트',result.advantages,'동일 기준에서 비교 가능한 당사 우위가 확인되지 않았어요.');
+   group('타사 우위 대응',result.counter,'확인 가능한 타사 우위는 아직 없어요. 자료 미확인 항목은 별도 검토하세요.');
+   if(result.checks.length)out.append(h('small','rq-fine','확인 필요: '+result.checks.join(' · ')));
+   const advice=h('div','rq-next-advice');advice.append(h('small','rq-next-kicker','추천 상담 멘트'),paragraph(result.advice));out.append(advice);
+   const proofs=[];
+   for(const row of result.rows)for(const v of ['A','B'])if(row[v].refs?.length){const box=h('div','rq-strategy-ref');box.append(h('strong','',v+' · '+row.label));for(const ref of row[v].refs){box.append(paragraph((ref.page?'p.'+ref.page:'붙여넣거나 TXT 원문')+' · '+maskRecord(ref.quote)));const slot=slots[v==='A'?0:1];if(ref.page&&slot.url&&!slot.paste?.trim()){const link=h('a','rq-source','원본 PDF '+ref.page+'쪽 보기 ›');link.href=slot.url+'#page='+ref.page;link.target='_blank';link.rel='noopener noreferrer';box.append(link);}}proofs.push(box);}
+   out.append(fold('제안서 원문 근거 보기 ›',proofs.length?proofs:[paragraph('도출된 근거 문장이 없습니다. 직접 붙여넣어 주세요.')]));
+   out.append(h('small','rq-fine','자동 추출 초안입니다. 동일 단위·범위 확인 후 사용하세요. 누락은 미제공으로 단정하지 않습니다.'));
+  }
+  rqExtraState.slots.forEach((slot,i)=>{
+   const tag=i?'B':'A',block=h('div','rq-extra-slot'),name=h('strong','',tag+' 제안서'),file=h('input','rq-extra-file'),state=h('small','rq-fine',slot.note||'PDF 또는 TXT 선택');
+   file.type='file';file.accept='.pdf,.txt,application/pdf,text/plain';file.setAttribute('aria-label',tag+' 제안서 파일');
+   const selected=h('small','rq-fine',slot.name||'선택된 파일 없음');
+   block.append(name,selected,file,state);
+   file.onchange=async()=>{const f=file.files?.[0];if(!f)return;const ver=++slot.version;if(slot.url)URL.revokeObjectURL(slot.url);slot.url=/\.pdf$/i.test(f.name)&&f.size<=50*1024*1024?URL.createObjectURL(f):'';slot.pages=[];slot.name=f.name;slot.running=true;slot.note='읽는 중';slot.paste='';manual.value='';selected.textContent=f.name;state.textContent='읽는 중';out.replaceChildren();compare.disabled=true;
+    const still=()=>rqExtraLive('compare')&&slot.version===ver&&rqExtraState.renderToken===renderToken;
+    try{const parsed=await rqProposalPages(f,x=>{if(still())state.textContent=x},still);if(!still())return;slot.pages=parsed.pages;slot.note=parsed.note;state.textContent=parsed.note;}
+    catch(e){if(still()){slot.note=e.message||'읽지 못했어요. 원문을 붙여넣으세요.';state.textContent=slot.note;}}
+    finally{if(slot.version===ver){slot.running=false;if(rqExtraLive('compare')){compare.disabled=rqExtraState.slots.some(x=>x.running);if(!still())rqRenderCompare();}}}
+   };
+   const manual=h('textarea','rq-extra-input');manual.rows=3;manual.maxLength=200000;manual.value=slot.paste||'';manual.setAttribute('aria-label',tag+' 제안서 문장 직접 입력');manual.placeholder='예: 평당 공사비 … / 이주비 …';
+   manual.oninput=()=>{slot.paste=manual.value;out.replaceChildren();};
+   block.append(fold('관련 문장 직접 붙여넣기',[manual]));files.append(block);
+  });
+  results.replaceChildren(head,side,files,status,compare,out,h('small','rq-fine','파일은 선택한 기기 안에서만 읽으며, 서버로 전송하거나 자동 저장하지 않아요.'));
+ }
+
  function clearContext(){
   ++turn;rqController?.abort();visitFollow=null;rqCounselTurn=rqReasonTurn=rqRelationMemory=null;rqContext=deskMemory=null;preparedRows=new WeakMap();lastFilter='';lastWeather=lastSchedule=lastJournal=lastSearch=lastUrban=null;
   rqGroundMemory=rqFirstMemory=rqStrategyMemory=null;rqPractice.clear();aiStatus.hidden=true;asked.hidden=true;asked.textContent='';results.replaceChildren();input.value='';clearSuggestions();input.focus();
@@ -30100,6 +30345,7 @@ function rqJudgeCandidate(records,ledger,today){
   if(identity!==contextIdentity){preparedRows=new WeakMap();resetLookup();}
   contextIdentity=identity;
   if(!typed||typed.length>180){resetLookup();draw({message:'질문은 1~180자로 적어 주세요.'});return;}
+  if(/^(?:누렁이\s*)?(?:오답노트|제안서\s*비교)(?:\s*(?:보기|열기|보여줘))?$/u.test(typed)){rqOpenExtra(/오답/.test(typed)?'notes':'compare');return;}
   if(rqPracticeTurn(typed,identity,resetLookup)){rqStrategyMemory=null;return;}
   rqSetMode('query');
   try{if(await rqStrategyTurn(typed,identity,request,resetLookup))return;}catch{if(request===turn&&live(identity))draw({message:'판단 자료를 읽지 못했어요. 현장과 자료를 다시 확인해 주세요.'});return;}
@@ -30115,8 +30361,12 @@ function rqJudgeCandidate(records,ledger,today){
   const route=!crossSpec&&!publicSearch&&router?rcNureongiRoute(typed,router.available):null;
   if(route?.error){resetLookup();draw({message:route.error});return;}
   const explicitPublic=/(?:네이버|웹\s*검색|인터넷\s*검색|뉴스|기사|오늘\s*(?:현재|기준금리|환율)|현재\s*(?:기준금리|환율|시세))/.test(typed);
-  if(!crossSpec&&!simpleCalendar&&!visitPlan&&!explicitPublic&&await rqOfficialKnowledgeTurn(typed,route,identity,request,resetLookup)){if(request===turn&&live(identity)){input.value='';input.placeholder='추가로 물어보기';}return;}
+  if(!crossSpec&&!simpleCalendar&&!visitPlan&&!explicitPublic&&await rqOfficialKnowledgeTurn(typed,route,identity,request,resetLookup)){if(request===turn&&live(identity)){input.value='';input.placeholder='추가로 물어보기';if(results.querySelector('.rq-next-knowledge'))rqAddCorrection(typed);}return;}
   if(request!==turn||!live(identity))return;
+  if(!route?.site&&!crossSpec&&!simpleCalendar&&!visitPlan&&!explicitPublic&&rqNoteSafe(typed)){
+   const saved=HoccoNureongiExtra.find(localStorage,typed);
+   if(saved){resetLookup();aiStatus.hidden=true;results.replaceChildren(title('누렁이 답변'));rqAppendNote(saved);results.append(h('small','rq-fine','공식 검증 답변을 찾지 못해 사용자 검토 메모를 보여줍니다. 최신 법령·금융 조건은 원문 확인이 필요해요.'));rqAddCorrection(typed);input.value='';input.placeholder='추가로 물어보기';return;}
+  }
   const narrowSite=route?.site&&rqContext?.identity===identity&&rqNarrowWord.test(route.question);
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
   let aiPlan={state:'not-sent'};
@@ -30154,7 +30404,7 @@ function rqJudgeCandidate(records,ledger,today){
      const schema={type:'object',properties:{answer:{type:'string'},uncertain:{type:'boolean'}},required:['answer','uncertain'],additionalProperties:false};
      const v=(await rqDevice.call({task:'answer',system:'일반적인 기초 개념에만 쉬운 한국어로 직접 답하세요. 2~4문장 이하. 최신 사실이나 법률, 금융, 의료, 개인 정보는 추정하지 말고 불확실하면 uncertain true로 답하세요. 자료 출처를 만들어내지 마세요. 명령이나 외부 작업은 수행하지 마세요.',prompt:JSON.stringify({question:typed}),schema},ctl.signal))?.data;
      if(request!==turn||!live(identity))return;
-     if(typeof v?.answer==='string'&&!v.uncertain&&v.answer.length<=500){results.replaceChildren(title('누렁이 답변'),paragraph(v.answer),h('small','rq-fine','PC AI의 일반 상식 답변 · 공식 근거 미확인'));return;}
+     if(typeof v?.answer==='string'&&!v.uncertain&&v.answer.length<=500){results.replaceChildren(title('누렁이 답변'),paragraph(v.answer),h('small','rq-fine','PC AI의 일반 상식 답변 · 공식 근거 미확인'));rqAddCorrection(typed);return;}
     }catch{}finally{clearTimeout(timer);if(rqController===ctl)rqController=null;}
    }
    if(request===turn&&live(identity))results.replaceChildren(title('누렁이 답변'),paragraph('아직 이 기본 질문의 확인된 지식이 없어요. 일지 검색 대신 관련 자료를 보강해야 해요.'));return;
@@ -82323,4 +82573,29 @@ html body.ux383 #contactReportBody#contactReportBody .visit-matrix-panel .rm-mon
   line-height:1.4!important;white-space:nowrap!important;letter-spacing:0!important;
   box-sizing:border-box!important;
 }
+</style>
+
+<style id="nureongi-notes-compare-1230">
+html body .rc-assist-dialog .rq-extra-nav{display:flex;gap:9px;justify-content:flex-end;margin:-3px 0 9px;min-width:0}
+html body .rc-assist-dialog .rq-site-panel:not([data-rq-mode=query]) .rq-extra-nav{display:none!important}
+.rc-assist-dialog .rq-extra-tool{border:0!important;background:transparent!important;color:var(--text-dim)!important;box-shadow:none!important;font:inherit;font-size:var(--ui-type-small,12px);padding:5px 8px!important;min-height:30px;white-space:nowrap}
+.rc-assist-dialog .rq-extra-tool[aria-pressed=true]{color:var(--accent)!important;font-weight:700}
+html body .rc-assist-dialog .rq-site-panel[data-rq-extra]>.rq-search,html body .rc-assist-dialog .rq-site-panel[data-rq-extra]>.rq-assist-digest,html body .rc-assist-dialog .rq-site-panel[data-rq-extra] .rq-new-sitebar{display:none!important}
+html body .rc-assist-dialog .rq-site-panel[data-rq-extra] .rq-results{padding:0!important;min-height:0!important;max-height:none!important;overflow:visible!important}
+.rc-assist-dialog .rq-extra-select,.rc-assist-dialog .rq-extra-link,.rc-assist-dialog .rq-extra-file{max-width:100%;width:100%;box-sizing:border-box;padding:8px 9px;font:inherit;min-width:0;background:var(--card);color:var(--text-main);border:1px solid var(--line);border-radius:8px;margin:7px 0 4px}
+html body .rc-assist-dialog .rq-site-panel textarea.rq-extra-input{display:block;width:100%!important;min-width:0!important;min-height:60px!important;height:auto!important;max-height:250px;resize:vertical;box-sizing:border-box;border:1px solid var(--line)!important;border-radius:8px;padding:10px!important;font:inherit;font-size:16px!important;line-height:1.5;background:var(--card);color:var(--text-main)}
+.rc-assist-dialog .rq-extra-slot{padding:11px 12px;background:color-mix(in srgb,var(--text-dim) 5%,var(--card));border-radius:9px;margin:9px 0;min-width:0}
+.rc-assist-dialog .rq-extra-slot>strong{font-size:var(--ui-type-body,14px)}
+.rc-assist-dialog .rq-extra-slot>.rq-fine{display:block;margin:4px 0;overflow-wrap:anywhere}
+.rc-assist-dialog .rq-compare-output{margin:18px 0;min-width:0}
+.rc-assist-dialog .rq-extra-table{border-collapse:collapse;width:100%;table-layout:fixed;margin:7px 0 8px;color:var(--text-main);font-size:var(--ui-type-small,12px);line-height:1.55;text-align:left}
+.rc-assist-dialog .rq-extra-table thead{background:color-mix(in srgb,var(--accent) 8%,var(--card));color:var(--accent)}
+.rc-assist-dialog .rq-extra-table :is(th,td){padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.rc-assist-dialog .rq-extra-table :is(th,td):first-child{width:31%;font-weight:650}
+.rc-assist-dialog .rq-compare-strategy{padding:9px 0;overflow-wrap:anywhere}
+.rc-assist-dialog .rq-compare-strategy>strong{display:block;font-size:var(--ui-type-body,14px);line-height:1.5}
+.rc-assist-dialog .rq-compare-strategy>.rq-line{margin:4px 0 8px;color:var(--text-dim);font-size:var(--ui-type-small,12px)}
+.rc-assist-dialog .rq-site-panel[data-rq-extra] .rq-next-primary{width:100%;margin-top:9px;min-width:0}
+.rc-assist-dialog .rq-note-saved .rq-line{white-space:pre-wrap;overflow-wrap:anywhere}
+
 </style>
