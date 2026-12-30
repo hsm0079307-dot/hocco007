@@ -2297,8 +2297,11 @@ window.SharedLoginGuard={async request(send,role,password){const id=role+'\u0000
 #detailBody .rc-app .rc-ai-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px}
 #detailBody .rc-app .rc-ai-panel p,#detailBody .rc-app .rc-ai-panel li{font-size:11px!important;line-height:1.65!important;margin:7px 0!important;color:var(--rc-ink)}
 #detailBody .rc-app .rc-ai-panel button{font-size:11px!important;line-height:18px!important;min-height:28px!important;height:28px!important;padding:4px 8px!important;border:1px solid var(--rc-line);border-radius:6px;background:var(--rc-card);color:var(--rc-ink)}
-#detailBody .rc-app .rc-ai-panel .rc-ai-sheet{padding:0;border:1px solid var(--rc-line);border-radius:8px;overflow:hidden;background:white;margin:9px 0}
-#detailBody .rc-app .rc-ai-panel .rc-ai-sheet svg.rc-sheet{width:100%!important;height:auto!important;max-width:100%!important;border-radius:0!important;box-shadow:none!important}
+#detailBody .rc-app .rc-ai-panel .rc-ai-sheet{padding:0;border:1px solid var(--rc-line);border-radius:8px;overflow:auto;max-height:66vh;background:white;margin:5px 0 9px;overscroll-behavior:contain}
+#detailBody .rc-app .rc-ai-panel .rc-ai-sheet svg.rc-sheet{display:block;width:100%;height:auto!important;max-width:none!important;margin:0 auto;border-radius:0!important;box-shadow:none!important}
+#detailBody .rc-app .rc-ai-zoom{display:flex;align-items:center;justify-content:flex-end;gap:7px;padding:2px 0;font-size:11px;color:var(--rc-ink)}
+#detailBody .rc-app .rc-ai-zoom button{padding:3px 8px!important;min-height:26px!important;min-width:26px;border:1px solid var(--rc-line);background:transparent;border-radius:5px;font-size:12px!important;line-height:1.2}
+#detailBody .rc-app .rc-ai-zoom output{min-width:40px;text-align:center;font-variant-numeric:tabular-nums}
 #detailBody .rc-app .rc-ai-evidence{font-size:11px;line-height:1.6;border-top:1px solid var(--rc-line);padding:7px 0}
 #detailBody .rc-app .rc-ai-evidence summary{cursor:pointer;font-size:11px!important}
 #detailBody .rc-app .rc-ai-evidence article{padding:8px 0;border-bottom:1px solid var(--rc-line);font-size:11px}
@@ -23218,6 +23221,7 @@ function rcEvidenceDraft(site,existing,scope,scan){
  data.nodes=[...result,...data.nodes.filter(n=>!seenIds.has(n.id))];
  // A preview is never a save. Manual coordinates are retained for cards that were already deliberately positioned.
  data.groupColumnOverrides={};data.groupColumns={};data.compactCards=false;
+ data.cardWidthLimit=128;data.cardHeightLimit=52;data.globalCellHeight=52;data.columnGap=24;data.sectionGap=40;
  const existingManual=(existing?.nodes||[]).some(n=>n.manualPosition||n.kind==='title');
  const counts=Object.fromEntries(['owner','committee','agency'].map(k=>[k,data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&n.category===k).length]));
  if(!existingManual&&cats.length===3&&counts.owner>=8&&counts.committee>0&&counts.agency>0){
@@ -23247,12 +23251,29 @@ function rcEvidenceDraft(site,existing,scope,scan){
  if(existingManual){
   // Preserve original manually placed cards, including user titles, and find free positions for new cards.
   for(const n of data.nodes){const previous=old.get(n.id);if(previous?.manualPosition||previous?.kind==='title'){for(const key of ['x','y','w','h','fontSize','manualPosition'])if(previous[key]!==undefined)n[key]=previous[key];}}
+  // Only the cloned draft is resized; titles and saved source positions are unchanged.
+  for(const n of data.nodes)if(!n.hidden&&n.kind==='person'){n.w=Math.min(n.w,128);n.h=Math.min(n.h,52);}
   const occupied=data.nodes.filter(n=>!n.hidden&&old.get(n.id)?.manualPosition);
   for(const n of data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&!old.get(n.id)?.manualPosition)){if(occupied.some(o=>rcOverlaps(o,n,3))){const original=n.hidden;n.hidden=true;rcFindSpace(data,n);n.hidden=original;}occupied.push(n);}
  }
  data.aiReview={at:new Date().toISOString(),reports:scope.reportCount,characters:scope.characters,requests:0,findings:proposals.length,relations:data.relations.length,rejectedCount:0,notFound:[]};
  rcValidate(data);
  return {data,proposals,relationProposals:data.relations.filter(r=>!r.manual),coverage:data.aiReview};
+}
+function rcDraftZoomBind(panel){
+ const box=panel.querySelector('.rc-ai-sheet'),svg=box?.querySelector('svg'),label=panel.querySelector('[data-rc-draft-scale]');
+ if(!svg||!label)return;
+ const dims=svg.getAttribute('viewBox').split(/\s+/).map(Number),w=dims[2],h=dims[3];
+ if(!(w>0&&h>0))return;
+ let scale=1,fitMode=true;
+ const fit=()=>Math.min(1,Math.max(.05,Math.min((box.clientWidth-4)/w,((window.innerHeight||800)*.64)/h)));
+ const render=()=>{if(fitMode)scale=fit();svg.style.setProperty('width',Math.round(w*scale)+'px','important');label.textContent=Math.round(scale*100)+'%';};
+ const adjust=delta=>{fitMode=false;scale=Math.max(.10,Math.min(2,scale+delta));render();};
+ panel.querySelector('[data-rc-draft-fit]').onclick=()=>{fitMode=true;render();box.scrollTop=0;box.scrollLeft=0;};
+ panel.querySelector('[data-rc-draft-minus]').onclick=()=>adjust(-.10);
+ panel.querySelector('[data-rc-draft-plus]').onclick=()=>adjust(.10);
+ render();requestAnimationFrame(()=>{if(fitMode&&box.isConnected)render();});
+ if(typeof ResizeObserver==='function'){const observer=new ResizeObserver(()=>{if(!box.isConnected)observer.disconnect();else if(fitMode)render();});observer.observe(panel);}
 }
 async function rcEvidenceAnalyze(site,existing,{signal,onProgress=()=>{}}={}){
  if(!rcAdmin())throw Error('관리자로 입장한 뒤 초안을 만들어 주세요.');
@@ -32300,7 +32321,8 @@ function renderRelationshipChart(site,free=false){
       const result=await rcEvidenceAnalyze(site,rcClone(data),{signal:controller.signal,onProgress:message=>{aiPanel.querySelector('[data-rc-ai-progress]').textContent=message;status.textContent=message;}});
       if(!root.isConnected&&root.isConnected!==undefined)return;aiPreview=result;
       const c=result.coverage,e=escapeHtml;
-      aiPanel.innerHTML='<div class="rc-ai-head"><strong>계보도 초안</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>보고서 '+c.reports+'건 · '+c.findings+'개 후보 · 연결 '+c.relations+'건</p>'+(c.rejectedCount?'<p class="rc-ai-warning">근거 확인이 필요한 '+c.rejectedCount+'개 항목은 제외했습니다. 기존 주요인물은 유지했습니다.</p>':'')+'<div class="rc-ai-sheet">'+rcSvg(site,result.data)+'</div><details class="rc-ai-evidence"><summary>선정 근거 '+result.proposals.length+'건 확인</summary>'+result.proposals.map(p=>'<article><b>'+e(p.name)+' · '+e(p.kind)+'</b><p>'+e(p.reason)+'</p>'+p.quotes.map(q=>'<blockquote>'+e(q.text)+'</blockquote><small>'+e([q.date,q.source].filter(Boolean).join(' · '))+'</small>').join('')+'</article>').join('')+'</details>'+rcAIRelationEvidence(result, data)+(c.notFound.length?'<details class="rc-ai-evidence"><summary>확인되지 않은 내용</summary><ul>'+c.notFound.map(t=>'<li>'+e(t)+'</li>').join('')+'</ul></details>':'')+'<p>실제 연결은 표시하고 예정은 메모로 구분했습니다. 적용 전에는 기존 계보도가 변경되지 않습니다.</p><div class="rc-ai-apply-row"><button type="button" data-rc-ai-apply>이 초안 적용</button><button type="button" data-rc-ai-dismiss>기존 내용 유지</button></div>';
+      aiPanel.innerHTML='<div class="rc-ai-head"><strong>계보도 초안</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>보고서 '+c.reports+'건 · '+c.findings+'개 후보 · 연결 '+c.relations+'건</p>'+(c.rejectedCount?'<p class="rc-ai-warning">근거 확인이 필요한 '+c.rejectedCount+'개 항목은 제외했습니다. 기존 주요인물은 유지했습니다.</p>':'')+'<div class="rc-ai-zoom" aria-label="초안 보기 크기"><button type="button" data-rc-draft-fit>한눈에</button><button type="button" data-rc-draft-minus aria-label="축소">−</button><output data-rc-draft-scale>100%</output><button type="button" data-rc-draft-plus aria-label="확대">+</button></div><div class="rc-ai-sheet">'+rcSvg(site,result.data)+'</div><details class="rc-ai-evidence"><summary>선정 근거 '+result.proposals.length+'건 확인</summary>'+result.proposals.map(p=>'<article><b>'+e(p.name)+' · '+e(p.kind)+'</b><p>'+e(p.reason)+'</p>'+p.quotes.map(q=>'<blockquote>'+e(q.text)+'</blockquote><small>'+e([q.date,q.source].filter(Boolean).join(' · '))+'</small>').join('')+'</article>').join('')+'</details>'+rcAIRelationEvidence(result, data)+(c.notFound.length?'<details class="rc-ai-evidence"><summary>확인되지 않은 내용</summary><ul>'+c.notFound.map(t=>'<li>'+e(t)+'</li>').join('')+'</ul></details>':'')+'<p>실제 연결은 표시하고 예정은 메모로 구분했습니다. 적용 전에는 기존 계보도가 변경되지 않습니다.</p><div class="rc-ai-apply-row"><button type="button" data-rc-ai-apply>이 초안 적용</button><button type="button" data-rc-ai-dismiss>기존 내용 유지</button></div>';
+      rcDraftZoomBind(aiPanel);
       status.textContent='초안이 준비되었습니다. 확인 후 적용하세요.';
     }catch(error){aiPreview=null;aiPanel.innerHTML='<div class="rc-ai-head"><strong>AI 미리 만들기</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>'+escapeHtml(error.name==='AbortError'?'분석 중단을 요청했습니다. 기존 계보도는 변경하지 않았습니다.':error.message)+'</p>';status.textContent='AI 초안을 적용하지 않았습니다. 기존 내용은 유지됩니다.';}
     finally{busy=false;aiController=null;controls.forEach(([el,disabled])=>el.disabled=disabled);buttons();}
