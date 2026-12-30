@@ -90,13 +90,15 @@
 }</style><style id="contact-trend-unified-approved-1230">@layer trend-unified-approved-1230 {
 @media screen{
  #globalStatsBody .nc-section .nc-heading .nc-legend{display:none!important}
- #globalStatsBody .nc-section .nc-unified-kpis{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:8px!important;margin:4px 0 6px!important;font-size:var(--ui-type-small,12px)!important;line-height:1.5!important;min-height:32px!important;flex-wrap:wrap!important}
+ #globalStatsBody .nc-section .nc-unified-kpis{display:flex!important;align-items:center!important;justify-content:flex-end!important;gap:4px 9px!important;margin:4px 0 6px!important;font-size:max(10px,calc(var(--ui-type-small,12px) - 1px))!important;line-height:1.5!important;min-height:26px!important;flex-wrap:wrap!important}
  #globalStatsBody .nc-section .nc-unified-kpis>div{display:flex!important;align-items:center!important;gap:5px!important;white-space:nowrap!important;color:var(--text-dim)!important;font:inherit!important}
+ #globalStatsBody .nc-section .nc-unified-kpis>div+div::before{content:"·"!important;color:var(--text-dim)!important;opacity:.65!important;margin-right:5px!important;font-weight:400!important}
+ #globalStatsBody .report-flow-heading .nc-selected-period{display:inline-block!important;margin-left:10px!important;font-size:var(--ui-type-small,12px)!important;font-weight:400!important;color:var(--text-dim)!important;vertical-align:baseline!important;white-space:nowrap!important}
  #globalStatsBody .nc-section .nc-unified-kpis strong{font-size:inherit!important;font-weight:750!important;color:var(--accent)!important;font-variant-numeric:tabular-nums!important}
  #globalStatsBody .nc-section .nc-unified-kpis>div:nth-child(2) strong{color:#566f96!important}
  #globalStatsBody .nc-section .nc-unified-kpis .nc-new-kpi strong{color:var(--text-main)!important}
- #globalStatsBody .nc-key-line{display:inline-block!important;width:16px!important;height:2px!important;background:var(--accent)!important}
- #globalStatsBody .nc-key-bar{display:inline-block!important;width:11px!important;height:11px!important;border-radius:2px!important;background:#aeb8d0!important}
+ #globalStatsBody .nc-key-line{display:inline-block!important;width:12px!important;height:2px!important;background:var(--accent)!important}
+ #globalStatsBody .nc-key-bar{display:inline-block!important;width:9px!important;height:9px!important;border-radius:2px!important;background:#aeb8d0!important}
  #globalStatsBody .nc-line-view .nc-actual-bar{fill:#bdc5d9!important;opacity:.82!important}
  #globalStatsBody .nc-line-view .nc-actual-point.selected .nc-actual-bar{fill:#8295b7!important;opacity:1!important}
  #globalStatsBody .nc-line-view .nc-actual-value{font-size:11px!important;fill:#566f96!important;text-anchor:middle!important;font-weight:650!important;paint-order:stroke fill!important;stroke:var(--pv-paper,var(--card))!important;stroke-width:2px!important;stroke-linejoin:round!important}
@@ -42689,8 +42691,20 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const reportStart=reportBins[0]?.start||start,reportEnd=reportBins[reportBins.length-1]?.end||end;
     const allActual=smPeriodReportEvents(site,{start:reportStart<start?reportStart:start,end:reportEnd>end?reportEnd:end},'month');
     const actualCounts=smTrendActualCounts(allActual,reportBins,today);
-    const actualTotal=smTrendActualCounts(siteMgmtPeriod==='day'?smPeriodReportEvents(site,range,'day'):allActual,[{start,end}],today)[0];
-    const bins=baseBins.map((b,i)=>({...b,actual:actualCounts[i],actualStart:reportBins[i].start,actualEnd:reportBins[i].end,observed:b.observed||actualCounts[i]>0}));
+    const bins=baseBins.map((b,i)=>{
+      const rb=reportBins[i],cutoff=rb.end<today?rb.end:today;
+      if(rb.start===b.start&&rb.end===b.end)return {...b,actual:actualCounts[i],actualStart:rb.start,actualEnd:rb.end,observed:b.observed||actualCounts[i]>0};
+      const fresh=smNewContactCount(history,rb.start,cutoff);
+      const dated=[...history.people.values()].filter(p=>p.first<=cutoff).length;
+      const undated=smNewValidDate(history.asOfDate)&&cutoff>=history.asOfDate?Number(history.undatedCount||0):0;
+      const cumulative=dated+undated;
+      return {...b,...fresh,cumulative,previous:cumulative-fresh.newCount,actual:actualCounts[i],actualStart:rb.start,actualEnd:rb.end,observed:b.observed||actualCounts[i]>0};
+    });
+    const selectedKey=smDateKey(siteMgmtDate);
+    const focus=bins.find(b=>b.start<=selectedKey&&selectedKey<=b.end);
+    const selectedPeriod=focus?(chartMode==='week'?(m+1)+'월 '+focus.label+'차':focus.label):(m+1)+'월';
+    const legendCount=focus&&focus.observed?focus:null;
+    const formatLegend=n=>Number(n||0).toLocaleString('ko-KR')+'명';
     const max=smNewContactScale(Math.max(0,...bins.filter(b=>b.observed).map(b=>Math.max(b.cumulative,b.actual))));
     const bars=bins.map(b=>{
       const label=b.label+' · '+b.start.slice(5).replace('-','/')+'~'+b.end.slice(5).replace('-','/');
@@ -42730,14 +42744,21 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       return '<button type="button" class="nc-line-hit'+(active?' selected':'')+'" '+(active?'aria-current="date" ':'')+(b.observed?'':'disabled ')+'data-nc-start="'+b.start+'" data-nc-end="'+b.end+'" data-nc-label="'+escapeHtml(label)+'" aria-label="'+escapeHtml(desc)+'" title="'+escapeHtml(desc)+'"><span>'+b.label+'</span></button>';
     }).join('');
     const lineChart='<div class="nc-line-view" style="--nc-plot-left:'+(L/W*100)+'%;--nc-plot-right:'+(R/W*100)+'%" role="group" aria-label="'+chartName+' 접촉 누계, 단위 명, 0명부터 '+max+'명"><svg class="nc-line-svg" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g class="nc-line-grid">'+grid+'</g>'+actualBars+'<path class="nc-line-path" d="'+d+'"/>'+points+'</svg><div class="nc-line-targets" style="--nc-line-cols:'+shown.length+'">'+buttons+'</div></div>';
-    return `<section class="nc-section" aria-label="접촉 누계 추이"><div class="nc-heading"><strong>접촉 누계 추이</strong></div><div class="nc-unified-kpis"><div><i class="nc-key-line" aria-hidden="true"></i><span>누계 접촉</span><strong>${smCanonicalCohort(site,range,false,false,'',true).contacted||0}명</strong></div><div><i class="nc-key-bar" aria-hidden="true"></i><span>${siteMgmtPeriod==='day'?'일간':siteMgmtPeriod==='week'?'주간':'월간'} 실제</span><strong>${actualTotal}명</strong></div><div class="nc-new-kpi"><span>신규</span><strong>${count.newCount||0}명</strong></div></div><div class="nc-toolbar"><div><button type="button" data-nc-mode="week" aria-pressed="${smNewContactChartMode==='week'}" class="${smNewContactChartMode==='week'?'active':''}">주별</button><button type="button" data-nc-mode="month" aria-pressed="${smNewContactChartMode==='month'}" class="${smNewContactChartMode==='month'?'active':''}">월별</button></div></div><p class="sr12-chart-help">점을 선택하면 선택 기간의 실제 접촉과 신규 접촉자 명단을 확인할 수 있습니다.</p>${lineChart}<div class="nc-chart nc-print-chart" aria-hidden="true" style="--nc-columns:${bins.length}">${bars}</div><details class="nc-list"><summary data-nc-list-title>${escapeHtml(period)} 신규 접촉자${count.newCount?' · '+count.newCount+'명':''}</summary><div data-nc-list-body>${smNewContactNames(count.people)}</div></details><details class="nc-frequency-more"><summary>접촉 횟수별 보기</summary><div class="nc-frequency" aria-label="누계 접촉자의 접촉횟수별 인원">${frequencyHtml}</div></details></section>`;
+    return `<section class="nc-section" data-nc-period="${escapeHtml(selectedPeriod)}" aria-label="접촉 누계 추이"><div class="nc-heading"><strong>접촉 누계 추이</strong></div><div class="nc-unified-kpis" aria-label="${escapeHtml(selectedPeriod)} 접촉 현황"><div title="선택 기간 종료일까지 누적 접촉"><i class="nc-key-line" aria-hidden="true"></i><span>누계</span><strong>${legendCount?formatLegend(legendCount.cumulative):''}</strong></div><div title="선택 기간 중 접촉한 인원, 중복 제외"><i class="nc-key-bar" aria-hidden="true"></i><span>실제</span><strong>${legendCount?formatLegend(legendCount.actual):''}</strong></div><div class="nc-new-kpi" title="선택 기간 중 최초 접촉"><span>신규</span><strong>${legendCount?formatLegend(legendCount.newCount):''}</strong></div></div><div class="nc-toolbar"><div><button type="button" data-nc-mode="week" aria-pressed="${smNewContactChartMode==='week'}" class="${smNewContactChartMode==='week'?'active':''}">주별</button><button type="button" data-nc-mode="month" aria-pressed="${smNewContactChartMode==='month'}" class="${smNewContactChartMode==='month'?'active':''}">월별</button></div></div><p class="sr12-chart-help">점을 선택하면 선택 기간의 실제 접촉과 신규 접촉자 명단을 확인할 수 있습니다.</p>${lineChart}<div class="nc-chart nc-print-chart" aria-hidden="true" style="--nc-columns:${bins.length}">${bars}</div><details class="nc-list"><summary data-nc-list-title>${escapeHtml(period)} 신규 접촉자${count.newCount?' · '+count.newCount+'명':''}</summary><div data-nc-list-body>${smNewContactNames(count.people)}</div></details><details class="nc-frequency-more"><summary>접촉 횟수별 보기</summary><div class="nc-frequency" aria-label="누계 접촉자의 접촉횟수별 인원">${frequencyHtml}</div></details></section>`;
   }
   function smNewContactNames(people){
     return people.length?`<div class="nc-names">${people.map(p=>`<div><strong>${escapeHtml(p.name)}</strong><span>${escapeHtml(p.first.slice(5).replace('-','/'))}${p.manager?' · '+escapeHtml(p.manager):''}</span></div>`).join('')}</div>`:'<p class="nc-empty">이 기간의 신규 접촉자가 없습니다.</p>';
   }
   document.getElementById('globalStatsBody')?.addEventListener('click',e=>{
     const mode=e.target.closest('[data-nc-mode]');
-    if(mode){smNewContactChartMode=mode.dataset.ncMode;renderGlobalStats();return;}
+    if(mode){
+      const next=mode.dataset.ncMode;if(next!=='week'&&next!=='month')return;
+      if(smNewContactChartMode===next&&siteMgmtPeriod===next)return;
+      const host=document.getElementById('globalStatsBody'),top=host?.scrollTop||0,left=host?.scrollLeft||0;
+      smNewContactChartMode=next;siteMgmtPeriod=next;renderGlobalStats();
+      if(host){host.scrollTop=top;host.scrollLeft=left;requestAnimationFrame(()=>{if(host.isConnected){host.scrollTop=top;host.scrollLeft=left;}});}
+      return;
+    }
     const frequency=e.target.closest('[data-nc-frequency]');
     if(frequency&&typeof window.__smOpenDrill==='function'){
       const el=document.createElement('button');Object.assign(el.dataset,{basis:'cohort',scope:'cumulative',drill:'canonical_frequency',frequency:frequency.dataset.ncFrequency});window.__smOpenDrill(el);return;
@@ -43287,6 +43308,10 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       button.type='button';button.className='report-flow-toggle';
       button.id='sm-flow-toggle-'+key;button.dataset.smFlowToggle=key;
       button.textContent=label;button.setAttribute('aria-controls',content.id);
+      if(key==='trend'&&targets[0].dataset.ncPeriod){
+        const periodLabel=document.createElement('span');periodLabel.className='nc-selected-period';
+        periodLabel.textContent=targets[0].dataset.ncPeriod;button.append(periodLabel);
+      }
       content.setAttribute('aria-labelledby',button.id);
       const methodButton=key==='staff'?targets[0].querySelector('.sm-staff-col-toggle'):null;
       const methodToolbar=methodButton?.parentElement;
