@@ -21636,6 +21636,11 @@ function rcShortLine(value,maxUnits){
 }
 function rcCardName(n){
   const raw=(n.name||'').replace(/\s*(?:담당|담)\s*[:：].*$/,'').trim();
+  if(n.autoAdded&&String(n.selectionReason||'').startsWith('일지 초안:')&&n.category!=='agency'){
+    const names=raw.split(/[\r\n/]+/).map(v=>v.split(/[\[（(]/)[0].trim()).filter(Boolean);
+    if(names.length>1)return names.slice(0,2).join(' / ')+(names.length>2?' 외':'');
+  }
+
   if(n.category==='agency'){if(/한양부동산/.test(raw))return '한양부동산';const agency=raw.match(/[\[（(]([^\]）)]*(?:부동산|공인중개)[^\]）)]*)/);if(agency)return agency[1].replace(/^대표\s*/, '').trim();}
   return raw.replace(/\s*\[.*$/,'').trim();
 }
@@ -21865,7 +21870,7 @@ function rcCandidateMemo(p,aliases){
   return '';
 }
 function rcRoutineComment(value){return /^(?:방문\s*상담|상가\s*대표\s*상담|면담\s*진행|방문\s*일정\s*(?:협의|확인)|통화\s*일정\s*(?:협의|확인)|자료\s*전달|정사위\s*사무실\s*방문)[.!]?$/u.test(String(value||'').trim().replace(/^(?:사실|관계|접촉)\s*·\s*/,''));}
-function rcManagerLabel(n){const name=String(n.manager||'').trim();return !name||/미지정|미상|^(?:없음|담당무|무|-)$/.test(name)?'담당무':'담당 '+name;}
+function rcManagerLabel(n){const name=String(n.manager||'').trim();return !name||/미지정|미상|^(?:없음|담당무|무|-)$/.test(name)?(String(n.selectionReason||'').startsWith('일지 초안:')?'':'담당무'):'담당 '+name;}
 function rcBoxMemoSize(base,n){
  const step=Math.max(-3,Math.min(3,Math.round(Number(n.memoOffset)||0)));
  const factors=[.60,.72,.84,1,1.13,1.26,1.39];
@@ -22913,6 +22918,208 @@ async function rcAIAnalyze(site,existing,{signal,onProgress=()=>{}}={}){
   for(const checked of checkedBatches){findings.push(...checked.findings);relations.push(...checked.relations);notFound.push(...checked.notFound);rejectedCount+=checked.rejectedCount;}
   if(!rcAdmin()||window.dashboardPasswordAccess?.identity()?.token!==identity.token)throw Error('분석 도중 로그인이 변경되었습니다.');
   return rcAIDraft(site,existing,scope,{findings,relations,rejectedCount,notFound:[...new Set(notFound)],requests});
+}
+
+// Draft only: private report text stays in this browser. No external AI request.
+function rcEvidenceScan(scope){
+ const people=scope.pool.candidates,byKey=new Map(people.map(p=>[p.sourceKey,p])),aliasMap=new Map(),score=new Map(),edges=new Map(),seen=new Set();
+ const norm=x=>String(x||'').normalize('NFKC').trim();
+ for(const p of people){
+  const raw=norm(p.name).split(/[\[（(]/)[0],names=[...new Set(raw.split(/[\r\n/·,，]+/).map(s=>s.trim()).filter(s=>/^[가-힣]{2,12}[A-Z]?$/.test(s)))];
+  if(p.category==='agency'){const agency=raw.match(/[가-힣0-9]{2,15}부동산/);if(agency)names.push(agency[0]);}
+  for(const n of new Set(names.flatMap(n=>/^[가-힣]{2,5}[A-Z]$/.test(n)?[n,n.slice(0,-1)]:[n]))){if(!aliasMap.has(n))aliasMap.set(n,new Set());aliasMap.get(n).add(p.sourceKey);}
+ }
+ const aliases=[...aliasMap.keys()].filter(n=>aliasMap.get(n).size===1).sort((a,b)=>b.length-a.length);
+ const escaped=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ const aliasPattern=aliases.length?new RegExp('(?:'+aliases.map(escaped).join('|')+')','gu'):null;
+ const rec=(key,label,rank,part,clause,kind='사실')=>{
+  if(!byKey.has(key)||!clause.trim())return;
+  const quote={text:clause.trim().slice(0,900),date:part.date||'',source:part.source||'현장 보고서'};
+  const s=score.get(key)||{key,rank:0,labels:new Map(),proof:[]};const id=label+'|'+quote.date+'|'+quote.text;
+  if(seen.has(key+'|'+id))return;seen.add(key+'|'+id);
+  s.rank=Math.max(s.rank,rank);const old=s.labels.get(label);if(!old||rank>old.rank)s.labels.set(label,{label,rank,kind,quote});
+  s.proof.push({label,rank,kind,quote});score.set(key,s);
+ };
+ const addEdge=(from,to,type,part,clause)=>{
+  if(from===to||!byKey.has(from)||!byKey.has(to))return;
+  const k=type+'|'+(type==='소개'?from+'|'+to:[from,to].sort().join('|'));
+  if(!edges.has(k))edges.set(k,{fromSource:from,toSource:to,type,label:'',quotes:[]});
+  const edge=edges.get(k);if(edge.quotes.length<3)edge.quotes.push({text:clause.trim().slice(0,900),date:part.date||'',source:part.source||'현장 보고서'});
+ };
+ const blocked=/(?:소개|주선|연결).{0,12}(?:예정|할까|하기로|하겠다|해주겠|해주기로|가능|희망|요청|부탁|의향|거절|미확인|불명확)|(?:예정|요청|부탁|거절|미확인|불명확).{0,12}(?:소개|주선)|소개할|소개해\s*달|소개시켜\s*달|소개\s*받고\s*싶|소개해\s*보|소개\s*해\s*보/;
+ const directName=(key,phrase)=>aliases.some(n=>aliasMap.get(n).has(key)&&phrase.includes(n));
+ const present=clause=>{if(!aliasPattern)return [];const result=[];const hits=clause.matchAll(new RegExp(aliasPattern.source,'gu'));for(const hit of hits){const name=hit[0],key=[...aliasMap.get(name)][0];if(!result.some(x=>x.key===key&&x.name===name))result.push({key,name,at:hit.index,end:hit.index+name.length});}return result;};
+ const classify=(key,part,text,roster=false)=>{
+  const p=byKey.get(key);if(!p)return;
+  const clauses=String(text||'').split(/\r?\n+|(?<=[가-힣])\.\s+|[!?。]\s*/u).map(v=>v.trim()).filter(Boolean);
+  for(const c of clauses){
+   if(c.length<4)continue;
+   const mention=present(c),others=mention.filter(x=>x.key!==key);
+   const future=blocked.test(c),negative=/소개.{0,10}(?:안\s*했|못\s*했|하지\s*않|불발)|미확인|불명확|동명이인/;
+   const ownNamed=directName(key,c);
+   // Recipient's own record: "X 소유주(의) 소개로..." or "X 위원 소개." The named source cannot be a staff action.
+   if(!roster&&!future&&!negative.test(c)){
+    for(const m of others){
+     const after=c.slice(m.end,m.end+45),before=c.slice(Math.max(0,m.at-18),m.at);
+     if(/(?:차장|부장|직원)\s*$/.test(after.slice(0,12))||/담당\s*$/.test(before))continue;
+     if(/^\s*(?:(?:소유주|소유자|조합원|위원장|위원|통장|대표|님|어르신|부동산)\s*)?(?:의\s*)?소개(?:로|를\s*통해|\s*받아|\s*\.|\s*$)/.test(after)){
+      // Standalone "X 소개로" in the recipient record and an ensuing real contact.
+      if(/^\s*(?:[^.]{0,12})소개\s*(?:\.|$)/.test(after)||/^\s*(?:(?:소유주|소유자|조합원|위원장|위원|통장|대표|님|어르신|부동산)\s*)?(?:의\s*)?소개로/.test(after)||/소개(?:를\s*통해|\s*받아)/.test(after)){
+       if(!/소개로.{0,14}(?:연락\s*예정|방문\s*예정|만날\s*예정)/.test(after)){addEdge(m.key,key,'소개',part,c);rec(m.key,rcText(p.name.split(/[\r\n\[（(]/)[0],8)+' 소개',100,part,c);rec(key,m.name+' 소개로 접촉',55,part,c);}
+      }
+     }
+     // Actor's own record: target + object marker and a completed introduction from subject.
+     const subject=mention.some(v=>v.key===key&&v.at<m.at&&/^(?:\s*(?:소유주|소유자|대표|위원|통장|님|어르신)\s*)?[이가은는](?:\s|$)/.test(c.slice(v.end,v.end+20)));
+     const notStaff= !/(?:당사|상담자|차장|부장|직원)(?:이|가|은|는).{0,32}$/u.test(before);
+     const targetDone=/^\s*(?:(?:소유주|소유자|조합원|위원|대표|님|어르신|부부)\s*)?(?:을|를)?\s*(?:직접\s*)?소개(?:해\s*주(?:심|셨|었|고|며|는)|해\s*줌|하고|했|함|하여|시켜\s*주|해\s*주었)/.test(after);
+     if(targetDone&&notStaff&&(subject||/소개해\s*(?:주심|줌|주셨|주었)/.test(after))){addEdge(key,m.key,'소개',part,c);rec(key,m.name+' 실제 소개',100,part,c);rec(m.key,rcText(p.name.split(/[\r\n\[（(]/)[0],8)+' 소개',55,part,c);}
+    }
+   }
+   const sourceActor=mention.some(v=>v.key===key&&/^(?:\s*(?:소유주|소유자|대표|위원|통장|님|어르신)\s*)?[이가은는](?:\s|$)/.test(c.slice(v.end,v.end+20)));
+   const target=/\d+\s*동\s*\d+\s*호|\d+[-–]\d+호?|(?:소유주|소유자|조합원|주민|지인|어르신|이웃|동대표)(?:분|님)?(?:을|를)|(?:친한|주변)\s*지인/;
+   const explicitDone=/(?:소개|주선)(?:해\s*주(?:심|셨|었)|해\s*줌|했음|해\s*주고|해\s*주었|해\s*주신)|소개하고.{0,18}(?:동행|인사|미팅)/;
+   if(!roster&&!future&&!negative.test(c)&&explicitDone.test(c)&&target.test(c)&&!/(?:인사·소개|첫\s*대면|소개로|소개를\s*받아|소개\s*받음|당사|차장|직원|상담자)(?:가|이|은|는)?.{0,18}(?:소개|주선)/.test(c)){
+     rec(key,'소유주 소개 활동',90,part,c);
+   }
+   if(!roster&&/함께.{0,18}(?:호|세대).{0,10}방문했|동행.{0,14}(?:방문|상담).{0,10}(?:부재|완료)/.test(c)&&!/(?:차장|부장|직원)\s*동행/.test(c))rec(key,'주민 동행 방문',84,part,c);
+   if(!roster&&future&&/(?:소유주|조합원|주민|지인|부동산|이웃|윗층|옆집|\d+호).{0,20}(?:소개|연결)|(?:소개|주선).{0,10}(?:의사|가능|예정|해주겠|해보겠)/.test(c)&&!/거절|미확인|불명확|소개.{0,8}(?:부탁|요청)(?:했|드림)|소개 부탁드려/.test(c)){
+     rec(key,'소개·주선 협의',45,part,c,'예정');
+   }
+   for(const m of others){
+     const after=c.slice(m.end,m.end+65);
+     if(!roster&&/^(?:\s*(?:소유주|소유자|위원|대표|님|부동산)\s*)?가?\s*방문(?:해도|해도\s*좋다고).{0,10}알려준/.test(after)){addEdge(m.key,key,'교류',part,c);rec(m.key,'방문 접점 제공',80,part,c);rec(key,m.name+' 안내 후 접촉',55,part,c);}
+     if(!roster&&/^\s*(?:을|를)?\s*통해\s*방문.{0,18}전달.{0,8}받았/.test(after)){addEdge(m.key,key,'교류',part,c);rec(m.key,'방문 접점 전달',75,part,c);rec(key,m.name+' 방문 접점',55,part,c);}
+     if(!roster&&/윗집|옆집|이웃/.test(c.slice(Math.max(0,m.at-12),m.at))&&/소개했|좋은 사람|교류/.test(after)&&!future){addEdge(key,m.key,'교류',part,c);rec(key,m.name+' 이웃 추천',75,part,c);rec(m.key,'이웃 연결 근거',55,part,c);}
+     // Explicit named actor and named recipient after past introduction; unit/name context prevents speculative ties.
+     if(!roster&&sourceActor&&!future&&/지난번 소개한|직접 소개한/.test(c)&&m.at>c.indexOf('소개한')&&/(?:남편 이름|부인은|이름이|소유주)/.test(c.slice(Math.max(0,m.at-20),m.end+10))){addEdge(key,m.key,'소개',part,c);rec(key,m.name+' 실제 소개',100,part,c);rec(m.key,'소개 확인',55,part,c);}
+   }
+   // Important activity, not the title itself. No assumption of support or influence from number of visits.
+   if(/(?:전체회의|정비위원회의|정비위원회|주민회의|간담회|설명회|총회).{0,80}(?:질의|문제\s*제기|제안|주장|발언|대안|검토|협의|주도|의견)|(?:질의|발언|대안|협의).{0,40}(?:전체회의|정비위원회|간담회)/.test(c)&& !/기억해|회의\s*예정|단순 안부/.test(c)&&(ownNamed||!others.length||roster))rec(key,'회의·사업조건 의견',roster?52:72,part,c,roster?'전언':'사실');
+   if(/(?:단톡방|단톡|카톡방|주민).{0,35}(?:자료\s*공유|정보\s*공유|주민\s*설명|게시해|내용\s*공유)|(?:자료|정보|사업\s*동향|단톡\s*내용).{0,16}(?:공유|전달|제공)/.test(c)&&!/(?:설명|자료)\s*(?:드림|전달드림|안내드림)|당사.{0,8}(?:자료|정보)\s*(?:공유|전달)/.test(c)&&/(?:사업|단톡|주민|조합|정비|시공사|공사비|분담금)/.test(c)&&(ownNamed||!others.length))rec(key,'사업 자료·정보 공유',p.category==='agency'?52:60,part,c);
+   if(/(?:주민|소유주|조합원|통장|반장|경로당|노인정|성당|메리어트).{0,24}(?:모임|인맥|동의서|의견\s*수렴|협의)|(?:모임|주민).{0,20}(?:주도|운영|의견을\s*모|소유주.{0,5}세대|교류)/.test(c)&&(ownNamed||!others.length)&&!/소문|추정|미확인/.test(c))rec(key,'주민 모임·활동 정보',64,part,c);
+   if(/(?:공용부|설계|분담금|공사비|금융조건).{0,28}(?:대안.{0,7}제시|의견.{0,8}전달|위원장.{0,10}조언|주민.{0,10}설명|검토.{0,8}제안)/.test(c)&& (ownNamed||!others.length))rec(key,'사업조건·설계 제안',68,part,c);
+   if(p.category==='agency'&&/(?:사업|시공사|거래|입찰|매매|전세|시장).{0,32}(?:동향|공유|전언|설명|문의|전달|현황|부진)/.test(c))rec(key,'사업·시장 동향',40,part,c);
+   // Explicit personal relationship only. A simple joint meeting is NOT assumed to be friendship.
+   if(!roster&&!future&&!negative.test(c)){
+    for(const m of others){
+     const a=c.slice(Math.max(0,m.at-12),m.at),b=c.slice(m.end,m.end+34);
+     const own=mention.some(v=>v.key===key)||/본인|자신/.test(c);
+     if(own&&/^\s*(?:님|씨|소유주|위원|대표)?\s*(?:과|와|는|가|이)\s*(?:친한\s*지인|친분|친구|오랜\s*지인|윗집|옆집|이웃)/.test(b)){addEdge(key,m.key,'친분',part,c);rec(key,m.name+' 친분 확인',70,part,c);rec(m.key,'친분 연결',55,part,c);}
+    }
+   }
+  }
+ };
+ for(const r of scope.records)if(byKey.has(r._sourceKey))for(const part of r._parts||[]){
+  classify(r._sourceKey,part,part.text);
+  const p=byKey.get(r._sourceKey),txt=String(part.text||'');
+  for(const m of txt.matchAll(/지난번\s*소개한\s*(\d{1,3})\s*동\s*(\d{1,4})\s*호/g)){
+   const unit=m[1]+'-'+m[2],hits=people.filter(x=>String(x.unit||'').replace(/\s+/g,'')===unit&&x.sourceKey!==r._sourceKey);
+   if(hits.length!==1||!directName(r._sourceKey,txt.slice(Math.max(0,m.index-30),m.index)))continue;
+   const to=hits[0],quote=txt.slice(Math.max(0,m.index-35),m.index+m[0].length+90);
+   addEdge(r._sourceKey,to.sourceKey,'소개',part,quote);rec(r._sourceKey,rcText(to.name.split(/[\r\n\[（(]/)[0],8)+' 소개',100,part,quote);rec(to.sourceKey,'소개 확인',55,part,quote);
+  }
+ }
+ for(const p of people)for(const e of p.evidence||[])if(e.kind==='roster')classify(p.sourceKey,e,e.text,true);
+ return {score,edges:[...edges.values()]};
+}
+function rcEvidenceDraft(site,existing,scope,scan){
+ const data=rcNormal(rcClone(existing||{nodes:[],note:''})),old=new Map((existing?.nodes||[]).map(n=>[n.id,n])),bySource=new Map(data.nodes.flatMap(n=>[n.sourceKey,...(n.sourceAliases||[])].filter(Boolean).map(k=>[k,n]))),selected=new Map(),proposals=[];
+ const manual=n=>!!(n&&!n.hidden&&(n.kind==='title'||!n.autoAdded||n.memoManual||n.managerManual||n.categoryManual||n.roleManual||n.manualPosition||n.important||n.friendGroups?.length));
+ const excluded=new Set(data.excludedSources||[]);for(const n of data.nodes)if(n.hidden&&(!n.autoAdded||n.manualPosition||n.memoManual))for(const key of [n.sourceKey,...(n.sourceAliases||[])])if(key)excluded.add(key);
+ const linked=new Set(scan.edges.flatMap(e=>[e.fromSource,e.toSource]));
+ const sorted=[...scan.score.values()].sort((a,b)=>b.rank-a.rank||b.labels.size-a.labels.size);
+ for(const p of scope.pool.candidates){
+  const score=scan.score.get(p.sourceKey),n=bySource.get(p.sourceKey);
+  if(excluded.has(p.sourceKey)||(!score&&!linked.has(p.sourceKey)))continue;
+  if(!score)continue;
+  // One strong observed action, official forum activity, or a specific identified business contact.
+  if(score.rank<45&&p.category!=='agency'&&!linked.has(p.sourceKey))continue;
+  let node=n;
+  if(!node){node=rcNormal({extraGroups:data.extraGroups,nodes:[{...p,id:rcId(),kind:'person',autoAdded:true}]}).nodes[0];data.nodes.push(node);bySource.set(p.sourceKey,node);}
+  if(node.hidden&&manual(node))continue;
+  node.hidden=false;node.contextOnly=false;
+  if(!node.categoryManual)node.category=p.category;
+  const evidence=[...score.labels.values()].sort((a,b)=>b.rank-a.rank||String(b.quote.date).localeCompare(String(a.quote.date)));
+  const best=evidence[0];
+  if(best&&!node.memoManual){node.memo=rcText((best.kind==='예정'?'예정 · ':'')+best.label,40);node.autoMemo=node.memo;node.aiMemo=true;}
+  if(best){node.selectionReason="일지 초안: "+best.label;node.sourceEvidence=evidence.slice(0,5).map(v=>({...v.quote,kind:'report'}));}
+  if(score.rank>=90&&(!node.fillColor||node.fillColor==='#FFFFFF')&&!node.memoManual)node.fillColor='#FFF5B4';
+  selected.set(node.id,score.rank);
+  proposals.push({id:node.id,name:node.name,kind:best?.kind||'사실',reason:best?.label||'원문 확인',quotes:evidence.slice(0,3).map(v=>v.quote)});
+ }
+ for(const n of data.nodes)if(n.kind==='person'&&!selected.has(n.id)&&!manual(n))n.hidden=true;
+ // Keep existing manually authored relations; replace only automatic draft links on the cloned chart.
+ data.relations=(data.relations||[]).filter(r=>r.manual);
+ const allowed=scan.edges.filter(r=>!excluded.has(r.fromSource)&&!excluded.has(r.toSource));
+ rcApplyAIRelations(data,scope,allowed);
+ const connected=new Set(data.relations.flatMap(r=>[r.from,r.to]));
+ const nodesById=new Map(data.nodes.map(n=>[n.id,n]));
+ for(const r of data.relations){
+  if(r.manual)continue;
+  const from=nodesById.get(r.from),to=nodesById.get(r.to);
+  if(!from||!to||!['committee','agency'].includes(from.category)||to.category!=='owner'||to.categoryManual||to.roleManual||to.manualPosition||!to.autoAdded)continue;
+  const outgoing=data.relations.some(q=>q.from===to.id&&q.to!==from.id);
+  if(!outgoing&&(!to.role||to.role==='소유주')){to.category=from.category;to.displayRole='소유주';}
+ }
+ for(const n of data.nodes)if(connected.has(n.id))n.hidden=false;
+ // Related pairs are adjacent in the same category. Introduction direction takes precedence.
+ const rank=n=>selected.get(n.id)||0;
+ const cats=['owner','committee','agency',...rcGroups(data).map(g=>g[0]).filter(k=>!['owner','committee','agency'].includes(k))];
+ data.groupOrder=cats;
+ const result=[],seenIds=new Set(),byId=new Map(data.nodes.map(n=>[n.id,n]));
+ for(const cat of cats){
+  const group=data.nodes.filter(n=>n.category===cat).sort((a,b)=>rank(b)-rank(a)||a.name.localeCompare(b.name,'ko'));
+  function visit(n){if(!n||seenIds.has(n.id)||n.category!==cat)return;seenIds.add(n.id);result.push(n);const edges=data.relations.filter(r=>r.from===n.id||r.type!=='소개'&&r.to===n.id);for(const r of edges)visit(byId.get(r.from===n.id?r.to:r.from));}
+  group.forEach(visit);
+ }
+ data.nodes=[...result,...data.nodes.filter(n=>!seenIds.has(n.id))];
+ // A preview is never a save. Manual coordinates are retained for cards that were already deliberately positioned.
+ data.groupColumnOverrides={};data.groupColumns={};data.compactCards=false;
+ const existingManual=(existing?.nodes||[]).some(n=>n.manualPosition||n.kind==='title');
+ const counts=Object.fromEntries(['owner','committee','agency'].map(k=>[k,data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&n.category===k).length]));
+ if(!existingManual&&cats.length===3&&counts.owner>=8&&counts.committee>0&&counts.agency>0){
+   data.groupColumns={owner:4,committee:counts.committee>2?2:1,agency:counts.agency>2?2:1};
+   const maxRows=Math.max(...Object.entries(data.groupColumns).map(([k,col])=>Math.ceil(counts[k]/col)+2));
+   if(maxRows>9)data.spacingCanvas={width:Math.max(1380,rcPage(data).width),height:Math.max(rcPage(data).height,maxRows*90+180)};
+ }
+ if(data.nodes.some(n=>n.category==='committee'&&n.displayRole==='소유주'))data.groupLabels={...data.groupLabels,committee:'정사위원 · 연결인물'};
+ if(data.nodes.some(n=>n.category==='agency'&&n.displayRole==='소유주'))data.groupLabels={...data.groupLabels,agency:'부동산 · 연결인물'};
+ data.paperColor='#EEE9D8';data.paperStyle='dots';
+ for(const cat of ['owner','committee','agency'])data.groupStyles[cat]={...(data.groupStyles[cat]||{}),shape:'pill',fillColor:'#34304C',nameTextColor:'#FFFFFF',color:'#81889B'};
+ rcArrangeLanes(data);
+ if(!existingManual&&Object.keys(data.groupColumns).length){
+   const plan=rcLayoutPlan(data),nodeMap=new Map(data.nodes.map(n=>[n.id,n]));
+   for(const g of plan.groups){
+    const all=data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&n.category===g.key),used=new Set();let row=0,col=0;
+    const place=n=>{if(col>=g.cols){col=0;row++;}n.x=g.x+col*(plan.cellW+plan.gap);n.y=g.y+plan.header+row*(plan.cellH+plan.rowGap);col++;used.add(n.id);};
+    for(const n of all){
+     if(used.has(n.id))continue;
+     const related=data.relations.filter(r=>r.from===n.id||r.type!=='소개'&&r.to===n.id).map(r=>nodeMap.get(r.from===n.id?r.to:r.from)).filter(v=>v&&!v.hidden&&v.category===g.key&&!used.has(v.id));
+     const cluster=[n,...new Map(related.map(v=>[v.id,v])).values()];
+     if(cluster.length<=g.cols&&col>0&&col+cluster.length>g.cols){row++;col=0;}
+     cluster.forEach(place);
+    }
+   }
+ }
+ if(existingManual){
+  // Preserve original manually placed cards, including user titles, and find free positions for new cards.
+  for(const n of data.nodes){const previous=old.get(n.id);if(previous?.manualPosition||previous?.kind==='title'){for(const key of ['x','y','w','h','fontSize','manualPosition'])if(previous[key]!==undefined)n[key]=previous[key];}}
+  const occupied=data.nodes.filter(n=>!n.hidden&&old.get(n.id)?.manualPosition);
+  for(const n of data.nodes.filter(n=>!n.hidden&&n.kind==='person'&&!old.get(n.id)?.manualPosition)){if(occupied.some(o=>rcOverlaps(o,n,3))){const original=n.hidden;n.hidden=true;rcFindSpace(data,n);n.hidden=original;}occupied.push(n);}
+ }
+ data.aiReview={at:new Date().toISOString(),reports:scope.reportCount,characters:scope.characters,requests:0,findings:proposals.length,relations:data.relations.length,rejectedCount:0,notFound:[]};
+ rcValidate(data);
+ return {data,proposals,relationProposals:data.relations.filter(r=>!r.manual),coverage:data.aiReview};
+}
+async function rcEvidenceAnalyze(site,existing,{signal,onProgress=()=>{}}={}){
+ if(!rcAdmin())throw Error('관리자로 입장한 뒤 초안을 만들어 주세요.');
+ onProgress('이 현장의 보고서와 명부 근거 확인 중…');
+ await new Promise(resolve=>setTimeout(resolve,20));
+ if(signal?.aborted)throw Object.assign(Error('중단'),{name:'AbortError'});
+ const scope=rcAIRecords(site);if(!scope.reportCount)throw Error('이 현장에 분석할 보고서 원문이 없습니다.');
+ const scan=rcEvidenceScan(scope);
+ if(signal?.aborted)throw Object.assign(Error('중단'),{name:'AbortError'});
+ return rcEvidenceDraft(site,existing,scope,scan);
 }
 
 const rcLoadedFileSnapshots=new Set();
@@ -31944,14 +32151,14 @@ function renderRelationshipChart(site,free=false){
   root.querySelector('[data-rc-ai-start]')?.addEventListener('click',async()=>{
     if(busy||!rcAdmin())return;busy=true;aiPreview=null;aiController=new AbortController();const controller=aiController;
     const controls=[...root.querySelectorAll('button,input,select,textarea')].map(el=>[el,el.disabled]);controls.forEach(([el])=>el.disabled=true);
-    aiPanel.hidden=false;aiPanel.innerHTML='<div class="rc-ai-head"><strong>AI 계보도 정밀 분석</strong><button type="button" data-rc-ai-cancel>확인 중단</button></div><p data-rc-ai-progress role="status">이 현장의 보고서 원문을 준비하고 있습니다…</p><small>접수된 분석은 서버에서 처리합니다. 다시 누르면 보관 중인 동일 작업을 확인합니다.</small>';
+    aiPanel.hidden=false;aiPanel.innerHTML='<div class="rc-ai-head"><strong>계보도 원문 분석</strong><button type="button" data-rc-ai-cancel>확인 중단</button></div><p data-rc-ai-progress role="status">이 현장의 보고서 원문을 준비하고 있습니다…</p><small>현장 자료를 기기 내에서 확인합니다. 기존 계보도는 유지됩니다.</small>';
     aiPanel.querySelector('[data-rc-ai-cancel]').onclick=()=>controller.abort();
     try{
-      const result=await rcAIAnalyze(site,rcClone(data),{signal:controller.signal,onProgress:message=>{aiPanel.querySelector('[data-rc-ai-progress]').textContent=message;status.textContent=message;}});
+      const result=await rcEvidenceAnalyze(site,rcClone(data),{signal:controller.signal,onProgress:message=>{aiPanel.querySelector('[data-rc-ai-progress]').textContent=message;status.textContent=message;}});
       if(!root.isConnected&&root.isConnected!==undefined)return;aiPreview=result;
       const c=result.coverage,e=escapeHtml;
-      aiPanel.innerHTML='<div class="rc-ai-head"><strong>AI 계보도 초안</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>보고서 '+c.reports+'건 · '+c.characters.toLocaleString()+'자 전체 분석 · AI 호출 '+c.requests+'회</p><p>인물·메모·관계를 원문 근거로 검토했습니다. 정사위원·부동산 명부와 직접 수정은 유지됩니다.</p>'+(c.rejectedCount?'<p class="rc-ai-warning">근거 확인이 필요한 '+c.rejectedCount+'개 항목은 제외했습니다. 기존 주요인물은 유지했습니다.</p>':'')+'<div class="rc-ai-sheet">'+rcSvg(site,result.data)+'</div><details class="rc-ai-evidence"><summary>선정 근거 '+result.proposals.length+'건 확인</summary>'+result.proposals.map(p=>'<article><b>'+e(p.name)+' · '+e(p.kind)+'</b><p>'+e(p.reason)+'</p>'+p.quotes.map(q=>'<blockquote>'+e(q.text)+'</blockquote><small>'+e([q.date,q.source].filter(Boolean).join(' · '))+'</small>').join('')+'</article>').join('')+'</details>'+rcAIRelationEvidence(result, data)+(c.notFound.length?'<details class="rc-ai-evidence"><summary>확인되지 않은 내용</summary><ul>'+c.notFound.map(t=>'<li>'+e(t)+'</li>').join('')+'</ul></details>':'')+'<p>보고서에 확인된 친분·소개 관계만 연결했습니다. 박스에서 연결과 코멘트를 수정하거나 삭제할 수 있습니다.</p><div class="rc-ai-apply-row"><button type="button" data-rc-ai-apply>이 초안 적용</button><button type="button" data-rc-ai-dismiss>기존 내용 유지</button></div>';
-      status.textContent='AI 초안이 준비되었습니다. 근거와 배치를 확인한 뒤 적용해주세요.';
+      aiPanel.innerHTML='<div class="rc-ai-head"><strong>계보도 초안</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>보고서 '+c.reports+'건 · '+c.findings+'개 후보 · 연결 '+c.relations+'건</p>'+(c.rejectedCount?'<p class="rc-ai-warning">근거 확인이 필요한 '+c.rejectedCount+'개 항목은 제외했습니다. 기존 주요인물은 유지했습니다.</p>':'')+'<div class="rc-ai-sheet">'+rcSvg(site,result.data)+'</div><details class="rc-ai-evidence"><summary>선정 근거 '+result.proposals.length+'건 확인</summary>'+result.proposals.map(p=>'<article><b>'+e(p.name)+' · '+e(p.kind)+'</b><p>'+e(p.reason)+'</p>'+p.quotes.map(q=>'<blockquote>'+e(q.text)+'</blockquote><small>'+e([q.date,q.source].filter(Boolean).join(' · '))+'</small>').join('')+'</article>').join('')+'</details>'+rcAIRelationEvidence(result, data)+(c.notFound.length?'<details class="rc-ai-evidence"><summary>확인되지 않은 내용</summary><ul>'+c.notFound.map(t=>'<li>'+e(t)+'</li>').join('')+'</ul></details>':'')+'<p>실제 연결은 표시하고 예정은 메모로 구분했습니다. 적용 전에는 기존 계보도가 변경되지 않습니다.</p><div class="rc-ai-apply-row"><button type="button" data-rc-ai-apply>이 초안 적용</button><button type="button" data-rc-ai-dismiss>기존 내용 유지</button></div>';
+      status.textContent='초안이 준비되었습니다. 확인 후 적용하세요.';
     }catch(error){aiPreview=null;aiPanel.innerHTML='<div class="rc-ai-head"><strong>AI 미리 만들기</strong><button type="button" data-rc-ai-dismiss>닫기</button></div><p>'+escapeHtml(error.name==='AbortError'?'분석 중단을 요청했습니다. 기존 계보도는 변경하지 않았습니다.':error.message)+'</p>';status.textContent='AI 초안을 적용하지 않았습니다. 기존 내용은 유지됩니다.';}
     finally{busy=false;aiController=null;controls.forEach(([el,disabled])=>el.disabled=disabled);buttons();}
   });
@@ -42699,22 +42906,31 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
 
   let smDrillState={rows:[],title:'',sub:''};
 
+  let smDrillObserver=null;
+  function smDrillCardLog(r){
+    let personId=String(r.personId||'');if(smDrillState.combined)personId=personId.replace(/^(?:owner|nonowner):/,'');
+    return {contactName:r.name,unit:r.unit||r.dong||'',role:r.role,author:r.manager,contactMethod:r.method,date:r.last,text:r.note,personId,_excelReceipt:true,memberFlag:r.memberFlag||''};
+  }
   function smRenderDrillRows(){
     const ov=smEnsureDrillModal(),q=String(ov.querySelector('#smDrillSearch').value||'').trim().toLowerCase();
     const all=smDrillState.rows||[];
-    const rows=!q?all:all.filter(r=>[r.name,r.manager,r.unit,r.dong,r.role,r.method,r.note].join(' ').toLowerCase().includes(q));
-    const body=ov.querySelector('#smDrillBody');
-    ov.querySelector('#smDrillCount').textContent=`${rows.length}명`;
-    const site=smSelected()?.site;
-    body.innerHTML=rows.length?rows.map(r=>buildVisitLogCard({contactName:r.name,unit:r.unit||r.dong,role:r.role,author:r.manager,contactMethod:r.method,date:r.last,text:r.note,personId:r.personId},null,null,{fullDate:true},site)).join(''):'<div class="sm-drill-empty">해당 인원이 없습니다.</div>';
-
+    const rows=(!q?all:all.filter(r=>[r.name,r.manager,r.unit,r.dong,r.role,r.method,r.note].join(' ').toLowerCase().includes(q))).slice().sort((a,b)=>String(b.last||'').localeCompare(String(a.last||''))||String(a.name||'').localeCompare(String(b.name||''),'ko'));
+    const body=ov.querySelector('#smDrillBody');ov.querySelector('#smDrillCount').textContent=rows.length+'명';
+    const site=smDrillState.site||smSelected()?.site;
+    smDrillObserver?.disconnect();smDrillObserver=null;
+    const logs=rows.map(smDrillCardLog);
+    body.innerHTML=rows.length?logs.map(l=>buildVisitLogCard(l,null,null,{fullDate:true},site).replace('<article ','<article data-common-actions="1" ')).join(''):'<div class="sm-drill-empty">해당 인원이 없습니다.</div>';
+    if(!site)return;
+    const cards=[...body.querySelectorAll('.mi-compact-report')];const enhance=card=>{if(card._smDrillLog)uiEnhanceCommonContactCard(card,site,card._smDrillLog);};
+    if(typeof IntersectionObserver==='function')smDrillObserver=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){smDrillObserver?.unobserve(e.target);enhance(e.target);}},{root:body,rootMargin:'100px'});
+    cards.forEach((card,i)=>{card._smDrillLog=logs[i];if(i<8||!smDrillObserver)enhance(card);else smDrillObserver.observe(card);});
   }
 
   function smOpenDrill(el){
     const pick=smSelected();if(!pick)return;
     const data={...el.dataset},res=smFilterDrill(smDisplayStatsSite(pick.site),data.drill,data);
     const ov=smEnsureDrillModal();
-    smDrillState={rows:res.rows||[],title:res.title||'',sub:res.sub||''};
+    smDrillState={rows:res.rows||[],title:res.title||'',sub:res.sub||'',site:pick.site,combined:!!siteMgmtCombined};
     ov.querySelector('#smDrillTitle').textContent=`${pick.site.name} · ${res.title||'상세 명단'}`;
     ov.querySelector('#smDrillSub').textContent=res.sub||`${(res.rows||[]).length}명`;
     ov.querySelector('#smDrillSearch').value='';
@@ -46321,7 +46537,7 @@ function uiRefreshContactSummaryDisplays(site){
  const byId=new Map(miReportLogs(site).map(log=>[String(log.id),log]));
  document.querySelectorAll('.mi-compact-report[data-common-actions="1"]').forEach(card=>{
   if(card.dataset.contactSite!==String(site.id))return;
-  const log=byId.get(card.dataset.logId);if(log)uiEnhanceCommonContactCard(card,site,log);
+  const log=card._smDrillLog||byId.get(card.dataset.logId);if(log)uiEnhanceCommonContactCard(card,site,log);
  });
  if(typeof uiDecorateBrowsing==='function')uiDecorateBrowsing();
 }
