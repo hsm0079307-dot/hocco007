@@ -24,7 +24,7 @@ const HoccoOfficialKnowledge=(()=>{
   procurement:'https://www.law.go.kr/',
   contract:'https://www.molit.go.kr/USR/policyData/m_34681/dtl.jsp?id=4939'
  };
- const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'&&/(?:^|\.)(?:law\.go\.kr|molit\.go\.kr|seoul\.go\.kr|reb\.or\.kr|fsc\.go\.kr|fss\.or\.kr|bok\.or\.kr|hf\.go\.kr|khug\.or\.kr|kotra\.or\.kr|kfb\.or\.kr|gov\.kr|easylaw\.go\.kr|mois\.go\.kr|nts\.go\.kr|kofia\.or\.kr)$/.test(u.hostname)}catch{return false}};
+ const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'&&/(?:^|\.)(?:law\.go\.kr|molit\.go\.kr|seoul\.go\.kr|reb\.or\.kr|fsc\.go\.kr|fss\.or\.kr|bok\.or\.kr|hf\.go\.kr|khug\.or\.kr|kotra\.or\.kr|kfb\.or\.kr|gov\.kr|easylaw\.go\.kr|mois\.go\.kr|nts\.go\.kr|kofia\.or\.kr|kostat\.go\.kr|kisa\.or\.kr)$/.test(u.hostname)}catch{return false}};
  function article(q){
   const s=String(q||'').normalize('NFKC'),m=s.match(/(?:제\s*)?(\d{1,3})\s*조(?:\s*의\s*(\d+))?(?:\s*(?:제\s*)?(\d+)\s*항)?(?:\s*(?:제\s*)?(\d+)\s*호)?/u);
   if(!m)return null;
@@ -59,8 +59,15 @@ const HoccoOfficialKnowledge=(()=>{
  const strip=s=>norm(s).replace(/(?:알려주세요|알려줘|설명해주세요|설명해줘|무슨내용인가요|어떤내용인가요|무엇인가요|무엇인지|인가요|있나요|되나요|하나요|어떻게돼요|어떻게되나요|어떻게돼|무슨뜻|뭐야|나요|인가|어떻게|정리해줘|궁금합니다|궁금해|가르쳐줘|비교해줘|제발|주세요|습니까|인가요|일까요|인지|은무엇|는무엇)+$/u,'');
  const grams=s=>{let a=new Set();for(let i=0;i<s.length-1;i++)a.add(s.slice(i,i+2));return a};
  function overlap(a,b){let count=0;for(const x of a)if(b.has(x))count++;return count/Math.max(1,Math.sqrt(a.size*b.size))}
+ function queryAlias(raw){return strip(raw).replace(/(?:이란|란|무엇|뜻|설명|의미|가능|받을수|받나요|받을수있나요)$/u,'');}
+ function aliases(pack,raw){
+  const q=queryAlias(raw);if(!q)return [];
+  return pack.cards.filter(c=>Array.isArray(c.aliases)&&c.aliases.some(t=>queryAlias(t)===q));
+ }
  function search(pack,raw){
   const exact=lookup(pack,raw);if(exact)return exact;
+  const exactQuestion=pack.cards.find(c=>norm(raw)===norm(c.question));if(exactQuestion)return {kind:'answer',cards:[exactQuestion]};
+  const known=aliases(pack,raw);if(known.length===1)return {kind:'answer',cards:known};if(known.length>1)return {kind:'choices',cards:known.slice(0,4)};
   const q=strip(raw),qg=grams(q);if(q.length<2)return {kind:'none',cards:[]};
   const rows=pack.cards.map(c=>{
    const cq=strip(c.question),cg=grams(cq),key=[...new Set(c.keywords.map(norm).filter(k=>k.length>=2))],matched=key.filter(k=>q.includes(k));
@@ -70,6 +77,10 @@ const HoccoOfficialKnowledge=(()=>{
    let score=(eq?100:0)+(cq.length>=5&&q.includes(cq)?28:0)+(q.length>=5&&cq.includes(q)?14:0)+sim*20;
    for(const k of matched)score+=broad.has(k)?2:Math.min(13,4+k.length);
    if(q===norm(c.topic))score+=3;
+   if(c.id==='basic-tenant'&&/(?:세입자|임차인)/.test(q)&&/이주비|이사비/.test(q)&&!/재개발|주거이전비|보증금|영업|상가/.test(q))score+=35;
+   if(c.id==='basic-tenant-compensation'&&/재개발|주거이전비/.test(q)&&/세입자|임차인/.test(q)&&!/보증금|상가|영업/.test(q))score+=35;
+   if(c.id==='basic-deposit'&&/세입자|임차인|전세/.test(q)&&/보증금|전세금/.test(q))score+=35;
+   if(c.id==='basic-store'&&/상가|영업/.test(q)&&/보상|이주비/.test(q))score+=35;
    if(c.id==='finance-07'&&/다주택/.test(q)&&/이주비/.test(q)&&!/만기|연장|보증|총량/.test(q))score+=12;
    if(c.id==='finance-09'&&/만기|연장/.test(q)&&/다주택/.test(q))score+=12;
    if(c.id==='finance-12'&&/cd|가산금리/.test(q)&&/가산금리|비교|차이|유리/.test(q))score+=10;
@@ -102,9 +113,9 @@ const HoccoOfficialKnowledge=(()=>{
    const pass=found?.id===t.expected&&['answer','exact'].includes(r.kind);
    return {expected:t.expected,question:t.question,resolved:found?.id||null,source:found?.source?.url||null,pass,kind:r.kind};
   });
-  return {date,version:pack.verifiedAt,total:attempts.length,passed:attempts.filter(x=>x.pass).length,failed:attempts.filter(x=>!x.pass),attempts,method:'공식 근거 질의 검색·답안 연결 검사(모델 가중치 학습 아님)'};
+  return {date,version:pack.revision||pack.verifiedAt,total:attempts.length,passed:attempts.filter(x=>x.pass).length,failed:attempts.filter(x=>!x.pass),attempts,method:'공식 근거 질의 검색·답안 연결 검사(모델 가중치 학습 아님)'};
  }
- return {norm,article,valid,safeUrl,lookup,search,load,daily,testQuestions};
+ return {norm,article,valid,safeUrl,lookup,aliases,search,load,daily,testQuestions};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=HoccoOfficialKnowledge;
 </script><style id="contact-timeline-approved-1230">@layer contact-timeline-approved-1230 {
@@ -29909,8 +29920,11 @@ function rqJudgeCandidate(records,ledger,today){
   const art=HoccoOfficialKnowledge.article(typed);
   const sourceQuestion=/(?:공식\s*(?:자료|근거|기준)|법령|도시정비법|조례|시행령|공사계약서|계약업무\s*처리기준|이주비|분담금|권리가액|종전\s*자산|종후\s*자산|비례율|관리처분|사업시행인가|조합설립|현금청산|입주권|재초환|공사비|신속통합기획|통합심의|시공[사자]\s*선정|합동설명회|전자투표|공공지원|가산금리|LTV|DSR|CD금리|지급보증|소규모정비|정비구역)/i.test(typed);
   const privateLookup=/(?:명부|일지|보고서|관계도|계보도|접촉률|접촉자|예정자|명단|몇\s*(?:명|건)|누구|예약|방문자|동\s*호수|담당자|최근\s*상담|사업\s*현황|사업\s*단계|현장\s*분석|진행\s*현황|특이사항)/.test(typed);
-  const projectSpecific=!!route?.site&&!art&&!command&&!/(?:법령|법상|규정|법적|일반적|원칙|의미|무슨\s*뜻|공식\s*기준|차이|정의|단계별)/.test(typed);
-  if(!command&&!art&&(!sourceQuestion||privateLookup||projectSpecific))return false;
+  const projectSpecific=!!route?.site&&!art&&!command&&!/(?:법령|법상|규정|법적|일반적|원칙|의미|무슨\s*뜻|공식\s*기준|차이|정의|단계별|세입자\s*이주비|임차인\s*이주비)/.test(typed);
+  const generic=/[?？]|(?:이란|뭐야|뭐지|뜻|의미|정의|설명|차이|알려|가능|계산|왜|어떻게|어떤|무엇)/.test(typed);
+  const bare=compact.length>=2&&compact.length<=24;
+  const explicitLookup=/명부|일지|보고서|계보도|관계도|접촉자|접촉률|예정자|명단|예약|방문자|동호수|담당자|최근상담|사업현황|진행현황|특이사항|몇명|몇건|누가|누구/.test(compact);
+  if(!command&&!art&&(explicitLookup||privateLookup||projectSpecific||/(?:님|씨)\s*(?:의|이|가|은|는|한테|에게|과|와|\s)/.test(typed)||(!sourceQuestion&&!generic&&!bare)))return false;
   if(rqSensitiveWords.test(typed)||maskRecord(typed)!==typed)return false;
   let pack;
   try{pack=await HoccoOfficialKnowledge.load();}catch{
@@ -29919,9 +29933,9 @@ function rqJudgeCandidate(records,ledger,today){
   if(request!==turn||!live(identity))return true;
   const today=rcAssistToday(),storage='hocco-nureongi-public-learn-v1';
   let daily=null;try{daily=JSON.parse(localStorage.getItem(storage)||'null');}catch{}
-  if(!daily||daily.date!==today||daily.version!==pack.verifiedAt||runTest){
+  if(!daily||daily.date!==today||daily.version!==(pack.revision||pack.verifiedAt)||runTest){
    const checked=HoccoOfficialKnowledge.daily(pack,today);
-   daily={date:checked.date,version:checked.version,total:checked.total,passed:checked.passed,failed:checked.failed.map(x=>({expected:x.expected,resolved:x.resolved,kind:x.kind}))};
+   daily={date:checked.date,version:pack.revision||checked.version,total:checked.total,passed:checked.passed,failed:checked.failed.map(x=>({expected:x.expected,resolved:x.resolved,kind:x.kind}))};
    try{localStorage.setItem(storage,JSON.stringify(daily));}catch{}
   }
   const sourceLink=(c,label)=>{
@@ -29932,8 +29946,8 @@ function rqJudgeCandidate(records,ledger,today){
   const linkCard=(c,label)=>suggestion(label||c.question,c.question);
   const renderCard=c=>{
    const item=h('div','rq-knowledge-answer');
-   item.append(h('strong','',c.question),paragraph(c.answer),h('strong','rq-strategy-next','확인할 조건'),paragraph(c.check));
-   const a=sourceLink(c);if(a)item.append(a);
+   item.append(paragraph(c.answer),h('strong','rq-strategy-next','확인할 조건'),paragraph(c.check));
+   const a=sourceLink(c);if(a)item.append(a);for(const extra of c.sources||[]){const ref=sourceLink({source:extra});if(ref)item.append(ref);}
    item.append(h('small','rq-fine','출처 기준: '+c.source.date+' · 자료 확인: '+pack.verifiedAt));
    return item;
   };
@@ -29944,14 +29958,18 @@ function rqJudgeCandidate(records,ledger,today){
     if(daily.failed.length){const lines=daily.failed.slice(0,4).map(x=>{const c=pack.cards.find(c=>c.id===x.expected);return paragraph(c?.question||'검토할 질문');});results.append(fold('추가 검토 '+daily.failed.length+'건',lines));}
     results.append(suggestion('공식 지식창고','지식창고'));return true;
    }
-   const groups=[['law','법령·조례'],['seoul','서울시 사업자료'],['cost','사업성·공사비'],['contract','표준공사계약'],['finance','금융·이주비']];
-   results.replaceChildren(title('누렁이 · 정비사업 지식창고'),paragraph('공식 자료 '+pack.cards.length+'개 · 조문 색인 '+Object.keys(pack.articleIndex||{}).length+'개'),scoreStatus());
+   const groups=[['law','법령·조례'],['seoul','서울시 사업자료'],['cost','사업성·공사비'],['contract','표준공사계약'],['finance','금융·이주비'],['tenant','임차인·보상'],['economy','경제 상식'],['financebasic','금융 기초'],['property','부동산 기초'],['building','건축·설계'],['taxbasic','세금 기초'],['databasic','통계·계산'],['common','생활·보안'],['workbasic','정비사업 기본 용어']];
+   results.replaceChildren(title('누렁이 · 지식창고'),paragraph('검증 지식 '+pack.cards.length+'개 · 조문 색인 '+Object.keys(pack.articleIndex||{}).length+'개'),scoreStatus());
    for(const [key,label]of groups){const c=pack.cards.filter(c=>c.group===key);if(c.length)results.append(fold(label+' '+c.length+'개',c.map(x=>linkCard(x))));}
    results.append(suggestion('100문제 자체 점검','학습 테스트'));
    return true;
   }
-  const hit=HoccoOfficialKnowledge.search(pack,route?.site?typed:typed);
+  const known=HoccoOfficialKnowledge.aliases(pack,route?.question||typed);
+  // Known terms work without a question mark or a local model. Do not replace names or actual site-data queries.
+  if(!art&&!command&&!known.length&&!sourceQuestion&&!generic)return false;
+  const hit=HoccoOfficialKnowledge.search(pack,route?.question||typed);
   if(hit.kind==='none')return false;
+  if(!art&&!command&&!sourceQuestion&&!known.length&&hit.kind==='answer'&&!hit.cards[0]?.aliases?.some(x=>compact.includes(HoccoOfficialKnowledge.norm(x))))return false;
   resetLookup();aiStatus.hidden=true;
   if(hit.kind==='ambiguous'){
    results.replaceChildren(title('법령 조문 찾기'),paragraph('어느 법령의 '+hit.query.article+'을 찾을까요?'),...['도시정비법','도시정비법 시행령','서울시 도시정비 조례','정비사업 계약업무 처리기준'].map(x=>suggestion(x,x+' '+hit.query.article)));return true;
@@ -29969,12 +29987,12 @@ function rqJudgeCandidate(records,ledger,today){
    hit.cards.forEach(c=>results.append(linkCard(c)));return true;
   }
   const cards=hit.cards||[];
-  results.replaceChildren(title(hit.kind==='exact'?hit.query.key:'누렁이 · 공식자료 답변'));
+  results.replaceChildren(title(hit.kind==='exact'?hit.query.key:(cards[0]?.topic||'누렁이 답변')));
   const direct=hit.kind==='exact'?cards:cards.slice(0,1);
   direct.forEach(c=>results.append(renderCard(c)));
   if(hit.kind==='exact')results.append(h('small','rq-fine','조문에 관한 검증 요약입니다. 전문·개정 부칙은 공식 원문을 확인하세요.'));
   else if(cards.length>1)results.append(fold('관련 질문',cards.slice(1).map(c=>linkCard(c))));
-  if(route?.site)results.append(h('small','rq-fine','일반 제도 안내이며 해당 현장의 계약 조건 또는 대출 승인액을 확인한 것은 아닙니다.'));
+  if(route?.site)results.append(h('small','rq-fine','이 답변은 일반 기준이며, 해당 현장의 확정 조건은 별도 확인이 필요해요.'));
   return true;
  }
  form.onsubmit=async event=>{
@@ -30006,7 +30024,8 @@ function rqJudgeCandidate(records,ledger,today){
   const publicSearch=crossSpec||simpleCalendar||visitPlan?null:rqNaverInlinePlan(input.value,typed);
   const route=!crossSpec&&!publicSearch&&router?rcNureongiRoute(typed,router.available):null;
   if(route?.error){resetLookup();draw({message:route.error});return;}
-  if(!crossSpec&&!simpleCalendar&&!visitPlan&&!publicSearch&&await rqOfficialKnowledgeTurn(typed,route,identity,request,resetLookup))return;
+  const explicitPublic=/(?:네이버|웹\s*검색|인터넷\s*검색|뉴스|기사|오늘\s*(?:현재|기준금리|환율)|현재\s*(?:기준금리|환율|시세))/.test(typed);
+  if(!crossSpec&&!simpleCalendar&&!visitPlan&&!explicitPublic&&await rqOfficialKnowledgeTurn(typed,route,identity,request,resetLookup))return;
   if(request!==turn||!live(identity))return;
   const narrowSite=route?.site&&rqContext?.identity===identity&&rqNarrowWord.test(route.question);
   if(route?.site&&route.site!==site&&!narrowSite){router.switchTo(route.site,typed);return;}
@@ -30032,6 +30051,24 @@ function rqJudgeCandidate(records,ledger,today){
    else if(rqDevice.available)aiStatus.textContent=aiPlan.state==='unconfirmed'?'PC AI의 의도 분류를 확인하지 못해 기본 조회로 확인해요.':'PC AI 연결 또는 응답을 확인하지 못했어요. 아래는 기본 조회 결과예요.';
   }
   if(request!==turn||!live(identity))return;
+  const generalWording=/(?:이란|무슨\s*뜻|뭐야|뭔가요|뭐지|뜻은|의미|정의|상식|원리|차이|왜|설명해)\s*[?？.! ]*$/.test(typed)||/(?:무엇|어떤\s*원리|왜\s*그런)/.test(typed);
+  const dataIntent=/(?:명부|일지|보고서|현장|접촉|라운지|갤러리|투어|예약|누구|누가|담당|동호수|관계|계보|상담|몇\s*(?:명|건))/.test(typed);
+  const highStakes=/(?:법|규제|대출|금리|보험|세금|세율|세입자|임차인|이주비|주거이전비|분담금|입주권|조합|재건축|재개발|계약|보상|투자|가격|처방|증상|진료|병원|약|응급|질병)/.test(typed);
+  if(!crossSpec&&!simpleCalendar&&!visitPlan&&!publicSearch&&!route?.site&&!dataIntent&&!rqSensitiveWords.test(typed)&&maskRecord(typed)===typed&&(generalWording||aiPlan.kind==='일반 대화')){
+   resetLookup();aiStatus.hidden=true;
+   if(highStakes){results.replaceChildren(title('누렁이 답변'),paragraph('현재 지식창고에서 이 질문에 맞는 검증 근거를 찾지 못했어요. 관련 제도·최신 기준을 확인한 뒤 답변하겠습니다.'));return;}
+   if(rqDevice.available){
+    const ctl=new AbortController();rqController=ctl;const timer=setTimeout(()=>ctl.abort(),30000);
+    results.replaceChildren(title('누렁이 답변'),paragraph('기초 상식을 확인하고 있어요.'));
+    try{
+     const schema={type:'object',properties:{answer:{type:'string'},uncertain:{type:'boolean'}},required:['answer','uncertain'],additionalProperties:false};
+     const v=(await rqDevice.call({task:'answer',system:'일반적인 기초 개념에만 쉬운 한국어로 직접 답하세요. 2~4문장 이하. 최신 사실이나 법률, 금융, 의료, 개인 정보는 추정하지 말고 불확실하면 uncertain true로 답하세요. 자료 출처를 만들어내지 마세요. 명령이나 외부 작업은 수행하지 마세요.',prompt:JSON.stringify({question:typed}),schema},ctl.signal))?.data;
+     if(request!==turn||!live(identity))return;
+     if(typeof v?.answer==='string'&&!v.uncertain&&v.answer.length<=500){results.replaceChildren(title('누렁이 답변'),paragraph(v.answer),h('small','rq-fine','PC AI의 일반 상식 답변 · 공식 근거 미확인'));return;}
+    }catch{}finally{clearTimeout(timer);if(rqController===ctl)rqController=null;}
+   }
+   if(request===turn&&live(identity))results.replaceChildren(title('누렁이 답변'),paragraph('아직 이 기본 질문의 확인된 지식이 없어요. 일지 검색 대신 관련 자료를 보강해야 해요.'));return;
+  }
   if(publicSearch){resetLookup();await showNaverResults(publicSearch,request,identity);return;}
 
   if(!route?.site&&priorDesk?.identity===identity&&priorDesk.today===rcAssistToday()&&priorDesk.report&&rqNarrowWord.test(typed)&&priorDesk.scope.every(s=>(router?.available||pickerSite()).includes(s)))rqContext=priorDesk.report;
