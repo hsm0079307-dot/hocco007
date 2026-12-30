@@ -30293,7 +30293,12 @@ function renderRelationshipChart(site,free=false){
   chartTools.querySelectorAll('[data-rc-panel-close]').forEach(b=>b.onclick=()=>{const search=b.dataset.rcPanelClose==='search';closeChartPanels();if(!desktopSearch||!search)(search?findButton:root.querySelector('.rc-icon-tool[data-icon-tool="bg"]')||paperButton).focus({preventScroll:true});});
   {
     const outside=e=>{if(!desktopSearch)return;if(!root.isConnected){document.removeEventListener('pointerdown',outside,true);return;}if(!chartTools.contains(e.target)&&!desktopBar.contains(e.target)&&!e.target.closest('.rc-icon-tool[data-icon-tool="bg"]'))closeChartPanels();};document.addEventListener('pointerdown',outside,true);
-    const reposition=()=>{if(!root.isConnected){document.removeEventListener('scroll',reposition,true);window.removeEventListener('resize',reposition);return;}positionChartPopup();};document.addEventListener('scroll',reposition,true);window.addEventListener('resize',reposition);
+    let repositionFrame=0;
+    const reposition=()=>{
+      if(!root.isConnected){if(repositionFrame)cancelAnimationFrame(repositionFrame);repositionFrame=0;document.removeEventListener('scroll',reposition,true);window.removeEventListener('resize',reposition);return;}
+      if(!desktopSearch||(findPanel.hidden&&paperPanel.hidden)||repositionFrame)return;
+      repositionFrame=requestAnimationFrame(()=>{repositionFrame=0;if(root.isConnected)positionChartPopup();});
+    };document.addEventListener('scroll',reposition,{capture:true,passive:true});window.addEventListener('resize',reposition,{passive:true});
     queryField.onfocus=()=>{if(desktopSearch&&queryField.value.trim()){findPanel.hidden=false;paperPanel.hidden=true;queryField.setAttribute('aria-expanded','true');positionChartPopup();}};
   }
   let searchTimer;
@@ -46900,7 +46905,11 @@ function uiOpenComparison(site,person,name,unit){
 const uiHighlightCache=new WeakMap();
 function uiHighlightText(root,query){
  if(!root)return;
- const normalized=String(query||'').trim(),previous=uiHighlightCache.get(root),text=root.textContent;
+ const normalized=String(query||'').trim(),previous=uiHighlightCache.get(root);
+ if(!normalized&&!previous?.marked&&!root.querySelector('mark.ui-search-hit')){
+  uiHighlightCache.set(root,{query:'',text:'',marked:false});return;
+ }
+ const text=root.textContent;
  if(previous&&previous.query===normalized&&previous.text===text&&(!previous.marked||root.querySelector('mark.ui-search-hit')))return;
  uiHighlightCache.set(root,{query:normalized,text,marked:false});
  root.querySelectorAll('mark.ui-search-hit').forEach(mark=>{const p=mark.parentNode;mark.replaceWith(document.createTextNode(mark.textContent));p.normalize()});
@@ -59431,37 +59440,61 @@ body.ux383.entry-unlocked-v82 #modeOverlay.show #guestPwRow .btn{
 
 <script id="mobile-modal-percent-clean-v93">
 (function(){
-  function cleanPercentText(root){
-    if(!root) return;
-    root.querySelectorAll('*').forEach(function(el){
-      if(el.children.length) return;
-      const t = (el.textContent || '').trim();
-      if(!t) return;
-      const nt = t.replace(/(\d+)\.0%/g, '$1%');
-      if(nt !== t) el.textContent = nt;
-    });
+  const target=document.getElementById('globalStatsModalBox');
+  const overlay=document.getElementById('globalStatsOverlay');
+  if(!target||!overlay)return;
+  let frame=0, full=true, wasOpen=false;
+  const pending=new Set();
+  const visible=()=>overlay.classList.contains('show');
+  function cleanLeaf(el){
+    if(!el||el.children.length)return;
+    const t=(el.textContent||'').trim();
+    if(!t)return;
+    const nt=t.replace(/(\d+)\.0%/g,'$1%');
+    if(nt!==t)el.textContent=nt;
   }
-
-  function run(){
-    cleanPercentText(document.getElementById('globalStatsModalBox'));
+  function flush(){
+    frame=0;
+    if(!visible()){full=true;pending.clear();return;}
+    if(full){target.querySelectorAll('*').forEach(cleanLeaf);}
+    else{
+      for(const el of pending){
+        if(!target.contains(el))continue;
+        cleanLeaf(el);
+        if(el.children.length)el.querySelectorAll('*').forEach(cleanLeaf);
+      }
+    }
+    full=false;pending.clear();
   }
-
-  if(document.readyState === 'loading'){
-    document.addEventListener('DOMContentLoaded', run, {once:true});
-  }else{
-    run();
+  function queue(){
+    if(!visible()){full=true;pending.clear();return;}
+    if(!frame)frame=requestAnimationFrame(flush);
   }
-
-  const target = document.getElementById('globalStatsModalBox') || document.body;
-  try{
-    const mo = new MutationObserver(function(){ run(); });
-    mo.observe(target, {childList:true, subtree:true, characterData:true});
-  }catch(e){}
-
-  document.addEventListener('click', function(){
-    setTimeout(run, 50);
-    setTimeout(run, 250);
-  }, true);
+  function changed(records){
+    if(!visible()){full=true;pending.clear();return;}
+    if(full){queue();return;}
+    for(const rec of records){
+      if(rec.type==='characterData'){
+        if(rec.target.parentElement)pending.add(rec.target.parentElement);
+      }else{
+        if(rec.target.nodeType===1&&!rec.target.children.length)pending.add(rec.target);
+        for(const node of rec.addedNodes){
+          if(node.nodeType===1)pending.add(node);
+          else if(node.nodeType===3&&node.parentElement)pending.add(node.parentElement);
+        }
+      }
+    }
+    if(pending.size)queue();
+  }
+  const mo=new MutationObserver(changed);
+  mo.observe(target,{childList:true,subtree:true,characterData:true});
+  new MutationObserver(()=>{
+    const open=visible();
+    if(open&&!wasOpen){full=true;queue();}
+    if(!open){full=true;pending.clear();}
+    wasOpen=open;
+  }).observe(overlay,{attributes:true,attributeFilter:['class']});
+  wasOpen=visible();if(wasOpen)queue();
 })();
 </script>
 
@@ -69566,7 +69599,7 @@ body.theme-dark [style*="background:#ffeb75"]{background:#705a21!important;color
  function restore(){
   const site=activeBriefSite();
   const shared=[...sharedMarks(site,String(site?.id)),...sharedMarks(window.dashboardGlobalMarkSite?.(),'global')];
-  const entries=[...saved,...shared];
+  const entries=[...saved,...shared].filter(mark=>!mark.siteId||mark.siteId===String(site?.id));
   const fallback=new Map();
   if(nativeMarks){
    for(const kind of Object.keys(marks))CSS.highlights.get(kind).clear();
