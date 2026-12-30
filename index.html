@@ -13669,7 +13669,7 @@ function events(ex){
  // 월별 날짜 이력(예: AP · 9월 날짜)을 실제 날짜별 기록으로 우선하고,
  // 접촉내역/현재상태 열(예: AX · 접촉내역)은 월 날짜 기록이 없을 때만 보조로 사용한다.
  const mgrKey=v=>norm(str(v).replace(/\s*(본부장|실장|팀장|부장|차장|과장|대리|사원|주임)$/,''));
- const sourceRank=e=>{const s=norm((e&&e.sourceColumn)||'')+'|'+norm((e&&e.sourceHeader)||'');if(/(?:1[0-2]|[1-9])월날짜/.test(s)||/월날짜/.test(s))return 50;if(/상담내용|비고|특이사항/.test(s))return 40;if(/접촉내역|접촉여부|금일접촉/.test(s))return 10;return 30};
+ const sourceRank=e=>{const s=norm((e&&e.sourceColumn)||'')+'|'+norm((e&&e.sourceHeader)||'');if(/(?:1[0-2]|[1-9])월날짜/.test(s)||/월날짜/.test(s)||/(?:20\d{2}|\d{2})년(?:1[0-2]|0?[1-9])월/.test(s))return 50;if(/상담내용|비고|특이사항/.test(s))return 40;if(/접촉내역|접촉여부|금일접촉/.test(s))return 10;return 30};
  const collapsed=new Map();
  values.forEach(e=>{
    const k=e.personId+'|'+e.date+'|'+mgrKey(e.manager);
@@ -14054,7 +14054,7 @@ function schema(rows,X){
  let start=hr+1;while(start<Math.min(rows.length,hr+4)&&!text(rows[start]?.[find(['성명','성명(소유주)','소유자명','소유주명','이름'])]))start++;
  const s={headerRow:hr,startRow:start,name:find(['성명','성명(소유주)','소유자명','소유주명','이름']),member:find(['조합원','소유주']),manager:find(['담당','담당자']),unit:find(['동호수','동-호수']),dong:find(['동','동명']),parcel:find(['지번','번지']),hosu:find(['호수','호']),status:find(['접촉','누계접촉']),serial:headers.findIndex(v=>/^(?:no\.?|번호|연번)$/i.test(norm(v))),roles:[],notes:[],months:[],categories:[]};
  s.birth=find(['생년월일','생년월일(주민번호)','생년월일/주민번호','주민번호','주민등록번호','주민번호(생년월일)']);
- headers.forEach((v,c)=>{const h=norm(v);const hm=h.match(/^(?:(20\d{2}|\d{2})(?:년|[.\/-]))?(1[0-2]|0?[1-9])월날짜$/);if(hm)s.months.push({c,month:+hm[2],year:hm[1]?Number(hm[1])+(hm[1].length===2?2000:0):null});if(/^(임대의원|정사위원?|동대표|통장|통반장|직책|어머니회|노인정|그외|추진위|재준위원|비대위|BM|20기동대표)$/.test(h))s.roles.push(c);if(/(비고|상담내용|특이사항)/.test(h))s.notes.push(c)});
+ headers.forEach((v,c)=>{const h=norm(v);const hm=h.match(/^(?:(20\d{2}|\d{2})(?:년|[.\/-]))?(1[0-2]|0?[1-9])월(날짜)?$/);if(hm&&(hm[1]||hm[3]))s.months.push({c,month:+hm[2],year:hm[1]?Number(hm[1])+(hm[1].length===2?2000:0):null});if(/^(임대의원|정사위원?|동대표|통장|통반장|직책|어머니회|노인정|그외|추진위|재준위원|비대위|BM|20기동대표)$/.test(h))s.roles.push(c);if(/(비고|상담내용|특이사항)/.test(h))s.notes.push(c)});
  const group=headers.findIndex(v=>/접촉내역|접촉여부|금일접촉/.test(norm(v)));
  if(group>=0){for(let c=group;c<Math.min(group+9,headers.length);c++){if(c>group&&norm(headers[c]))break;const h=[rows[hr+1]?.[c],rows[hr+2]?.[c]].map(method).find(Boolean);if(h)s.categories.push({c,method:h})}}
  // Only property columns before the primary owner name identify the owned unit; later addresses may be residences.
@@ -14429,6 +14429,149 @@ const L = (function(){
 <script>
 (function(){
   const STORAGE_KEY = 'realestate-sites-v1';
+// Year closing is a separate, read-only copy made from the selected final 2026 upload.
+// The live workbook and saved chart remain untouched; no report data is embedded in this code.
+const FF_CLOSED_YEAR=2026,FF_CLOSED_END='2026-12-31';
+const ffYearViews=new WeakMap(),ffYearMergeCache=new WeakMap();
+function ffYearOf(stats){
+ const n=Number(stats?.importInfo?.year)||Number(String(stats?.importInfo?.asOfDate||stats?.syncedAt||'').slice(0,4));
+ return Number.isInteger(n)&&n>=2000&&n<=2100?n:0;
+}
+function ffHasClosedYear(site){
+ const a=site?.contactYearArchives?.[FF_CLOSED_YEAR];
+ return a?.year===FF_CLOSED_YEAR&&a?.stats?.source==='excel-master'&&(Array.isArray(a.stats.people)||a.stats.totalOwners===0);
+}
+function ffYearCompactStats(s){
+ if(!s)return null;
+ // Keep exact denominators, identity, roles, statuses and full dated records; omit duplicated source-cell payload and private contact/address fields.
+ const keys=['personId','name','unit','parcel','dong','role','primaryRole','roleFlag','manager','managerOriginal','memberFlag','rosterNo','sourceRow','contactMethod','contacted','todayContactMethod','_historyStatusMethod','_historyLastSuccessDate','galleryTourStatus','gallerySourceChecked','loungeVisitStatus','loungeSourceChecked'];
+ const take=(p,fields)=>Object.fromEntries(fields.filter(k=>p[k]!==undefined).map(k=>[k,p[k]]));
+ const rows=(s.people||[]).map(p=>({...take(p,keys),noteSources:[]}));
+ const eventKeys=['personId','name','manager','unit','parcel','dong','role','memberFlag','date','method','text','sourceRow','sourceColumn','sourceHeader','eventSource','id','sourceIds','sourceFile','sourceSheet'];
+ const clip=list=>(Array.isArray(list)?list:[]).filter(e=>String(e?.date||'')&&e.date<=FF_CLOSED_END).map(e=>take(e,eventKeys));
+ return {source:'excel-master',_historyLedger:true,_ffClosedYear:2026,syncedAt:String(s.syncedAt||''),snapshotPolicy:s.snapshotPolicy||'latest-workbook-only-v1',
+  importInfo:{year:2026,asOfDate:(String(s.importInfo?.asOfDate||FF_CLOSED_END).slice(0,10)>FF_CLOSED_END?FF_CLOSED_END:String(s.importInfo?.asOfDate||FF_CLOSED_END).slice(0,10)),version:3,fileName:s.importInfo?.fileName||'',sheetName:s.importInfo?.sheetName||''},
+  totalOwners:Number(s.totalOwners||0),contactedOwners:Number(s.contactedOwners||0),uncontactedOwners:Number(s.uncontactedOwners||0),contactRate:Number(s.contactRate||0),todayContactedOwners:Number(s.todayContactedOwners||0),roleOwners:Number(s.roleOwners||0),
+  people:rows,reportEvents:clip(s.reportEvents||s.contactEvents),dailyContactEvents:clip(s.dailyContactEvents),
+  byManager:s.byManager||{},byDong:s.byDong||{},byRole:s.byRole||{},monthDateColumns:s.monthDateColumns||{},
+  ...(s.nonMembers?{nonMembers:ffYearCompactStats(s.nonMembers)}:{})};
+}
+function ffYearHydrate(s){
+ if(!s)return null;
+ const reports=Array.isArray(s.reportEvents)?s.reportEvents:[],notes=new Map();
+ for(const e of reports)if(e.personId&&e.text){if(!notes.has(e.personId))notes.set(e.personId,[]);notes.get(e.personId).push(e.date+' '+e.text);}
+ return {...s,people:Array.isArray(s.people)?s.people.map(p=>({...p,note:(notes.get(p.personId)||[]).slice().reverse().join('\n'),noteSources:[]})):[],reportEvents:reports,contactEvents:reports.filter(e=>smIsSuccessMethod(e.method)),dailyContactEvents:Array.isArray(s.dailyContactEvents)?s.dailyContactEvents:[],nonMembers:s.nonMembers?ffYearHydrate(s.nonMembers):null,_historyLedger:true,_ffClosedYear:FF_CLOSED_YEAR};
+}
+function ffYearArchiveMake(site){
+ if(ffHasClosedYear(site))return site.contactYearArchives[FF_CLOSED_YEAR];
+ const raw=site?.excelStats;
+ if(!raw||raw.source!=='excel-master'||ffYearOf(raw)!==FF_CLOSED_YEAR)throw Error('26년 최종 명부를 먼저 올려 주세요.');
+ const stats=smContactHistoryLedger(ffIdentityProject(site,raw));
+ const frozen=ffYearCompactStats(stats);
+ return {year:FF_CLOSED_YEAR,closedAt:new Date().toISOString(),asOfDate:raw.importInfo?.asOfDate||'',importId:raw.importInfo?.importId||'',fileHash:raw.importInfo?.verifiedFileHash||raw.importInfo?.fileHash||'',stats:frozen};
+}
+function ffYearView(site,year){
+ if(!site||Number(year)!==FF_CLOSED_YEAR||!ffHasClosedYear(site))return site;
+ const archive=site.contactYearArchives[FF_CLOSED_YEAR],prior=ffYearViews.get(site);
+ if(prior?.archive===archive)return prior.view;
+ const stats=ffYearHydrate(archive.stats),view={...site,excelStats:stats,ownerRoster:stats.people,_ffClosedYear:FF_CLOSED_YEAR,_ffClosedAt:archive.closedAt};
+ ffYearViews.set(site,{archive,view});return view;
+}
+function ffYearMergeCurrent(site,raw){
+ if(!raw||ffYearOf(raw)<=FF_CLOSED_YEAR||!ffHasClosedYear(site)||site._ffClosedYear)return raw;
+ const archive=site.contactYearArchives[FF_CLOSED_YEAR],prior=ffYearMergeCache.get(site);
+ if(prior?.raw===raw&&prior.archive===archive)return prior.value;
+ function merge(live,past){
+  if(!live||!past||!Array.isArray(live.people)||!Array.isArray(past.people))return live;
+  const key=p=>p?.name&&(p.unit||p.parcel)?JSON.stringify([ffKey(p.name),ffKey(p.unit),ffKey(p.parcel),p.memberFlag==='비'?'비':'소유주']):'';
+  const index=list=>{const out=new Map();for(const p of list){const k=key(p);if(!k)continue;const items=out.get(k)||[];items.push(p);out.set(k,items);}return out;};
+  const oldIndex=index(past.people),newIndex=index(live.people),map=new Map(),priorStatuses=new Map();
+  for(const [k,previous] of oldIndex){const next=newIndex.get(k);if(previous.length!==1||next?.length!==1)continue;const a=previous[0],b=next[0];if(!a.personId||!b.personId)continue;map.set(a.personId,b);if(smIsSuccessMethod(a.contactMethod))priorStatuses.set(b.personId,a.contactMethod);}
+  // A 2027 refusal or overwritten current-state circle cannot erase a successfully contacted 2026 owner.
+  const people=live.people.map(p=>!smIsSuccessMethod(p.contactMethod)&&priorStatuses.has(p.personId)?{...p,contactMethod:priorStatuses.get(p.personId),contacted:true}:p);
+  const current=[...(live.reportEvents||[])],existing=new Set([...(live.reportEvents||[]),...(live.contactEvents||[])].map(e=>JSON.stringify([e.personId,e.date,e.method])));
+  // The 2027 workbook owns live values. Fill only missing dated 2026 facts for unique, exact identity matches.
+  for(const e of past.reportEvents||[]){const p=map.get(e.personId);if(!p||e.date>FF_CLOSED_END)continue;const k=JSON.stringify([p.personId,e.date,e.method]);if(existing.has(k))continue;existing.add(k);current.push({...e,personId:p.personId,name:p.name,unit:p.unit,parcel:p.parcel||'',dong:p.dong||'',memberFlag:p.memberFlag||'',role:e.role||p.role||''});}
+  return {...live,people,reportEvents:current,_historyLedger:false};
+ }
+ const value={...merge(raw,archive.stats),nonMembers:merge(raw.nonMembers,archive.stats.nonMembers)};
+ ffYearMergeCache.set(site,{raw,archive,value});return value;
+}
+function ffYearImportGuard(site,incoming){
+ const old=site?.excelStats,year=ffYearOf(incoming),before=ffYearOf(old);
+ if(!old||!year)return '';
+ if(!before&&year>FF_CLOSED_YEAR&&!ffHasClosedYear(site))return '기존 명부의 이력 연도 확인 필요 · 기존 자료를 보호합니다.';
+ if(year>FF_CLOSED_YEAR&&before===FF_CLOSED_YEAR&&!ffHasClosedYear(site))return '26년 마감본이 없습니다. 최종 26년 명부 업로드 후 마감 저장을 먼저 실행하세요.';
+ if(year===FF_CLOSED_YEAR&&ffHasClosedYear(site))return '2026년은 이미 마감되었습니다. 마감본은 변경하지 않습니다.';
+ return '';
+}
+function ffYearCrossRange(range,year){
+ const first=String(year)+'-01-01',last=String(year)+'-12-31';
+ return {...range,start:range.start<first?first:range.start,end:range.end>last?last:range.end};
+}
+function ffYear2027Daily(source){
+ const direct=Array.isArray(source?.dailyContactEvents)?source.dailyContactEvents:[];
+ if(ffYearOf(source)<2027||source?._ffClosedYear)return null;
+ const key=e=>JSON.stringify([String(miPersonKey(e)||''),String(e.date||'')]);
+ const seenDay=new Set(direct.filter(e=>smIsKnownMethod(e.method)).map(key));
+ const historical=(source.reportEvents||[]).filter(e=>e.date>FF_CLOSED_END&&!seenDay.has(key(e))&&smIsKnownMethod(e.method));
+ return [...new Map([...historical,...direct].map(e=>[key(e)+'|'+e.method,e])).values()];
+}
+async function ffYearCloseOpen(){
+ if(guestMode||!(await ensureUnlocked())||window.dashboardPasswordAccess?.identity()?.role!=='admin')return;
+ if(editMode||logFormOpen||mfPendingValue()){alert('먼저 입력 중인 자료를 저장해 주세요.');return;}
+ const active=window.dashboardPasswordAccess.identity(),stillHere=()=>!guestMode&&window.dashboardPasswordAccess.identity()===active&&!mfPendingValue();
+ const read=(url,tag=false)=>fetch(url,{cache:'no-store',headers:tag?{'X-Firebase-ETag':'true'}:{},signal:AbortSignal.timeout(30000)});
+ const put=(url,tag,value)=>fetch(url,{method:'PUT',headers:{'Content-Type':'application/json','If-Match':tag},body:JSON.stringify(value),signal:AbortSignal.timeout(30000)});
+ const content=document.createElement('div');content.className='mi-import';content.textContent='현재 서버의 26년 명부를 확인하는 중…';
+ const modal=uxModal('2026년 마감 저장',content);
+ let fresh;
+ try{const r=await read(FIREBASE_DATA_WRITE_URL);if(!r.ok)throw Error('서버 자료 확인 실패');fresh=await r.json();if(!fresh?.offices)throw Error('현장 목록 확인 실패');}catch(e){content.textContent=e.message;return;}
+ const candidates=[],closed=[],unready=[];
+ for(const [office,list] of Object.entries(fresh.offices))if(Array.isArray(list))list.forEach((site,index)=>{
+  if(ffHasClosedYear(site)){closed.push({office,site,index});return;}
+  if(site?.excelStats?.source==='excel-master'&&ffYearOf(site.excelStats)===2026)candidates.push({office,site,index});
+  else if(site?.excelStats?.source==='excel-master'&&ffYearOf(site.excelStats)>2026)unready.push({office,site,index});
+ });
+ const header=document.createElement('div');header.className='mi-success';header.textContent='마감 대상 '+candidates.length+'개 · 마감 완료 '+closed.length+'개'+(unready.length?' · 26년 원본 확인 필요 '+unready.length+'개':'');
+ const note=document.createElement('p');note.textContent='최종 26년 명부를 모두 업로드한 뒤에만 저장하세요. 이미 저장한 마감본은 덮어쓰지 않습니다.';
+ const list=document.createElement('div');list.style='max-height:360px;overflow:auto';
+ for(const row of candidates){const el=document.createElement('div');el.style='display:flex;justify-content:space-between;gap:10px;padding:6px 2px;border-bottom:1px solid var(--line)';const a=document.createElement('span');a.textContent=row.site.name;const b=document.createElement('small');b.textContent=(row.site.excelStats.importInfo?.asOfDate||'기준일 미표기')+' · 기존 명부 '+Number(row.site.excelStats.totalOwners||0)+'명';el.append(a,b);list.append(el);}
+ for(const row of unready){const el=document.createElement('p');el.className='mi-error';el.textContent=row.site.name+' · 26년 원본 확인 필요';list.append(el);}
+ const actions=document.createElement('div');actions.className='mi-actions';const save=uxButton('2026년 마감 저장',()=>void run(),'btn btn-primary');save.disabled=!candidates.length;const close=uxButton('닫기',()=>modal.close(),'btn btn-ghost');actions.append(close,save);content.replaceChildren(header,note,list,actions);
+ async function run(){
+  if(save.disabled||!stillHere())return;save.disabled=true;close.disabled=true;let cursor=0,ok=0;const failures=[];
+  const root=FIREBASE_DATA_WRITE_URL.replace(/\.json$/,'');
+  async function worker(){
+   while(cursor<candidates.length&&stillHere()){
+    const row=candidates[cursor++],url=root+'/offices/'+encodeURIComponent(row.office)+'/'+row.index+'.json';
+    try{
+     const r=await read(url,true),tag=r.headers.get('etag'),remote=r.ok?await r.json():null;
+     if(!tag||String(remote?.id)!==String(row.site.id)||remote?.name!==row.site.name)throw Error('현장 위치 확인 필요');
+     if(ffHasClosedYear(remote)){ok++;continue;}
+     if(!ffRosterSame(remote.excelStats,row.site.excelStats))throw Error('마감 시안 이후 명부 변경 · 다시 확인');
+     if(!stillHere())throw Error('관리자 연결 변경');
+     const archive=ffYearArchiveMake(remote),next={...remote,contactYearArchives:{...(remote.contactYearArchives||{}),2026:archive}};
+     let wr;try{wr=await put(url,tag,next);}catch{}
+     if(wr?.status===412)throw Error('저장 직전 다른 변경 발생');
+     const check=await read(url);const saved=check.ok?await check.json():null;
+     if(!ffHasClosedYear(saved)||!ffRosterSame(saved.contactYearArchives[2026],archive))throw Error('저장 확인 필요 · 다시 열어 확인');
+     ok++;
+    }catch(e){failures.push(row.site.name+' · '+e.message);}
+    header.textContent='마감 저장 중 '+(ok+failures.length)+'/'+candidates.length;
+   }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+  let versionOk=false,refreshed=false;
+  if(ok&&stillHere()){versionOk=await monthlyImportVersion({base:FIREBASE_DATA_WRITE_URL,get:read,put},stillHere);try{const r=await read(FIREBASE_DATA_WRITE_URL);if(r.ok){const latest=await r.json();if(latest.offices){allOfficesData=latest.offices;localDataVersion=latest.dataVersion;changeLog=latest.changeLog;lastSavedStateSnapshot=uxClone(allOfficesData);sites=currentOffice===ALL_OFFICE?OFFICES.flatMap(o=>allOfficesData[o]||[]):allOfficesData[currentOffice]||[];try{await mfCacheWrite(STORAGE_KEY,JSON.stringify(allOfficesData));}catch{}refreshed=true;}}}catch{}}
+  if(!stillHere()&&cursor<candidates.length)failures.push('관리자 연결 변경으로 남은 현장은 저장하지 않았습니다.');
+  header.textContent='26년 마감 확인 '+ok+'개 · 확인 필요 '+failures.length+'개'+(ok&&(!versionOk||!refreshed)?' · 새로고침 후 확인':'');
+  list.replaceChildren(...failures.map(x=>{const p=document.createElement('p');p.className='mi-error';p.textContent=x;return p;}));
+  note.textContent='마감 완료 현장은 27년 명부 업로드 시 변경되지 않습니다.';
+  close.disabled=false;save.disabled=true;
+ }
+}
+
   const PENDING_OFFLINE_KEY = 'realestate-pending-offline-v1'; // 오프라인이라 로컬에만 저장된 변경사항이 있는지 표시
 
   // 저장공간이 비어있을 때(처음 열거나, 데이터가 유실된 경우) 채워넣을 기본 현장 데이터
@@ -14720,7 +14863,7 @@ window.addEventListener('storage',event=>{if(event.key===PENDING_OFFLINE_KEY)mfP
 // Recover an offline draft without replacing the complete database.
 function mfPendingSame(a,b){return monthlyImportSame(a,b);}
 function mfPendingPlan(base,local,remote){
- const groups=[],held=[],confirmed=[];const protectedFields=new Set(['id','excelStats','ownerBirthDates','guestDrafts','contactSummaryViews']);
+ const groups=[],held=[],confirmed=[];const protectedFields=new Set(['id','excelStats','ownerBirthDates','guestDrafts','contactSummaryViews','contactYearArchives']);
  if(!base||typeof base!=='object'){
   if(!mfPendingSame(local,remote))held.push({site:'기기 임시자료',field:'전체',reason:'이전 저장 기준 없음 · 백업 후 확인 필요'});
   return {groups,held,confirmed};
@@ -19891,7 +20034,7 @@ document.addEventListener('click',e=>{if(e.target.closest?.('.ff-attention>summa
         const matches=secondary.filter(s=>String(s.id)===String(site.id)&&s.name===site.name);
         if(matches.length!==1)continue;
         const extra=matches[0],incoming=extra.excelStats;
-        if(!managementAcceptExcelSnapshot(site.excelStats,incoming)){
+        if(ffYearImportGuard(site,incoming)||!managementAcceptExcelSnapshot(site.excelStats,incoming)){
           const current=site.excelStats;
           if(current&&incoming&&String(incoming.syncedAt||'')>String(current.syncedAt||'')){
             const diff=ffExcelDiff(current,incoming);
@@ -38471,7 +38614,8 @@ function onePaperPopup({title,subtitle,totals=[],body,full}){
     const rows = [];
     const managerTotals = {};
     const managerSiteCounts = {}; // { 담당자명: { 현장명: 방문일수 } }
-    allSites.forEach(s=>{
+    allSites.forEach(live=>{
+      const s=ffYearView(live,(baseDateOverride||reportBaseDate).getFullYear());
       const logsInRange = miReportLogs(s).filter(l=>{
         if(isTourBookingLog(l)) return false;
         if(!l.date) return false;
@@ -38701,7 +38845,7 @@ function onePaperPopup({title,subtitle,totals=[],body,full}){
     if(!toggle||mgrReportNonmembersDialog)return;
     const report=document.getElementById('mgrReportNonmembersRegion');if(!report)return;
     const content=document.createElement('div');content.className='mgr-nm-popup-content';
-    const selected=sites.find(s=>String(s.id)===String(report.dataset.siteId));
+    const selected=ffYearView(sites.find(s=>String(s.id)===String(report.dataset.siteId)),Number(report.dataset.start.slice(0,4)));
     if(report.firstElementChild)content.append(...[...report.children].map(child=>child.cloneNode(true)));
     else if(selected)content.innerHTML=rfNonMemberBlock(selected,{start:report.dataset.start,end:report.dataset.end},mgrBreakdownManagerFilter);
     if(!content.firstElementChild)return;
@@ -39336,6 +39480,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       // Keep the selected month when moving between sites.
       mgrBreakdownManagerFilter=null;
     }
+    site=ffYearView(site,mgrBreakdownNavDate.getFullYear());
     const excelMaster=smExcel(site);
     if(excelMaster){
       const range={start:smDateKey(new Date(mgrBreakdownNavDate.getFullYear(),mgrBreakdownNavDate.getMonth(),1)),end:smDateKey(new Date(mgrBreakdownNavDate.getFullYear(),mgrBreakdownNavDate.getMonth()+1,0))};
@@ -40140,7 +40285,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const d=reportSummaryDate;
     if(reportSummaryMode==='all')return{start:'0000-01-01',end:'9999-12-31',label:'전체 누계'};
     if(reportSummaryMode==='day'){const x=new Date(d.getFullYear(),d.getMonth(),d.getDate());return{start:cisDateKey(x),end:cisDateKey(x),label:`${x.getFullYear()}.${x.getMonth()+1}.${x.getDate()}`};}
-    if(reportSummaryMode==='week'){const s=cisMonday(d),e=new Date(s);e.setDate(e.getDate()+6);return{start:cisDateKey(s),end:cisDateKey(e),label:`${s.getMonth()+1}.${s.getDate()} ~ ${e.getMonth()+1}.${e.getDate()}`};}
+    if(reportSummaryMode==='week'){const s=cisMonday(d),e=new Date(s);e.setDate(e.getDate()+6);const r=ffYearCrossRange({start:cisDateKey(s),end:cisDateKey(e)},d.getFullYear());return{...r,label:r.start===cisDateKey(s)&&r.end===cisDateKey(e)?`${s.getMonth()+1}.${s.getDate()} ~ ${e.getMonth()+1}.${e.getDate()}`:r.start.slice(5).replace('-', '.')+' ~ '+r.end.slice(5).replace('-', '.')};}
     const s=new Date(d.getFullYear(),d.getMonth(),1),e=new Date(d.getFullYear(),d.getMonth()+1,0);
     return{start:cisDateKey(s),end:cisDateKey(e),label:`${s.getFullYear()}년 ${s.getMonth()+1}월`};
   }
@@ -40198,7 +40343,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     return{contacted:Math.min(total,contacted),total};
   }
   function cisRowData(pair,r){
-    const {site,office}=pair,x=smStats(site),periodMode=reportSummaryMode!=='all';
+    const {site:liveSite,office}=pair,site=ffYearView(liveSite,reportSummaryDate.getFullYear()),x=smStats(site),periodMode=reportSummaryMode!=='all';
     const events=smPeriodReportEvents(site,r,reportSummaryMode).filter(e=>smIsSuccessMethod(e.method));
     const periodRows=smPeriodPeople(events),cohort=smCanonicalCohort(site,r);
     const total=cohort.total,cum=cohort.contacted,rate=total?cum/total*100:0;
@@ -42084,7 +42229,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const d=siteMgmtDate;
     if(siteMgmtPeriod==='all')return{start:'0000-01-01',end:'9999-12-31',label:'전체 누계'};
     if(siteMgmtPeriod==='day'){const x=new Date(d.getFullYear(),d.getMonth(),d.getDate());return{start:smDateKey(x),end:smDateKey(x),label:`${x.getFullYear()}년 ${x.getMonth()+1}월 ${x.getDate()}일`};}
-    if(siteMgmtPeriod==='week'){const s=smMonday(d),e=new Date(s);e.setDate(e.getDate()+6);return{start:smDateKey(s),end:smDateKey(e),label:`${s.getMonth()+1}/${s.getDate()} ~ ${e.getMonth()+1}/${e.getDate()}`};}
+    if(siteMgmtPeriod==='week'){const s=smMonday(d),e=new Date(s);e.setDate(e.getDate()+6);const r=ffYearCrossRange({start:smDateKey(s),end:smDateKey(e)},d.getFullYear());return{...r,label:r.start===smDateKey(s)&&r.end===smDateKey(e)?`${s.getMonth()+1}/${s.getDate()} ~ ${e.getMonth()+1}/${e.getDate()}`:r.start.slice(5).replace('-', '/')+' ~ '+r.end.slice(5).replace('-', '/')};}
     const s=new Date(d.getFullYear(),d.getMonth(),1),e=new Date(d.getFullYear(),d.getMonth()+1,0);return{start:smDateKey(s),end:smDateKey(e),label:`${s.getFullYear()}년 ${s.getMonth()+1}월`};
   }
   function smInRangeDate(k,r){return k&&k>=r.start&&k<=r.end;}
@@ -42253,7 +42398,8 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
 
   function smExcel(site){
     const own=site&&site.excelStats;
-    if(own&&own.source==='excel-master')return smContactHistoryLedger(ffIdentityProject(site,own));
+    if(site?._ffClosedYear&&own?.source==='excel-master')return own;
+    if(own&&own.source==='excel-master')return smContactHistoryLedger(ffYearMergeCurrent(site,ffIdentityProject(site,own)));
     if(!site)return null;
 
     const key=smSiteLogicalKey(site.name||'');
@@ -42920,7 +43066,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     smDrillObserver?.disconnect();smDrillObserver=null;
     const logs=rows.map(smDrillCardLog);
     body.innerHTML=rows.length?logs.map(l=>buildVisitLogCard(l,null,null,{fullDate:true},site).replace('<article ','<article data-common-actions="1" ')).join(''):'<div class="sm-drill-empty">해당 인원이 없습니다.</div>';
-    if(!site)return;
+    if(!site||site._ffClosedYear)return;
     const cards=[...body.querySelectorAll('.mi-compact-report')];const enhance=card=>{if(card._smDrillLog)uiEnhanceCommonContactCard(card,site,card._smDrillLog);};
     if(typeof IntersectionObserver==='function')smDrillObserver=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){smDrillObserver?.unobserve(e.target);enhance(e.target);}},{root:body,rootMargin:'100px'});
     cards.forEach((card,i)=>{card._smDrillLog=logs[i];if(i<8||!smDrillObserver)enhance(card);else smDrillObserver.observe(card);});
@@ -42930,7 +43076,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const pick=smSelected();if(!pick)return;
     const data={...el.dataset},res=smFilterDrill(smDisplayStatsSite(pick.site),data.drill,data);
     const ov=smEnsureDrillModal();
-    smDrillState={rows:res.rows||[],title:res.title||'',sub:res.sub||'',site:pick.site,combined:!!siteMgmtCombined};
+    smDrillState={rows:res.rows||[],title:res.title||'',sub:res.sub||'',site:ffYearView(pick.site,siteMgmtDate.getFullYear()),combined:!!siteMgmtCombined};
     ov.querySelector('#smDrillTitle').textContent=`${pick.site.name} · ${res.title||'상세 명단'}`;
     ov.querySelector('#smDrillSub').textContent=res.sub||`${(res.rows||[]).length}명`;
     ov.querySelector('#smDrillSearch').value='';
@@ -43253,6 +43399,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
 
 
   function smExcelDailyEvents(source){
+    const annual=ffYear2027Daily(source);if(annual)return annual;
     if(Array.isArray(source?.dailyContactEvents))return source.dailyContactEvents;
     const columns=new Set((source?.importInfo?.schema?.categories||[]).filter(c=>smIsKnownMethod(c.method)).map(c=>String(source.importInfo.schema.labels?.[c.c]||'')));
     const reports=Array.isArray(source?.reportEvents)?source.reportEvents:[];
@@ -43739,7 +43886,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     }
     return {...site,excelStats:joined,_combinedContactStats:true,_combinedOwnerCount:Math.max(Number(original.totalOwners||0),(original.people||[]).length),_combinedNonownerCount:(non.people||[]).length};
   }
-  function smDisplayStatsSite(site){return siteMgmtCombined?smCombinedStatsSite(site):site;}
+  function smDisplayStatsSite(site){const chosen=ffYearView(site,siteMgmtDate.getFullYear());return siteMgmtCombined?smCombinedStatsSite(chosen):chosen;}
 
   const smScanGroups=[
     ['staff','담당별 접촉현황','.pdf-manager-row',true],
@@ -43849,13 +43996,13 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const pick=smSelected();if(!pick){body.innerHTML='<div class="pdfsheet"><div class="pdf-empty">표시할 현장이 없습니다.</div></div>';return;}
     const{site:rawSite,office}=pick,site=smDisplayStatsSite(rawSite),range=smRange(),x=smStats(site),periodMode=siteMgmtPeriod==='day',events=periodMode?(smExcel(site)?smExcelDailyEvents(x).filter(e=>smInRangeDate(e.date,range)&&smIsSuccessMethod(e.method)):smEvents(site,range)):smEvents(site,{start:'0000-01-01',end:'9999-12-31'});
     const cumulativeCohort=smCanonicalCohort(site,range),cohort=periodMode?smCanonicalCohort(site,range,false,true):cumulativeCohort,metrics={total:cohort.total,contacted:cohort.contacted,uncontacted:cohort.uncontacted,rate:cohort.total?cohort.contacted/cohort.total*100:0},mr={rows:cohort.managers,unassigned:0},roles=bfRoleRows(site,cohort.roles).filter(row=>!String(row.source||row.name||'').includes('사임')&&!String(row.name||'').includes('사임')),dongs=cohort.dongs;
-    const rosterImport=smExcel(rawSite),statsKnown=!!rosterImport||metrics.total>0;
+    const rosterImport=smExcel(site),statsKnown=!!rosterImport||metrics.total>0;
     const recordedRosterDate=String(rosterImport?.syncedAt||'').slice(0,10);
     const statsScope=siteMgmtCombined?'소유주·비소유주 통합':'소유주 기준 · 비소유주 별도';
     const renderPeople=n=>statsKnown?Number(n||0).toLocaleString('ko-KR')+'명':'미집계';
     const now=siteMgmtDate,dayNames=['일','월','화','수','목','금','토'];
     const titleDate=siteMgmtPeriod==='day'?`${now.getFullYear()}년 ${now.getMonth()+1}월 ${now.getDate()}일 ${dayNames[now.getDay()]}요일`:range.label;
-    const lbl=document.getElementById('siteMgmtPeriodLabel');if(lbl){lbl.textContent=mobileStatsPeriodLabel(range.label);lbl.title=range.label;}
+    const lbl=document.getElementById('siteMgmtPeriodLabel');if(lbl){lbl.textContent=mobileStatsPeriodLabel(range.label)+(site._ffClosedYear?' · 마감':'');lbl.title=range.label+(site._ffClosedYear?' · 2026년 마감본':'');}
     [['all','All'],['month','Month'],['week','Week'],['day','Day']].forEach(([m,n])=>{const e=document.getElementById('siteMgmt'+n+'Btn');if(e)e.classList.toggle('active',siteMgmtPeriod===m);});
     const prev=document.getElementById('siteMgmtPrevBtn'),next=document.getElementById('siteMgmtNextBtn');if(prev)prev.style.visibility=siteMgmtPeriod==='all'?'hidden':'visible';if(next)next.style.visibility=siteMgmtPeriod==='all'?'hidden':'visible';
 
@@ -45757,6 +45904,7 @@ async function ffRosterTargetedSave(rows,initial,api,stillHere,onProgress){
    hold('미리보기 이후 명부 변경');continue;
   }
   if(!stillHere()){hold('관리자 연결 변경 · 저장 요청하지 않음');stopped=true;continue;}
+  const yearGuard=ffYearImportGuard(remote,c.stats);if(yearGuard){hold(yearGuard);continue;}
   // Recompute identity review on the latest complete site (e.g. a parallel summary edit).
   let oldQueue,queue;
   try{oldQueue=ffIdentityQueue(remote);queue=ffIdentityCollect(remote,remote.excelStats,c.stats);}catch{hold('인물 연결 검토를 준비하지 못함 · 저장 요청하지 않음');continue;}
@@ -45815,10 +45963,12 @@ async function miOpen(){
  <div class="mi-controls"><label class="mi-file">엑셀 파일 선택 <input id="miFiles" type="file" accept=".xlsx,.xls" multiple></label><label>이력 연도 <input id="miYear" type="number" min="2000" max="2100" value="${new Date().getFullYear()}"></label><label>금일 집계 기준일 <input id="miDate" type="date" value="${today}"></label></div>
  
  <div id="miStatus" role="status" aria-live="polite"></div><div id="miCards"></div>
- <div class="mi-actions"><button type="button" id="miApply" class="btn btn-primary" disabled>선택한 엑셀로 반영</button></div>`;
+ <div class="mi-actions"><button type="button" id="miYear2026" class="btn btn-ghost">26년 최종 반영</button><button type="button" id="miClose2026" class="btn btn-ghost">2026년 마감 저장</button><button type="button" id="miApply" class="btn btn-primary" disabled>선택한 엑셀로 반영</button></div>`;
  const modal=uxModal('조합원 엑셀 업로드',body);modal.dialog.classList.add('mi-modal');
  const el=id=>body.querySelector('#'+id),status=el('miStatus');
  const say=t=>{status.textContent=t};
+ el('miClose2026').onclick=()=>{if(busy)return;modal.close();void ffYearCloseOpen();};
+ el('miYear2026').onclick=()=>{if(busy)return;el('miYear').value='2026';el('miDate').value='2026-12-30';el('miYear').dispatchEvent(new Event('change'));el('miDate').dispatchEvent(new Event('change'));say('2026년 최종 명부 · 기준일을 확인한 뒤 반영하세요.');};
  const esc=escapeHtml;
  function validate(){
   const chosen=candidates.filter(c=>c.checked),targets=new Set(),issues=[];
@@ -45931,6 +46081,7 @@ async function miOpen(){
     const hold=reason=>held.push({c,p,reason});
     if(!remote||remote.name!==p.site.name){hold('서버의 현장 정보 변경');continue;}
     const prev=remote.excelStats,diff=ffExcelDiff(prev,c.stats);
+    const yearGuard=ffYearImportGuard(remote,c.stats);if(yearGuard){hold(yearGuard);continue;}
     if(diff.same||ffRosterSameWorkbook(prev,c.stats,c.fileHash)){unchanged.push({c,p});continue;}
     if(!ffRosterSame(prev||null,JSON.parse(c.baseline||'null'))){hold('미리보기 이후 다른 기기에서 변경');continue;}
     const hash=c.fileHash||await ffDigest(ffExcelProjection(c.stats).basis);
