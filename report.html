@@ -649,6 +649,17 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
   const POSCO_STANCE_POS=/(?:좋(?:다|아|습니|네요|네|고|은|으니|더|았|지만|은데|겠|음|긴)|괜찮|신뢰|믿(?:어|습니|는다|겠|을\s*만)|찬성|기대|긍정|잘\s*(?:한다|하|했|합니다|하네)|낫(?:다|겠|네요|네|습니)|최고|선호|만족|추천|호감|마음에\s*들|지지|응원|호의|훌륭|우수|유리(?:하|합니|한|함|해|할|해요)|강추|굿(?:[!\s]|$|입니|이네|이에요)|더\s*나은)/;
   const POSCO_STANCE_NEG=/(?:싫|별로|불만|반대|문제(?:가|있|임|입니|라고)|비싸|부담(?:스럽|이\s*크|된다|되[요네])|안\s*된다|걱정|우려|거짓|엉망|최악|불신|비판|실망|부정적|불리|나쁘|미덥지\s*않|못마땅|부적절|불친절|비추|떨어진다|반감)/;
   const POSCO_STANCE_CLAUSE=/[^\n\r.!?。！？;]+[.!?。！？;]*|[!?！？]/g;
+  // Postposed subjects and aggregate votes are not the message sender's
+  // personal evaluation. These are scoped to an explicit evaluation/count.
+  const POSCO_STANCE_POSTPOSED_SPEAKER=/(?:다고|라고)\s*(?:(?:남편|부인|아내|배우자|부모님|아버지|어머니|아들|딸|가족|친구|지인|이웃|주민|조합원|위원장|회장|대표|동료|선배|후배)(?:들|분|님)?|[가-힣○ㅇO]{2,8}(?:님|씨|위원|소장|대표|조합장|이사|팀장|사장))\s*(?:은|는|이|가|도|께서)\s*[^.!?;]{0,24}(?:생각|판단|느끼|평가|선호)/u;
+  const POSCO_STANCE_REPORTED_RECEIPT=/(?:다고|라고|다는|라는)\s*(?:연락|문자|메시지|문자메시지|카톡|전화)(?:을|를|이|가)?\s*(?:받|왔|오더|오네|왔대|들었)/u;
+  const POSCO_STANCE_GROUP_BELIEF=/(?:다고|라고)\s*(?:생각|느끼|판단|말하|얘기하|평가하)(?:하는|한|하고\s*있는|하는\s*것으로\s*보이는)?\s*(?:사람|분|주민|조합원)(?:들)?\s*(?:은|는|이|가|도)?\s*(?:많|적|있|없|늘|줄|소수|대다수)/u;
+  const POSCO_STANCE_AGGREGATE_ADJACENT=/(?:좋(?:아요|다|음)|찬성(?:자|표)?|반대(?:자|표)?|지지(?:자|표)?|선호(?:자)?|우호(?:자)?|부정(?:적)?|긍정(?:적)?|불만|별로)\s*(?:은|는|이|가|도|:|：)?\s*\d[\d,.]*\s*(?:명|건|표|%)|\d[\d,.]*\s*(?:명|건|표|%)\s*(?:은|는|이|가|도)?\s*(?:찬성|반대|지지|선호|우호|긍정|부정|좋아요)/u;
+  const POSCO_STANCE_OWN_EXPERIENCE=/(?:저는|제가|저도|나는|내가|개인적으로|제\s*경험상)\s*[^.!?;]{0,32}(?:직접\s*(?:보(?:니|니까|고|았)|확인|가보|가\s*보|겪|느꼈)|현장에서\s*(?:보(?:니|니까|고|았)|확인|겪)|실제로\s*(?:보(?:니|니까|고|았)|확인|겪))/u;
+  function poscoRivalIsOtherSpeaker(sentence,index){
+    const prefix=sentence.slice(0,index),lastTarget=prefix.lastIndexOf('⟦P⟧'),scope=prefix.slice(lastTarget<0?0:lastTarget+'⟦P⟧'.length)+'⟦P⟧';
+    return POSCO_STANCE_OTHER_SPEAKER.test(scope);
+  }
   function classifyPoscoStatement(text){
     const raw=String(text||'').normalize('NFKC').replace(/https?:\/\/[^\s]+/gi,' ');
     const canonical=raw.replace(POSCO_STANCE_FOCUS,'⟦P⟧').replace(POSCO_STANCE_RIVAL,'⟦C⟧');
@@ -663,8 +674,8 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
     for(const sentence of pieces){
       // An explicitly stronger rival preference changes how a favorable comparison is
       // interpreted. Never turn a rival's negative statement into POSCO support.
-      const rivalSegments=Array.from(sentence.matchAll(/⟦C⟧([^⟦]*)/g),m=>m[1]);
-      if(!POSCO_STANCE_QUESTION.test(sentence)&&!POSCO_STANCE_REPORTED.test(sentence)&&rivalSegments.some(t=>!compare.test(t)&&/(?:더|훨씬|제일|가장|1\s*순위|우선)\s*(?:좋|낫|선호|추천|믿|신뢰|우수|훌륭|마음에)|(?:으로|로)\s*(?:가겠|정하|결정|선택)/.test(t)&&!/(?:않|못|아니|없|싫|별로|의문)/.test(t)))rivalPreference=true;
+      const rivalSegments=Array.from(sentence.matchAll(/⟦C⟧([^⟦]*)/g),m=>({scope:m[1],at:m.index}));
+      if(!POSCO_STANCE_QUESTION.test(sentence)&&!POSCO_STANCE_REPORTED.test(sentence)&&rivalSegments.some(({scope:t,at})=>!poscoRivalIsOtherSpeaker(sentence,at)&&!POSCO_STANCE_POSTPOSED_SPEAKER.test(t)&&!POSCO_STANCE_GROUP_BELIEF.test(t)&&!POSCO_STANCE_REPORTED_RECEIPT.test(t)&&!POSCO_STANCE_AGGREGATE_ADJACENT.test(t)&&!compare.test(t)&&/(?:더|훨씬|제일|가장|1\s*순위|우선)\s*(?:좋|낫|선호|추천|믿|신뢰|우수|훌륭|마음에)|(?:으로|로)\s*(?:가겠|정하|결정|선택)/.test(t)&&!/(?:않|못|아니|없|싫|별로|의문)/.test(t)))rivalPreference=true;
       if(!sentence.includes('⟦P⟧')){
         if(sentence.includes('⟦인용⟧'))reasons.push('인용·전언');
         if(POSCO_STANCE_HOLD.test(sentence))reasons.push('판단 유보');
@@ -672,14 +683,35 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
         continue;
       }
       if(POSCO_STANCE_QUESTION.test(sentence)){reasons.push('문의');continue;}
+      const occurrences=Array.from(sentence.matchAll(targets),m=>({kind:m[1],at:m.index,end:m.index+m[0].length,comparator:compare.test(sentence.slice(m.index+m[0].length))}));
+      const actors=occurrences.filter(x=>!x.comparator);
+      const focusScopes=actors.flatMap((a,i)=>a.kind==='P'?[sentence.slice(a.at,actors[i+1]?.at??sentence.length)]:[]);
+      const focusHas=pattern=>focusScopes.some(scope=>pattern.test(scope));
+      if(focusHas(POSCO_STANCE_POSTPOSED_SPEAKER)||focusHas(POSCO_STANCE_GROUP_BELIEF)){reasons.push('타인 의견');continue;}
+      if(focusHas(POSCO_STANCE_AGGREGATE_ADJACENT)){reasons.push('집계·타인 의견');continue;}
+      if(focusHas(POSCO_STANCE_REPORTED_RECEIPT)){reasons.push('인용·전언');continue;}
+      // A disclaimer about one's own alleged approval, or a double negative,
+      // does not establish an affirmative or critical opinion.
+      if(focusHas(/(?:좋|믿|신뢰|싫|나쁘|별로|부정|긍정|찬성|반대|지지|추천|선호).{0,24}(?:것|뜻|의미|건|게|입장|의견)\s*(?:은|는|도|이|가)?\s*(?:아니|아닙|아닌)/u)
+        || focusHas(/(?:나쁘|싫|별로)지(?:도|는)?\s*(?:좋|괜찮)지(?:도|는)?\s*않/u)
+        || focusHas(/(?:좋|싫|찬성|반대|선호|추천|신뢰|믿|훌륭|우수)(?:[가-힣]{0,9})(?:다고|라고)\s*(?:는\s*)?(?:못\s*(?:하|해)|(?:말|생각|주장|얘기|이야기)?\s*한\s*적(?:은|는|이|가)?\s*없)/u)){reasons.push('판단 유보');continue;}
+      if(focusHas(/(?:좋아하|싫어하|찬성하|반대하|선호하|지지하|추천하)(?:는|는\s*사람|는\s*분)\s*(?:건|것은|사람은|분은)?\s*(?:남편|부인|아내|배우자|아들|딸|친구|지인|가족|이웃|주민|조합원)(?:이고|이구|이며|입니다|이에요|이죠|이십니다)/u)){reasons.push('타인 의견');continue;}
+      // Prototype only: statements about a third party's own belief, or counts
+      // of other people's support, are not the sender's personal stance.
+      if(focusHas(/(?:다고|라고)\s*(?:남편|부인|아내|배우자|부모님|아버지|어머니|아들|딸|가족|친구|지인|이웃|주민들?|조합원들?)(?:은|는|이|가|도|께서)\s*[^.!?;]{0,24}(?:생각|판단|느끼|평가|선호)/u)){reasons.push('타인 의견');continue;}
+      if(focusHas(/⟦P⟧.{0,32}(?:(?:지지자|찬성자|반대자|선호자)(?:들)?\s*(?:은|는|이|가|도)?\s*(?:약\s*)?(?:\d+\s*명|많|적|늘|줄|비율|수\s*)|(?:찬성|반대|우호|긍정|부정|지지)\s*의견(?:은|는|이|가|도)?\s*(?:많|적|늘|줄|\d+\s*건))/u)){reasons.push('집계·타인 의견');continue;}
+      if(focusHas(/(?:인지|는지|을지|건지)\s*(?:조사|확인|검토)\s*(?:중|하고|할)/u)){reasons.push('판단 유보');continue;}
+      if(focusHas(/(?:한대요|하대요|했다네요|한다네요|좋대요|싫대요)\s*(?:다른\s*사람|주민|지인|가족|친구)/u)){reasons.push('인용·전언');continue;}
       if(POSCO_STANCE_HOLD.test(sentence)||/(?:우호|긍정|부정|반대|찬성|지지|추천|선호|싫).{0,20}(?:것|뜻|의미|건|입장|의견)\s*(?:은|는|도|이|가)?\s*(?:아니|아닙|아닌)/.test(sentence)){reasons.push('판단 유보');continue;}
       if(POSCO_STANCE_OTHER_SPEAKER.test(sentence)){reasons.push('타인 의견');continue;}
       if(!sentence.includes('⟦C⟧')&&POSCO_STANCE_EXPLICIT_SKEPTICISM.test(sentence)){votes.push('critical');continue;}
-      if(POSCO_STANCE_REPORTED.test(sentence)||sentence.includes('⟦인용⟧')){reasons.push('인용·전언');continue;}
-      const occurrences=Array.from(sentence.matchAll(targets),m=>({kind:m[1],at:m.index,end:m.index+m[0].length,comparator:compare.test(sentence.slice(m.index+m[0].length))}));
-      // No name substitution or arithmetic score. Determine who is being evaluated
-      // by the explicit subject/object, excluding the comparative reference.
-      const actors=occurrences.filter(x=>!x.comparator);
+      // Korean first-hand "-더라고요" differs from a quoted "-다더라".
+      // Only an explicit personal, direct-observation clause can override the
+      // evidential suffix guard, and other quoted/indirect signals still apply.
+      const reportProbe=POSCO_STANCE_OWN_EXPERIENCE.test(sentence)?sentence.replace(/(좋|싫|낫|비싸|별로)더(?:라고요|라구요|군요|라구)(?=[\s.!?;]|$)/g,'$1네요'):sentence;
+      if(POSCO_STANCE_REPORTED.test(reportProbe)||sentence.includes('⟦인용⟧')){reasons.push('인용·전언');continue;}
+      // Determine who is being evaluated by the explicit subject/object,
+      // excluding the comparative reference.
       if(!actors.some(x=>x.kind==='P')){reasons.push('타사 평가');continue;}
       if(actors.some(x=>x.kind==='C'))reasons.push('타사 평가');
       if(occurrences.some(x=>x.comparator)&&actors.some(x=>x.kind==='C')&&actors.some(x=>x.kind==='P')){reasons.push('비교 대상 확인');continue;}
@@ -698,11 +730,15 @@ body{background:var(--bg);color:var(--text-main)}#app{max-width:1220px;padding:2
         // Courtesy, aggregate metrics and neutral collection notices are not personal votes.
         scope=scope.replace(/좋은\s*(?:하루|주말|저녁|아침|밤|한\s*주|연휴|시간|명절|새해|기회|소식)|(?:신뢰도|선호도|만족도|찬성률|반대율|긍정률|부정률|지지도|추천수|호감도)|(?:반대|찬성|우호|부정|지지)\s*(?:의견\s*(?:수집|취합|조사|접수|확인)|여부\s*(?:조사|확인)|표\s*(?:가|는|이|은)?\s*(?:많|적|늘|줄)|현황|자료|명단|발언\s*정리)/g,' ');
         // A negative phrase that cancels a negative signal is not proof of endorsement.
+        scope=scope.replace(/(?:별로(?:다)?|나쁘다|싫다|불리하다)\s*(?:고|라고)\s*(?:생각\s*안\s*(?:하|합니)|볼\s*이유(?:는|가|이)?\s*없)/g,' ');
         scope=scope.replace(POSCO_STANCE_POS_REVERSE,' ');
         // Explicit negative predicates take precedence over their embedded positives.
         let negative=false;
+        scope=scope.replace(/(?:추천|지지|찬성|신뢰|선호|응원)\s*할\s*수\s*없/g,()=>{negative=true;return ' ';});
         scope=scope.replace(POSCO_STANCE_EXPLICIT_NEG,()=>{negative=true;return ' ';});
-        const positive=POSCO_STANCE_POS.test(scope);
+        const explicitOwnChoice=/(?:저는|제가|나는|내가|개인적으로|제\s*생각에는)/u.test(sentence.slice(0,a.at))&&/^\s*(?:를|을|로|으로)\s*(?:직접\s*)?(?:선택했|선택합니|결정했|정했|고르겠|골랐)/u.test(scope);
+        const explicitComparison=occurrences.some(x=>x.comparator)&&/(?:더\s*)?나아요(?:[\s.!?]|$)/u.test(scope);
+        const positive=POSCO_STANCE_POS.test(scope)||explicitOwnChoice||explicitComparison||/믿음(?:이|은|는)?\s*(?:더\s*)?(?:가(?:요|네|는|겠)|갑니)/u.test(scope);
         negative=negative||POSCO_STANCE_NEG.test(scope);
         if(positive&&negative){reasons.push('혼합 평가');votes.push('mixed');}
         else if(positive)votes.push('favorable');

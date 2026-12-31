@@ -465,15 +465,15 @@ const HoccoOfficialKnowledge=(()=>{
  }
  function parseMoneyAmounts(s){
   const amounts=[];
-  const korean=/(?<![0-9.,])((?:[0-9][\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)\s*){1,3}(?:[0-9][\d,]*(?:\.\d+)?\s*)?원|[0-9][\d,]*(?:\.\d+)?\s*원|₩\s*[0-9][\d,]*(?:\.\d+)?)(?![0-9.,])/gu;
-  const koreanAmounts=[...s.matchAll(korean)].map(m=>m[1]);
-  if(!koreanAmounts.length){
-   const noWon=/(?<![\d.,])((?:\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)\s*){1,3})(?=$|[^\d.,원])/gu;
-   for(const m of s.matchAll(noWon))koreanAmounts.push(m[1]);
-  }
-  for(const value of koreanAmounts){
-   const raw=value.replace(/,/g,'').replace(/\s/g,'').replace(/[원₩]/g,'');let amount=0,last=0;
-   for(const u of raw.matchAll(/(\d+(?:\.\d+)?)(억|천만|백만|만|천)?/g)){if(u.index!==last){amount=NaN;break;}last=u.index+u[0].length;amount+=Number(u[1])*({'억':1e8,'천만':1e7,'백만':1e6,'만':1e4,'천':1e3}[u[2]]||1);}
+  // Scan both won-marked and unmarked Korean amounts in one pass, so a second
+  // principal cannot disappear when the first amount has the won suffix.
+  const korean=/(?<![0-9.,])((?:[0-9][\d,]*(?:\.\d+)?\s*(?:억|천만|백만|만|천)\s*){1,3}(?:[0-9][\d,]*(?:\.\d+)?\s*원|원)?|[0-9][\d,]*(?:\.\d+)?\s*원|₩\s*[0-9][\d,]*(?:\.\d+)?)(?![0-9.,])/gu;
+  for(const m of s.matchAll(korean)){
+   const raw=m[1].replace(/,/g,'').replace(/\s/g,'').replace(/[원₩]/g,'');let amount=0,last=0,previousUnit=Infinity;
+   for(const u of raw.matchAll(/(\d+(?:\.\d+)?)(억|천만|백만|만|천)?/g)){
+    const scale={'억':1e8,'천만':1e7,'백만':1e6,'만':1e4,'천':1e3}[u[2]]||1;
+    if(u.index!==last||scale>=previousUnit){amount=NaN;break;}previousUnit=scale;last=u.index+u[0].length;amount+=Number(u[1])*scale;
+   }
    if(last!==raw.length)amount=NaN;
    amounts.push({amount,currency:'KRW'});
   }
@@ -481,16 +481,29 @@ const HoccoOfficialKnowledge=(()=>{
    amounts.push({amount:Number((m[1]||m[2]||m[3]||m[4]||m[5]).replace(/,/g,'')),currency:m[1]||m[2]?'KRW':'USD'});
   return amounts;
  }
+ function normalizeCalculation(raw){return String(raw||'').normalize('NFKC').replace(/[−–—]/g,'-').replace(/([+-])\s+(?=\d)/g,'$1').trim();}
+ function invalidCalculationSyntax(s){
+  const negative=/(?:-\s*(?:₩|\$|KRW|USD)?\s*\d[\d,.]*\s*(?:억|천만|백만|만|천|원|KRW|USD|dollars?\b|won\b|년|개월|달|years?\b|yrs?\b|months?\b|mos?\b)|(?:₩|\$|KRW|USD)\s*-\s*\d|-\s*(?:₩|\$|KRW|USD)\s*\d)/iu;
+  const malformed=[...s.matchAll(/(?<![\d,])\d+(?:,\d+)+(?:\.\d+)?(?![\d,])/gu)].some(m=>!/^\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(m[0]));
+  const otherCurrency=/(?:[€£¥₹₽₫฿₱₺₴₪]|\b(?:C|CA|A|AU|NZ|HK|SG|NT)\$|\b(?:EUR|GBP|JPY|CNY|CAD|AUD|SGD|HKD|CHF|RUB|INR|THB|VND|euros?|yen|yuan|pounds?|rupees?)\b|\d\s*(?:유로|엔화?|위안|파운드|캐나다달러|호주달러))/iu;
+  // Reject unsupported units, malformed decimals, interest-rate arithmetic
+  // and ranges rather than partially parsing a plausible-looking principal.
+  return negative.test(s)||malformed||otherCurrency.test(s)||/\d,,+\d|\d,\s*,\s*\d|\d+\.\d*\.|\d(?:\.\d+)?[eE][+-]?\d|\d\s*(?:~|～|–|—|to|부터|에서|-)\s*\d|(?:\d[\d.,]*\s*)?[+×÷*/]\s*\d|\b\d+(?:\.\d+)?\s*(?:bp|bps|basis points?)\b|%\s*(?:p\b|포인트)|퍼센트\s*포인트|\bCD\s*[+-]|가산\s*금리|연체\s*금리/iu.test(s);
+ }
+ function nonAnnualRate(s){
+  return /(?:(?:매월|매달|월|분기|반기|주간|매주|일|매일)\s*(?:이자율|금리|이율)?\s*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%\s*(?:월이율|월금리|분기금리|분기이율|일금리|일이율|per\s+(?:month|quarter|week|day|half.year)|a\s+(?:month|quarter|week|day)|monthly(?: rate)?|quarterly(?: rate)?|weekly(?: rate)?|daily(?: rate)?))/iu.test(s);
+ }
  function compoundCalculation(raw){
-  const request=languageRequest(raw),s=String(request?.term||raw||'').normalize('NFKC').trim();
+  const request=languageRequest(raw),s=normalizeCalculation(request?.term||raw);
   if(!/(?:복리|\bcompound(?:ed|ing)?\s+interest\b|\bcompounded\s+(?:annually|monthly|quarterly|daily|semi[- ]?annually)\b)/i.test(s)||!/[0-9]/.test(s)||!/(?:얼마|계산|금액|원금|이자|뒤|후|\b(?:amount|calculate|how much|after|principal|interest|worth|future value|balance)\b)/iu.test(s))return null;
   const clarification=message=>({kind:'calculation-clarify',message});
-  const hints=[...new Set([/(?:월\s*복리|매월|매달|월마다|월별\s*복리|\bmonthly\b)/iu.test(s)?12:null,/(?:분기\s*복리|분기마다|\bquarterly\b)/iu.test(s)?4:null,/(?:반기\s*복리|반년마다|\bsemi[- ]?annually\b|\btwice a year\b)/iu.test(s)?2:null,/(?:연복리|연\s*복리|매년\s*복리|연 1회|연간\s*복리|\bannually\b|\byearly\b)/iu.test(s)?1:null,/(?:일복리|매일|\bdaily\b)/iu.test(s)?365:null].filter(Boolean))];
-  if(hints.length>1||/(?:복리.{0,8}(?:변동|변경)|추가\s*납입|매달\s*납입|적립식|중도\s*상환|세후|수수료\s*포함|\b(?:monthly contribution|deposit each|additional payment|after tax|varying rate|continuously compounded)\b)/iu.test(s))return clarification('여러 조건이 포함되어 있어요. 원금 1개, 고정 연이율, 기간, 복리 주기를 명확히 알려 주세요. 추가납입·세금은 별도 계산이 필요해요.');
+  if(invalidCalculationSyntax(s))return clarification('원금, 기간, 숫자 구분, 연이율 입력을 다시 확인해 주세요. 음수 원금·기간이나 가산금리는 그대로 계산하지 않습니다.');
+  const hints=[...new Set([/(?:월\s*복리|매월|매달|월마다|월별\s*복리|\bmonthly\b)/iu.test(s)?12:null,/(?:분기\s*복리|분기마다|\bquarterly\b)/iu.test(s)?4:null,/(?:반기\s*복리|반년마다|\bsemi[- ]?annually\b|\btwice a year\b)/iu.test(s)?2:null,/(?:연복리|연\s*복리|매년\s*복리|연 1회|연간\s*복리|\bannually\b|\byearly\b)/iu.test(s.replace(/\bsemi[- ]?annually\b/giu,''))?1:null,/(?:일복리|매일|\bdaily\b)/iu.test(s)?365:null].filter(Boolean))];
+  if(hints.length>1||/(?:복리.{0,8}(?:변동|변경)|추가\s*(?:납입|입금|예치|투자)|매달\s*(?:납입|입금)|적립식|중도\s*상환|세후|수수료\s*포함|\b(?:monthly contribution|deposit each|additional payment|after tax|varying rate|continuously compounded|compounded continuously|compounded weekly|at the end of each month|weekly compounding)\b|주\s*복리|매주|연속\s*복리|\d+\s*(?:일|days?\b|weeks?\b|주간?))/iu.test(s))return clarification('여러 조건이 포함되어 있어요. 원금 1개, 고정 연이율, 기간, 복리 주기를 명확히 알려 주세요. 추가납입·세금은 별도 계산이 필요해요.');
   const freq=hints[0]||1,amounts=parseMoneyAmounts(s);
   const rates=[...s.matchAll(/(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%(?!\s*[pP포])/gu)].map(m=>+m[1]);
   const periods=[...s.matchAll(/(?<![\d.])(\d+(?:\.\d+)?)\s*(년|개월|달|years?\b|yrs?\b|months?\b|mos?\b)/giu)].map(m=>+m[1]/(/^(?:개월|달|month|mo)/i.test(m[2])?12:1));
-  if(/(?:월\s*(?:이자|금리|이율)?\s*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%\s*(?:per month|a month|monthly rate))/iu.test(s))return clarification('월이율인지 연이율인지 확인이 필요해요. 연이율로 입력해 주세요.');
+  if(nonAnnualRate(s))return clarification('월이율인지 연이율인지 확인이 필요해요. 연이율로 입력해 주세요.');
   if(amounts.length!==1||rates.length!==1||periods.length!==1)return clarification('원금·연이율·기간을 각각 하나씩 알려 주세요. 예: 원금 100만원, 연 5%, 2년, 연복리.');
   const {amount:principal,currency}=amounts[0],rate=rates[0],years=periods[0],steps=years*freq;
   if(!Number.isFinite(principal)||principal<=0||principal>1e15||rate<=-100||rate>100||years<=0||years>100||steps>36500||Math.abs(steps-Math.round(steps))>1e-8)return clarification('입력 범위 또는 복리 주기에 맞는 기간을 다시 확인해 주세요. 부분 주기는 실제 약정 기준이 필요해요.');
@@ -499,11 +512,12 @@ const HoccoOfficialKnowledge=(()=>{
   return {kind:'calculation',principal,currency,rate,years,freq,steps:Math.round(steps),total,simple,interest:total-principal};
  }
  function monthlyLoanInterest(raw){
-  const s=String(raw||'').normalize('NFKC').trim();
+  const s=normalizeCalculation(raw);
   if(!/(?:이주비|주택담보대출|대출)/u.test(s)||!/\d/.test(s)||!/(?:월\s*(?:이자|원리금|납입액)|한\s*달\s*이자|매달\s*(?:낼|내는)?\s*이자|월별\s*이자)/u.test(s))return null;
   const clarify=message=>({kind:'calculation-clarify',message,cards:[]});
+  if(invalidCalculationSyntax(s))return clarify('대출 원금·이율 및 숫자 형식을 확인해 주세요. 음수 원금 또는 복합 금리는 다시 확인해야 합니다.');
   if(/(?:원리금|납입액|원금균등|원리금균등|상환방식|분할상환|중도상환|세후)/u.test(s))return clarify('월 원리금 상환액은 대출기간과 상환방식까지 있어야 계산할 수 있어요. 지금은 원금이 유지되는 이자만 별도로 계산합니다.');
-  if(/(?:월\s*(?:이자율|금리|이율)\s*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%\s*(?:월이율|월금리))/u.test(s))return clarify('월이율인지 연이율인지 확인이 필요해요. 연이율을 입력해 주세요.');
+  if(nonAnnualRate(s))return clarify('월이율인지 연이율인지 확인이 필요해요. 연이율을 입력해 주세요.');
   const amounts=parseMoneyAmounts(s),rates=[...s.matchAll(/(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%(?!\s*[pP포])/gu)].map(m=>+m[1]);
   if(amounts.length!==1||rates.length!==1)return clarify('대출 원금과 연이율을 각각 하나씩 입력해 주세요. 예: 이주비 6억원, 연 4%, 월 이자.');
   const {amount:principal,currency}=amounts[0],rate=rates[0];
@@ -13632,13 +13646,72 @@ html body .ui-contact-summary-full-copy{white-space:pre-wrap!important;line-heig
 </head>
 <body data-report-source="excel-only">
 
-<div id="entryGate" style="position:fixed;inset:0;background:rgba(3,12,22,.94);display:flex;align-items:center;justify-content:center;z-index:9999;padding:12px;">
+<div id="entryGate" role="dialog" aria-modal="true" aria-label="대시보드 입장" tabindex="-1" style="position:fixed;inset:0;background:rgba(3,12,22,.94);display:flex;align-items:center;justify-content:center;z-index:9999;padding:12px;">
   <div class="modal entry-gate-compact-v28" style="max-width:218px;text-align:center;">
-    <input id="entryGatePwInput" type="password" inputmode="numeric" pattern="[0-9]*" placeholder="입장 비밀번호" autocomplete="current-password">
+    <input id="entryGatePwInput" aria-label="입장 비밀번호" type="password" inputmode="numeric" pattern="[0-9]*" placeholder="입장 비밀번호" autocomplete="current-password">
     <button class="btn btn-primary" id="entryGateConfirmBtn" disabled>불러오는 중...</button>
     <div id="entryGateError">비밀번호가 틀렸습니다.</div>
   </div>
 </div>
+<script id="dashboard-entry-focus-guard">
+(()=> {
+  'use strict';
+  if(window.__calendarProfileBridgeMode)return;
+  const gate=document.getElementById('entryGate');
+  if(!gate)return;
+  const nonUi=/^(?:SCRIPT|STYLE|LINK|META|TEMPLATE|NOSCRIPT)$/;
+  const owned=new Set();
+  let active=false,redirecting=false;
+  function visible(){
+    if(!gate.isConnected||gate.hidden)return false;
+    const s=getComputedStyle(gate);return s.display!=='none'&&s.visibility!=='hidden'&&gate.getClientRects().length>0;
+  }
+  function tabbable(){
+    return [...gate.querySelectorAll('button,input,select,textarea,a[href],[tabindex]')].filter(e=>!e.disabled&&e.tabIndex>=0&&!e.hidden&&e.getAttribute('aria-hidden')!=='true'&&getComputedStyle(e).display!=='none'&&getComputedStyle(e).visibility!=='hidden'&&e.getClientRects().length>0);
+  }
+  function keepInside(){
+    if(redirecting||gate.contains(document.activeElement))return;
+    redirecting=true;
+    try{(tabbable()[0]||gate).focus({preventScroll:true});}finally{redirecting=false;}
+  }
+  function release(){
+    for(const node of owned)node.inert=false;
+    owned.clear();
+  }
+  function lock(){
+    // Never alter an element that was already inert before the entry gate appeared.
+    for(const node of document.body.children){
+      if(node===gate||!(node instanceof HTMLElement)||nonUi.test(node.tagName)||node.inert)continue;
+      node.inert=true;owned.add(node);
+    }
+    keepInside();
+  }
+  function sync(){
+    const should=visible();
+    if(should){active=true;lock();}
+    else if(active){active=false;release();}
+  }
+  // A later server re-entry toggles the existing gate's display. UI focus only;
+  // no session/role/token logic, no alternate entry path.
+  const observer=new MutationObserver(records=>{if(active||records.some(r=>r.target===gate||r.type==='attributes'))sync();});
+  observer.observe(gate,{attributes:true,attributeFilter:['style','class','hidden']});
+  // Modals may be attached to body after the gate appears. Only top-level
+  // additions/removals matter; do not observe the large application subtree.
+  observer.observe(document.body,{childList:true,attributes:true,attributeFilter:['class','style','hidden']});
+  observer.observe(document.documentElement,{attributes:true,attributeFilter:['class','hidden','data-calendar-profile-bridge']});
+  document.addEventListener('focusin',event=>{if(visible()&&!gate.contains(event.target))keepInside();},true);
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Tab'||!visible())return;
+    const items=tabbable();if(!items.length){event.preventDefault();gate.focus({preventScroll:true});return;}
+    const i=items.indexOf(document.activeElement);
+    if(i<0||(event.shiftKey&&i===0)||(!event.shiftKey&&i===items.length-1)){
+      event.preventDefault();(event.shiftKey?items[items.length-1]:items[0]).focus({preventScroll:true});
+    }
+  },true);
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',sync,{once:true});
+  sync();
+})();
+</script>
 <div id="mobileSettingsBackdrop" aria-hidden="true"></div>
 <div id="app">
   <div id="compareModalRoot"></div>
@@ -14272,9 +14345,25 @@ function keepSourceIds(target,other={}){
  }
  return target;
 }
+// Duplicate keys are unsafe for every legacy ID-keyed projection, even if
+// the names and units are identical. Do not rewrite the stored workbook.
+const duplicateCache=new WeakMap();
+function duplicateIds(ex,inherited=null){
+ if(!ex)return new Set(inherited||[]);
+ const deps=[ex.people,ex.people?.length,ex.nonMembers?.people,ex.nonMembers?.people?.length,ex.syncedAt,typeof localDataVersion==='undefined'?null:localDataVersion],prior=duplicateCache.get(ex);
+ if(prior&&deps.every((v,i)=>v===prior.deps[i]))return new Set([...prior.ids,...(inherited||[])]);
+ const seen=new Set(),duplicates=new Set();
+ for(const p of [...(ex?.people||[]),...(ex?.nonMembers?.people||[])]){
+  if(!p)continue;const id=pid(p);
+  if(p._identityAmbiguous||seen.has(id))duplicates.add(id);
+  seen.add(id);
+ }
+ duplicateCache.set(ex,{deps,ids:duplicates});
+ return new Set([...duplicates,...(inherited||[])]);
+}
 const cache=new WeakMap();
-function events(ex){
- if(!ex)return[];const cached=cache.get(ex);if(cached&&cached.people===ex.people&&cached.contacts===ex.contactEvents&&cached.reports===ex.reportEvents&&cached.stamp===ex.syncedAt)return cached.value;const info=ex.importInfo||{},people=Array.isArray(ex.people)?ex.people:[],byId=new Map(people.map(p=>[pid(p),p])),map=new Map(),byPersonDate=new Map();
+function events(ex,inherited=null){
+ if(!ex)return[];const blocked=duplicateIds(ex,inherited),blockedKey=JSON.stringify([...blocked].sort()),revision=typeof localDataVersion==='undefined'?null:localDataVersion;const cached=cache.get(ex);if(cached&&cached.people===ex.people&&cached.contacts===ex.contactEvents&&cached.reports===ex.reportEvents&&cached.stamp===ex.syncedAt&&cached.blockedKey===blockedKey&&cached.revision===revision)return cached.value;const info=ex.importInfo||{},people=Array.isArray(ex.people)?ex.people:[],byId=new Map(people.map(p=>[pid(p),p])),map=new Map(),byPersonDate=new Map();
  const end=info.asOfDate||'9999-12-31';
  let fallbackNames=null,fallbackUnits=null;
  const getPerson=e=>{
@@ -14286,7 +14375,7 @@ function events(ex){
   const name=norm(e.name),found=e.unit?(fallbackUnits.get(JSON.stringify([name,norm(e.unit)]))||[]):(fallbackNames.get(name)||[]);
   return found.length===1?found[0]:null;
  };
- function put(e){if(!/^\d{4}-\d{2}-\d{2}$/.test(str(e.date))||e.date>end)return;const p=getPerson(e);if(ex.snapshotPolicy==='latest-workbook-only-v1'&&!p)return;
+ function put(e){if(!/^\d{4}-\d{2}-\d{2}$/.test(str(e.date))||e.date>end||blocked.has(str(e.personId)))return;const p=getPerson(e);if(blocked.has(pid(e))||(p&&blocked.has(pid(p))))return;if(ex.snapshotPolicy==='latest-workbook-only-v1'&&!p)return;
  // Do not collapse a contradictory raw ID+name/unit into the current owner's
  // report. Approved remaps rewrite the target metadata first. Raw source
  // remains unchanged and can be reviewed in the existing identity audit.
@@ -14298,7 +14387,7 @@ function events(ex){
  const inferredYear=Number(info.year)||Number(str(raw[0]?.date).slice(0,4))||Number(str(ex.syncedAt).slice(0,4));
  if(inferredYear>=2000&&inferredYear<=2100){
   const knownDatesById=new Map();for(const e of map.values()){const a=knownDatesById.get(e.personId)||[];a.push(e.date);knownDatesById.set(e.personId,a);}
-  people.forEach(p=>{const notes=datedNotes(p,inferredYear,knownDatesById.get(pid(p))||[]);notes.forEach(n=>{
+  people.forEach(p=>{if(blocked.has(pid(p)))return;const notes=datedNotes(p,inferredYear,knownDatesById.get(pid(p))||[]);notes.forEach(n=>{
    if(n.date>end)return;
    const same=byPersonDate.get(pid(p)+'|'+n.date)||[];
    const exact=same.filter(e=>e.method===n.method);
@@ -14330,7 +14419,7 @@ function events(ex){
    ['name','manager','unit','parcel','role','sourceRow','memberFlag'].forEach(f=>{if(!keep[f]&&other[f])keep[f]=other[f]});
    collapsed.set(k,keepSourceIds(keep,other));
  });
- const value=[...collapsed.values()].sort((a,b)=>b.date.localeCompare(a.date)||str(a.manager).localeCompare(str(b.manager),'ko'));if(ex.nonMembers)value.push(...events(ex.nonMembers));cache.set(ex,{people:ex.people,contacts:ex.contactEvents,reports:ex.reportEvents,stamp:ex.syncedAt,value});return value;
+ const value=[...collapsed.values()].sort((a,b)=>b.date.localeCompare(a.date)||str(a.manager).localeCompare(str(b.manager),'ko'));if(ex.nonMembers)value.push(...events(ex.nonMembers,blocked));cache.set(ex,{people:ex.people,contacts:ex.contactEvents,reports:ex.reportEvents,stamp:ex.syncedAt,blockedKey,revision,value});return value;
 }
 const renderedLogsCache=new WeakMap();
 function logs(site,ex){
@@ -14351,8 +14440,8 @@ function logs(site,ex){
  }
  const value=result.sort((a,b)=>str(b.date).localeCompare(str(a.date)));if(ex&&typeof ex==='object')renderedLogsCache.set(ex,{activity,file,sheet,value});return value.slice();
 }
-function invalidate(ex){if(!ex||typeof ex!=='object')return;cache.delete(ex);renderedLogsCache.delete(ex);if(ex.nonMembers)invalidate(ex.nonMembers);}
-const api={events,logs,datedNotes,pid,invalidate,identityConflict};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MemberExcelReports=api;
+function invalidate(ex){if(!ex||typeof ex!=='object')return;cache.delete(ex);duplicateCache.delete(ex);renderedLogsCache.delete(ex);if(ex.nonMembers)invalidate(ex.nonMembers);}
+const api={events,logs,datedNotes,pid,invalidate,identityConflict,duplicateIds};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MemberExcelReports=api;
 })(typeof window==='undefined'?globalThis:window);
 </script>
 <script id="reportBriefContextEngine">
@@ -15233,6 +15322,11 @@ function ffYearArchiveMake(site){
  if(ffHasClosedYear(site))return site.contactYearArchives[FF_CLOSED_YEAR];
  const raw=site?.excelStats;
  if(!raw||raw.source!=='excel-master'||ffYearOf(raw)!==FF_CLOSED_YEAR)throw Error('26년 최종 명부를 먼저 올려 주세요.');
+ // A new year-end snapshot must never freeze a projection which held back ambiguous source logs.
+ // Keep the original workbook in place until duplicate IDs have been reconciled.
+ const seenIds=new Set();let duplicateCount=0;
+ for(const person of [...(raw.people||[]),...(raw.nonMembers?.people||[])]){const id=String(person?.personId||'').trim();if(!id)continue;if(seenIds.has(id))duplicateCount++;else seenIds.add(id);}
+ if(duplicateCount)throw Error('인물 ID 중복 '+duplicateCount+'건 · 전체 오류 검수함에서 확인 후 26년 마감 저장해 주세요. 기존 원문은 변경하지 않았습니다.');
  const stats=smContactHistoryLedger(ffIdentityProject(site,raw));
  const frozen=ffYearCompactStats(stats);
  return {year:FF_CLOSED_YEAR,closedAt:new Date().toISOString(),asOfDate:raw.importInfo?.asOfDate||'',importId:raw.importInfo?.importId||'',fileHash:raw.importInfo?.verifiedFileHash||raw.importInfo?.fileHash||'',stats:frozen};
@@ -15253,7 +15347,9 @@ function ffYearMergeCurrent(site,raw){
   const key=p=>p?.name&&(p.unit||p.parcel)?JSON.stringify([ffKey(p.name),ffKey(p.unit),ffKey(p.parcel),p.memberFlag==='비'?'비':'소유주']):'';
   const index=list=>{const out=new Map();for(const p of list){const k=key(p);if(!k)continue;const items=out.get(k)||[];items.push(p);out.set(k,items);}return out;};
   const oldIndex=index(past.people),newIndex=index(live.people),map=new Map(),priorStatuses=new Map();
-  for(const [k,previous] of oldIndex){const next=newIndex.get(k);if(previous.length!==1||next?.length!==1)continue;const a=previous[0],b=next[0];if(!a.personId||!b.personId)continue;map.set(a.personId,b);if(smIsSuccessMethod(a.contactMethod))priorStatuses.set(b.personId,a.contactMethod);}
+  const identityCount=list=>{const ids=new Map();for(const row of list){const id=String(row?.personId||'');if(id)ids.set(id,(ids.get(id)||0)+1);}return ids;};
+  const previousIds=identityCount(past.people),nextIds=identityCount(live.people);
+  for(const [k,previous] of oldIndex){const next=newIndex.get(k);if(previous.length!==1||next?.length!==1)continue;const a=previous[0],b=next[0];if(!a.personId||!b.personId||previousIds.get(String(a.personId))!==1||nextIds.get(String(b.personId))!==1)continue;map.set(a.personId,b);if(smIsSuccessMethod(a.contactMethod))priorStatuses.set(b.personId,a.contactMethod);}
   // A 2027 refusal or overwritten current-state circle cannot erase a successfully contacted 2026 owner.
   const people=live.people.map(p=>!smIsSuccessMethod(p.contactMethod)&&priorStatuses.has(p.personId)?{...p,contactMethod:priorStatuses.get(p.personId),contacted:true}:p);
   const current=[...(live.reportEvents||[])],existing=new Set([...(live.reportEvents||[]),...(live.contactEvents||[])].map(e=>JSON.stringify([e.personId,e.date,e.method])));
@@ -43555,7 +43651,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const keys=['people','contactEvents','reportEvents','dailyContactEvents','byManager','byRole','byDong','importInfo','syncedAt','snapshotPolicy','totalOwners','contactedOwners','uncontactedOwners','contactRate','source'];
     const values=keys.flatMap(key=>[source[key],Array.isArray(source[key])?source[key].length:null]);
     if(source.importInfo)values.push(source.importInfo.importId,source.importInfo.asOfDate,source.importInfo.year,source.importInfo.version);
-    values.push(source.nonMembers);
+    values.push(source.nonMembers,typeof localDataVersion==='undefined'?null:localDataVersion);
     if(source.nonMembers)values.push(...smLedgerDependencies(source.nonMembers));
     return values;
   }
@@ -43566,14 +43662,16 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     if(cached)window.MemberExcelReports?.invalidate?.(source);
     const value=smBuildContactHistoryLedger(source);smLedgerRenderCache.set(source,{day,deps,value});return value;
   }
-  function smBuildContactHistoryLedger(source){
+  function smBuildContactHistoryLedger(source,inherited=null){
     if(!source||!Array.isArray(source.people)||source._historyLedger)return source;
     const key=p=>String(miPersonKey(p)||'').trim();
     const inputPeople=source.people.filter(p=>p&&key(p));
-    const roster=new Map(inputPeople.map(p=>[key(p),p]));
+    const blocked=window.MemberExcelReports?.duplicateIds?.(source,inherited)||new Set(inherited||[]),seen=new Set();
+    for(const p of inputPeople){const id=key(p);if(seen.has(id))blocked.add(id);seen.add(id);}
+    const roster=new Map(inputPeople.filter(p=>!blocked.has(key(p))).map(p=>[key(p),p]));
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
     let restored=null;
-    try{if(window.MemberExcelReports?.events){const value=window.MemberExcelReports.events(source);if(Array.isArray(value))restored=value;}}catch{}
+    try{if(window.MemberExcelReports?.events){const value=window.MemberExcelReports.events(source,blocked);if(Array.isArray(value))restored=value;}}catch{}
     // Use the report engine's source precedence, not discarded status-cell copies.
     const base=(restored||[...(source.contactEvents||[]),...(source.reportEvents||[])]).filter(Boolean);
     const stamp=e=>JSON.stringify([key(e),String(e.date||''),e.memberFlag==='비']);
@@ -43584,7 +43682,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       if(!original)return null;
       const id=key(original),person=roster.get(id),date=String(original.date||'');
       // Never resurrect removed rows or guess identities from a shared name.
-      if(!person||!smNewValidDate(date)||date>today)return null;
+      if(!person||blocked.has(id)||!smNewValidDate(date)||date>today)return null;
       if(original.memberFlag==='비'&&person.memberFlag!=='비')return null;
       // A direct daily event can bypass the report projection; hold an
       // explicitly contradictory record before replacing its source labels.
@@ -43607,7 +43705,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
       // The imported cumulative column owns the category; dated history only
       // repairs a missing successful cumulative status, never replaces one.
       const method=smIsSuccessMethod(status)?status:(event?.method||status);
-      return {...person,manager:smManagerAlias(person.manager,aliases),_historyStatusMethod:status,_historyLastSuccessDate:event?.date||'',contactMethod:method,contacted:smIsSuccessMethod(method)};
+      return {...person,_identityAmbiguous:blocked.has(key(person))||!!person._identityAmbiguous,manager:smManagerAlias(person.manager,aliases),_historyStatusMethod:status,_historyLastSuccessDate:event?.date||'',contactMethod:method,contacted:smIsSuccessMethod(method)};
     });
     const methods=['상담','단순','TM','미접촉','거부','부재','불명','부재불명','세입자','미분류'];
     const group=(field,select)=>{
@@ -43624,7 +43722,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     const total=Math.max(Number(source.totalOwners||0),people.length),contacted=people.filter(p=>p.contacted).length;
     const reports=[...unique.values()].sort((a,b)=>a.date.localeCompare(b.date));
     const daily=Array.isArray(source.dailyContactEvents)?[...new Map(source.dailyContactEvents.map(normalizeEvent).filter(Boolean).map(e=>[JSON.stringify([key(e),e.date,e.method]),e])).values()]:source.dailyContactEvents;
-    return {...source,_historyLedger:true,people,totalOwners:total,contactedOwners:contacted,uncontactedOwners:Math.max(0,total-people.filter(p=>smIsKnownMethod(p.contactMethod)).length),contactRate:total?contacted/total*100:0,reportEvents:reports,contactEvents:reports.filter(e=>smIsSuccessMethod(e.method)),dailyContactEvents:daily,byManager:group('byManager',p=>smManagerKey(p.manager)),byRole:group('byRole',p=>smPrimaryRoleOnly(p.primaryRole||p.role||'')),byDong:group('byDong',p=>String(p.dong||'').trim()),nonMembers:source.nonMembers?smContactHistoryLedger(source.nonMembers):source.nonMembers};
+    return {...source,_historyLedger:true,people,totalOwners:total,contactedOwners:contacted,uncontactedOwners:Math.max(0,total-people.filter(p=>smIsKnownMethod(p.contactMethod)).length),contactRate:total?contacted/total*100:0,reportEvents:reports,contactEvents:reports.filter(e=>smIsSuccessMethod(e.method)),dailyContactEvents:daily,byManager:group('byManager',p=>smManagerKey(p.manager)),byRole:group('byRole',p=>smPrimaryRoleOnly(p.primaryRole||p.role||'')),byDong:group('byDong',p=>String(p.dong||'').trim()),nonMembers:source.nonMembers?smBuildContactHistoryLedger(source.nonMembers,blocked):source.nonMembers};
   }
   function smPreferExcelSite(candidate,current){
     if(!current)return true;
@@ -48001,6 +48099,7 @@ function uiEnhanceCommonContactCard(card,site,log){
  if(!card||!site||!log)return;
  card.dataset.contactSite=String(site.id);card.dataset.commonActions='1';const summary=card.querySelector('details.mi-compact-note>summary');if(!summary)return;
  const name=String(log.contactName||log.owner||''),unit=String(log.unit||log.parcel||''),person=String(log.personId||'');
+ if(person&&window.MemberExcelReports?.duplicateIds?.(smExcel(site))?.has(person))return;
  const logs=uiSummaryOwnerLogs(site,person,name,unit);
  const id=person||JSON.stringify(['contact',name,unit]),target=uiContactSummaryTarget(site,id,name,logs),saved=uiLatestContactSummary(target)?.value?.text;
  if(uiContactSummaryIdentity()&&!summary.querySelector('.ui-log-oneline:not(.ui-log-summary-ready)'))summary.append(uxButton('②한줄',e=>{e.preventDefault();e.stopPropagation();uiOpenContactSummary(site,id,name,logs);},'ui-log-oneline no-print'));
@@ -48712,9 +48811,9 @@ function uiReportComparisonMarkup(logs,minimum=2){
    if(unit){const k=matchKey(name,unit);if(!identities.has(k))identities.set(k,new Set());identities.get(k).add(id);}
    return row;
   }
-  const ledgers=[workbook,workbook?.nonMembers].filter(Boolean);
+  const ledgers=[workbook,workbook?.nonMembers].filter(Boolean),blockedIds=window.MemberExcelReports.duplicateIds?.(workbook)||new Set();
   for(const e of ledgers)for(const p of list(e.people)){
-   const row=make(pid(p),p);if(!row)continue;
+   const row=make(pid(p),p);if(!row)continue;if(blockedIds.has(pid(p))){row.ambiguous=true;continue;}
    for(const note of rcRelationRosterNotes([{source:p}]).flatMap(r=>r.texts))row.notes.add(note);
   }
   const visible=window.MemberExcelReports.logs(site,workbook);
@@ -49476,6 +49575,7 @@ function uiPersonUnitMatches(row,terms){
  return property.split(/[-/동호]+/).some(part=>part.includes(needle));
 }
 function uiPersonPhoneMatch(row,terms){
+ if(row.identityAmbiguous)return false;
  const phone=terms.phone;if(!phone||!HoccoPrivateContacts.active())return false;
  if(terms.phoneHits?.has(row))return terms.phoneHits.get(row);
  const hit=HoccoPrivateContacts.match(HoccoPrivateContacts.forRow(row).phone,phone);
@@ -49489,14 +49589,16 @@ function uiPersonDirectory(site){
  if(cached&&cached.deps.length===cacheDeps.length&&cached.deps.every((v,i)=>Object.is(v,cacheDeps[i]))){uiPersonDirectoryCache.delete(site);uiPersonDirectoryCache.set(site,cached);return cached.rows;}
  const raw=ex?[...(ex.people||[]),...(ex.nonMembers?.people||[])]:smRoster(site);
  const projected=miReportLogs(site),logs=ex||projected.length?projected:(site.logs||[]);
- const rows=[],byId=new Map(),byNameUnit=new Map(),byName=new Map();
+ const rows=[],byId=new Map(),byNameUnit=new Map(),byName=new Map(),blocked=new Set(),seenIds=new Set();
+ for(const p of raw){const id=String(p.personId||'');if(id&&(seenIds.has(id)||p._identityAmbiguous))blocked.add(id);if(id)seenIds.add(id);}
  const identity=(name,unit)=>JSON.stringify([uiSummaryNormalize(name),uiSummaryPropertyKey(unit)]);
  function add(source){
   const name=String(source.name||source.contactName||source.owner||'').trim();if(!name||name==='-')return null;
   const personId=String(source.personId||''),unit=String(source.unit||source.parcel||'').trim();
-  const row={site,personId,id:personId||JSON.stringify(['contact',name,unit]),name,unit,manager:source.manager||'',role:source.role||source.primaryRole||'',source,logs:[],gallery:new Set(),lastContact:'',lastLog:'',contacted:ex?smIsSuccessMethod(source.contactMethod):!!source.contacted||smIsSuccessMethod(source.contactMethod)};
-  if(personId&&byId.has(personId))return byId.get(personId);
-  rows.push(row);if(personId)byId.set(personId,row);
+  const ambiguous=!!source._identityAmbiguous||blocked.has(personId);
+  const row={site,personId,id:ambiguous?JSON.stringify(['identity-review',personId,name,unit,rows.length]):personId||JSON.stringify(['contact',name,unit]),identityAmbiguous:ambiguous,name,unit,manager:source.manager||'',role:source.role||source.primaryRole||'',source,logs:[],gallery:new Set(),lastContact:'',lastLog:'',contacted:ex?smIsSuccessMethod(source.contactMethod):!!source.contacted||smIsSuccessMethod(source.contactMethod)};
+  if(personId&&!ambiguous&&byId.has(personId))return byId.get(personId);
+  rows.push(row);if(personId&&!ambiguous)byId.set(personId,row);
   const key=identity(name,unit);if(!byNameUnit.has(key))byNameUnit.set(key,[]);byNameUnit.get(key).push(row);
   const nameKey=uiSummaryNormalize(name);if(!byName.has(nameKey))byName.set(nameKey,[]);byName.get(nameKey).push(row);
   for(const v of source.gallerySourceValues||[])if(['attended','scheduled'].includes(v.result))row.gallery.add(v.result);
@@ -49508,7 +49610,9 @@ function uiPersonDirectory(site){
  for(const log of logs){
   const signature=String(log.id||JSON.stringify([log.personId,log.contactName,log.unit,log.date,log.contactMethod,log.text]));if(seen.has(signature))continue;seen.add(signature);
   const id=String(log.personId||log.excelPersonId||''),matches=byNameUnit.get(identity(log.contactName||log.owner,log.unit||log.parcel))||[];
+  if(blocked.has(id)||matches.some(r=>r.identityAmbiguous))continue;
   let row=(id&&byId.get(id))||(matches.length===1&&(!id||!matches[0].personId)?matches[0]:null);
+  if(row&&window.MemberExcelReports?.identityConflict?.(log,row))continue;
   if(!row)row=add({...log,name:log.contactName||log.owner,manager:log.author,contacted:smIsSuccessMethod(log.contactMethod)});
   if(!row)continue;row.logs.push(log);
  }
@@ -49547,29 +49651,18 @@ function uiPersonMatches(row,filters,today=uiPersonToday(),terms=null){
 function uiPersonResolve(site,person,name,unit){
  const rows=uiPersonDirectory(site),cached=uiPersonDirectoryCache.get(site),index=cached?.rows===rows?cached:null,id=String(person||'');
  const nameKey=uiSummaryNormalize(name),property=uiSummaryPropertyKey(unit);
- if(id){const exact=index?(index.resolveById.get(id)||[]):rows.filter(row=>row.personId===id||row.id===id);if(exact.length){const row=exact[0];return exact.length===1&&(!nameKey||uiSummaryNormalize(row.name)===nameKey)&&(!property||uiSummaryPropertyKey(row.unit)===property)?row:null;}}
+ if(id){const exact=index?(index.resolveById.get(id)||[]):rows.filter(row=>row.personId===id||row.id===id);if(exact.length){const row=exact[0];return exact.length===1&&!row.identityAmbiguous&&(!nameKey||uiSummaryNormalize(row.name)===nameKey)&&(!property||uiSummaryPropertyKey(row.unit)===property)?row:null;}}
  if(!nameKey||(id&&!property))return null;
  const matches=index?(property?(index.byNameUnit.get(JSON.stringify([nameKey,property]))||[]):(index.byName.get(nameKey)||[])):rows.filter(row=>uiSummaryNormalize(row.name)===nameKey&&(!property||uiSummaryPropertyKey(row.unit)===property));
- return matches.length===1?matches[0]:null;
+ return matches.length===1&&!matches[0].identityAmbiguous?matches[0]:null;
 }
 function uiPersonSection(title){const section=document.createElement('section');section.className='person-hub-section';const h=document.createElement('h3');h.textContent=title;section.append(h);return section;}
 function uiPersonText(host,text){const p=document.createElement('p');p.textContent=text;host.append(p);return p;}
 function uiPersonScheduleRows(row,schedule,year){
- const out=[],seen=new Set();
- function add(kind,key,r){
-  const site=kind==='gallery'?r[5]:r[1],name=kind==='gallery'?r[2]:r[3],ho=kind==='gallery'?r[6]:r[2];
-  if(!uiPersonSameSite(site,row.site.name))return;
-  // A booked unit can have a different visitor name. Display the booked name explicitly.
-  const targetUnit=uiChatUnit(row.unit),bookingUnit=uiChatUnit(ho)||uiChatUnit(String(ho||'').replace(/^([0-9]{1,4})[-동]/,(match,n)=>String(n).length<3&&targetUnit?targetUnit.split('-')[0].slice(0,-String(n).length)+n+'-':match));
-  if(bookingUnit&&targetUnit?bookingUnit!==targetUnit:uiSummaryNormalize(name)!==uiSummaryNormalize(row.name))return;
-  const date=/^\d{4}-/.test(key)?key:year+'-'+String(key).split('-').map(v=>v.padStart(2,'0')).join('-');
-  const item={kind,date,time:String(r[0]||''),name:String(name||''),manager:String(kind==='gallery'?r[4]||'':r[5]||''),detail:String(kind==='gallery'?r[1]||'':r[6]||'')};
-  const id=JSON.stringify(item);if(!seen.has(id)){seen.add(id);out.push(item);}
- }
- for(const [key,values]of Object.entries(schedule?.GALLERY_ROWS||{}))for(const r of values||[])if(Array.isArray(r))add('gallery',key,r);
- for(const [key,values]of Object.entries(schedule?.TOUR_ROWS||{}))for(const r of values||[])if(Array.isArray(r))add('tour',key,r);
- for(const [key,values]of Object.entries(schedule?.LOUNGE_ROWS||{}))for(const r of values||[])if(Array.isArray(r))add('lounge',key,r);
- return out.sort((a,b)=>b.date.localeCompare(a.date)||b.time.localeCompare(a.time));
+ // Older call path must use the same exact booking matcher as the current profile.
+ const source=typeof uiPersonDirectory==='function'?uiPersonDirectory(row.site):[];
+ const all=typeof OFFICES!=='undefined'&&typeof allOfficesData!=='undefined'?OFFICES.flatMap(o=>allOfficesData[o]||[]):[row.site];
+ return phScheduleItems(row,{schedule},year,source,all.length?all:[row.site]);
 }
 const uiPersonScheduleCache=new Map();
 async function uiPersonLoadSchedule(year){
@@ -49871,6 +49964,7 @@ function phContactCounts(events){
  return total;
 }
 function phContactEvents(row,logs,today=uiPersonToday()){
+ if(row.identityAmbiguous||row.source?._identityAmbiguous)return [];
  const ex=smExcel(row.site), ids=new Set([row.personId,row.source?.personId].filter(Boolean).map(String));
  const same=(e)=>{
   const id=String(e.personId||e.excelPersonId||'');
@@ -49890,30 +49984,33 @@ function phContactEvents(row,logs,today=uiPersonToday()){
  }
  return [...dated.values()].sort((a,b)=>b.date.localeCompare(a.date));
 }
-function phScheduleItems(row,payload,year,uniqueName=false){
+function phScheduleItems(row,payload,year,directory=false,allSites=null){
  const out=[],seen=new Set(),schedule=payload?.schedule||payload||{},marks=payload?.marks||{};
- const unitKey=v=>{const x=String(v||'').normalize('NFKC').match(/^(\d{1,4})\s*(?:동\s*[-–]?\s*|[-–]\s*)(\d{1,4})\s*호?$/);return x?Number(x[1])+'-'+Number(x[2]):uiSummaryUnit(v);};
- const name=uiSummaryNormalize(row.name),targetUnit=unitKey(row.unit);
+ // Production callers pass the entire site directory. Legacy callers with a
+ // verified unique name can pass true; without that evidence, fail closed.
+ const rows=Array.isArray(directory)?directory:directory===true?[row]:[];
+ if(!rows.length||cpAmbiguousRow(row,rows)||!cpSiteIsUnique(row.site,allSites))return out;
+ const links=cpReadLinks(),target=cpTargetKey(row),targetName=cpIdentityName(row.name),targetUnit=cpUnit(row.unit,row.site.name);
  for(const [kind,bucket]of [['lounge','LOUNGE_ROWS'],['gallery','GALLERY_ROWS'],['tour','TOUR_ROWS']]){
-  for(const [key,rows]of Object.entries(schedule[bucket]||{})){
-   const date=uiPersonDate(/^\d{4}-/.test(key)?key:year+'-'+String(key).split('-').map(x=>x.padStart(2,'0')).join('-'));
-   if(!date||!date.startsWith(String(year)+'-')||!Array.isArray(rows))continue;
-   rows.forEach((r,i)=>{
+  for(const [key,items]of Object.entries(schedule[bucket]||{})){
+   const exactISO=/^\d{4}-\d{2}-\d{2}$/.test(key),shortKey=/^\d{1,2}-\d{1,2}$/.test(key);
+   if(!exactISO&&!shortKey)continue;
+   const date=uiPersonDate(exactISO?key:year+'-'+String(key).split('-').map(x=>x.padStart(2,'0')).join('-'));
+   if(!date||!date.startsWith(String(year)+'-')||!Array.isArray(items))continue;
+   items.forEach((r,i)=>{
     if(!Array.isArray(r))return;
-    const gallery=kind==='gallery',site=r[gallery?5:1],bookName=String(r[gallery?2:3]||''),unit=String(r[gallery?6:2]||'');
-    if(typeof cpSite==='function'?cpSite(site)!==cpSite(row.site.name):!uiPersonSameSite(site,row.site.name))return;
-    let manual=null;try{if(typeof cpKey==='function'){const links=JSON.parse(localStorage.getItem('hocco-calendar-profile-links-v1')||'{}');manual=links[cpKey(row.site.id,{name:bookName,unit,site})];}}catch{}
-    const linked=!!manual&&typeof cpTargetKey==='function'&&manual.target===cpTargetKey(row);
-    if(manual&&!linked)return;
-    if(!linked&&uiSummaryNormalize(bookName)!==name)return;
-    let bookUnit=unitKey(unit);
-    // Some lounge entries use the trailing building number (e.g. 07-508).
-    if(!linked&&bookUnit&&targetUnit&&bookUnit!==targetUnit){
-     const [bd,bh]=bookUnit.split('-'),[td,th]=targetUnit.split('-');
-     if(!uniqueName||!bd||!td||!bh||!th||bd.length>=td.length||!td.endsWith(bd)||bh!==th)return;
-     bookUnit=targetUnit;
-    }
-    if(!linked&&(!bookUnit||!targetUnit)){if(!uniqueName)return;}
+    const gallery=kind==='gallery',site=String(r[gallery?5:1]||''),bookName=String(r[gallery?2:3]||''),unit=String(r[gallery?6:2]||'');
+    if(!cpSite(site)||cpSite(site)!==cpSite(row.site.name))return;
+    const booking={name:bookName,unit,site};if(!cpLinkable(booking))return;
+    const remembered=cpLookupLink(links,row.site.id,booking);
+    // Most calendar records refer to other people. Do not scan the full roster
+    // for unrelated reservations when the target's identity already differs.
+    if(remembered?!cpSavedMatches(row,remembered):cpIdentityName(bookName)!==targetName||cpUnit(unit,site)!==targetUnit)return;
+    const match=cpMatch(rows,booking,remembered);
+    // Never infer a visit from an empty/placeholder unit, one similar name or a
+    // non-Mokdong trailing building number. A valid explicit link is honored
+    // only if the same unique, non-ambiguous target remains in the directory.
+    if(!match.row||cpAmbiguousRow(match.row,rows)||cpTargetKey(match.row)!==target)return;
     const mark=marks[kind+'_'+key+'_'+i],status=mark==='attended'||mark===true?'참석':mark==='canceled'||mark==='cancelled'?'취소':mark==='noshow'||(mark===false&&date<uiPersonToday())?'불참':date<uiPersonToday()?'참석 미확인':'예정';
     const item={kind,date,time:String(r[0]||''),name:bookName,unit,manager:String(r[gallery?4:5]||''),detail:String(r[gallery?1:6]||''),plus:String(r[gallery?3:4]||''),status};
     const id=JSON.stringify(item);if(!seen.has(id)){seen.add(id);out.push(item);}
@@ -49958,6 +50055,7 @@ function phBrief(text,max=240){
 }
 function uiOpenPersonProfile(row,bookingContext=null){
  if(!row)return;
+ if(row.identityAmbiguous||row.source?._identityAmbiguous){alert('명부의 동일 ID가 여러 행에 있어 개인 상세를 보류합니다. 명부 검수에서 확인해 주세요.');return null;}
  const host=document.createElement('div');host.className='ph2';host.dataset.personSite=String(row.site.id);
  const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=String(text);return n;};
  const btn=(label,fn,cls='ph2-link')=>{const b=el('button',cls,label);b.type='button';b.onclick=fn;return b;};
@@ -50120,7 +50218,7 @@ function uiOpenPersonProfile(row,bookingContext=null){
    if(visits.length>limit)target.append(btn('방문 더 보기  ›',scheduleDetail));
    if(other.length){const d=el('details','ph2-visit-pending');d.append(el('summary','','예정·미확인 및 기타 일정 '+other.length+'건'));for(const item of other.slice(0,limit))d.append(visitRow(item));if(other.length>limit)d.append(btn('전체 일정 보기  ›',scheduleDetail));target.append(d);}
   }
-  async function load(y){const snap=await uiPersonLoadSchedule(y);const unique=getDirectory().filter(r=>uiSummaryNormalize(r.name)===uiSummaryNormalize(row.name)).length===1;const fromCalendar=phScheduleItems(row,snap,y,unique),same=(a,b)=>a.kind===b.kind&&a.date===b.date;return [...fromCalendar,...ledger(y).filter(v=>!fromCalendar.some(c=>same(c,v)&&(v.status!=='명부 참석'||c.status==='참석'||c.status==='명부 참석')))].sort((a,b)=>b.date.localeCompare(a.date));}
+  async function load(y){const snap=await uiPersonLoadSchedule(y);const directory=getDirectory(),all=typeof OFFICES!=='undefined'&&typeof allOfficesData!=='undefined'?OFFICES.flatMap(o=>allOfficesData[o]||[]):[row.site];const fromCalendar=phScheduleItems(row,snap,y,directory,all.length?all:[row.site]),same=(a,b)=>a.kind===b.kind&&a.date===b.date;return [...fromCalendar,...ledger(y).filter(v=>!fromCalendar.some(c=>same(c,v)&&(v.status!=='명부 참석'||c.status==='참석'||c.status==='명부 참석')))].sort((a,b)=>b.date.localeCompare(a.date));}
   async function scheduleDetail(){const body=el('div','ph2-fulltext'),select=el('select','ph2-select'),items=el('div','');for(const y of [year-1,year,year+1])select.add(new Option(y+'년',String(y)));select.value=String(year);body.append(select,items);const m=textModal('방문 일정',body);let serial=0;async function redraw(){const id=++serial;items.textContent='일정 확인 중';try{const value=await load(Number(select.value));if(id===serial&&m.dialog.isConnected)draw(items,value,200);}catch{if(id===serial){draw(items,ledger(Number(select.value)),200);items.append(el('p','ph2-dim','일정 확인 필요'));}}}select.onchange=redraw;await redraw();}
   box.append(el('p','ph2-dim','일정 확인 중'));const token=generation;
   setTimeout(async()=>{if(disposed||token!==generation||!box.isConnected)return;try{const scope=year>=2027?(Number(uiPersonToday().slice(5,7))>=11?[year-1,year,year+1]:[year-1,year]):[year,year+1];const both=await Promise.allSettled(scope.map(load));if(disposed||token!==generation||!box.isConnected)return;const values=both.flatMap((r,i)=>r.status==='fulfilled'?r.value:ledger(scope[i])).sort((a,b)=>b.date.localeCompare(a.date));draw(box,values,compact?4:20);if(both.every(r=>r.status==='rejected'))box.append(el('p','ph2-dim','일정표 확인 필요'));}catch{}},25);
@@ -50239,8 +50337,8 @@ function uiOpenPersonSearch(site){
  // An unqualified four-digit query searches both dwelling units and phone endings.
  // Explicit phone-only phrases and complete numbers remain phone-only.
  if(!append){const today=values.quiet?uiPersonToday():'',rows=allRows();orderedMatches=rows.filter(row=>uiPersonMatches(row,values,today,terms)).map(row=>({row,rank:uiPersonPhoneMatch(row,terms)?3:q?(uiSummaryNormalize(row.name).includes(q)?2:(uiPersonUnitMatches(row,terms)?1:0)):0})).sort((a,b)=>b.rank-a.rank||b.row.lastContact.localeCompare(a.row.lastContact)||a.row.name.localeCompare(b.row.name,'ko')).map(item=>item.row);}
- const matches=orderedMatches;status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 접촉 이력 '+row.count+'건';card.append(latest);const phoneSearch=phone;
-    if(phoneSearch){const numbers=HoccoPrivateContacts.forRow(row).phone.filter(n=>HoccoPrivateContacts.match([n],phoneSearch));if(numbers.length){const info=document.createElement('p');info.className='pc-search-phone';info.dataset.privateContact='';info.textContent=numbers.map(HoccoPrivateContacts.masked).join(' · ');card.append(info);}}const preview=phoneSearch?null:uiPersonSearchPreview(row,values.query);
+ const matches=orderedMatches;status.textContent='검색 결과 '+matches.length+'명';for(const row of matches.slice(shown,shown+40)){const card=document.createElement('article');card.className='person-search-result';const open=uxButton(row.name,()=>uiOpenPersonProfile(row),'person-name-button');open.setAttribute('aria-label',row.name+' 개인 상세');card.append(open);const meta=document.createElement('p');meta.textContent=[row.site.name,row.unit,row.managerNames.join(' · ')||'담당 미배정',row.identityAmbiguous?'ID 중복 · 확인 필요':row.contacted?'접촉':'미접촉',row.role].filter(Boolean).join(' · ');card.append(meta);const latest=document.createElement('small');latest.textContent='최근 접촉 '+(row.lastContact||'확인된 이력 없음')+' · 접촉 이력 '+row.count+'건';card.append(latest);const phoneSearch=phone;
+    if(phoneSearch&&!row.identityAmbiguous){const numbers=HoccoPrivateContacts.forRow(row).phone.filter(n=>HoccoPrivateContacts.match([n],phoneSearch));if(numbers.length){const info=document.createElement('p');info.className='pc-search-phone';info.dataset.privateContact='';info.textContent=numbers.map(HoccoPrivateContacts.masked).join(' · ');card.append(info);}}const preview=phoneSearch?null:uiPersonSearchPreview(row,values.query);
     if(values.query&&(!guestMode&&!guestViewerMode)){
      const needle=uiSummaryNormalize(values.query),nameHit=needle&&uiSummaryNormalize(row.name).includes(needle),unitHit=uiPersonUnitMatches(row,terms);
      if(needle&&(nameHit||unitHit||preview)){
@@ -50943,14 +51041,35 @@ const btn=document.getElementById('siteRecoveryMenuBtn');if(btn)btn.onclick=open
 /* calendar-person-profile-bridge: inside dashboard scope */
 /* Calendar person link: exact identity, explicitly confirmed corrections and authenticated profile-only frame. */
 function cpName(v){return String(v||'').normalize('NFKC').trim().replace(/\s+/g,'').toLowerCase();}
-function cpSite(v){const s=String(v||'').normalize('NFKC').trim().replace(/\s+/g,'');const m=s.match(/^목동(\d{1,2})(?:단지)?$/);return m?'목동'+Number(m[1])+'단지':s.toLowerCase();}
-function cpUnit(v,site){
+function cpUnknown(v){const text=cpName(v);return !text||/^(?:[-–—−_?]+|0+|n\/?a|none|null|undefined|(?:동호수|동|호수|호|성명|이름|현장명|현장|주소|소유지번|연락처)?(?:미입력|미기재|미확인|미등록|미상|미정|확인필요|확인중|불명|불분명|없음|없|무|공란|미확정|해당없음))$/u.test(text);}
+function cpIdentityName(v){const text=cpName(v);return cpUnknown(text)||/^(?:배우자|부인|남편|가족|소유주|본인|지인|동행|동반|관계자|방문자|예약자)$/u.test(text)?'':text;}
+function cpLegacySite(v){const s=String(v||'').normalize('NFKC').trim().replace(/\s+/g,'');const m=s.match(/^목동(\d{1,2})(?:단지)?$/);return m?'목동'+Number(m[1])+'단지':s.toLowerCase();}
+function cpMokdong(site){
+ const text=cpName(site),m=text.match(/^(?:목동(?:신시가지)?(\d{1,2})(?:단지)?(?:아파트)?|(\d{1,2})단지(?:아파트)?)$/u);
+ const n=m?Number(m[1]||m[2]):0;return n>=1&&n<=14?n:0;
+}
+function cpSite(v){const k=cpMokdong(v);return cpUnknown(v)||/^(?:타현장|타사업지|그외단지|그외|전체|전체현장)$/u.test(cpName(v))?'':k?'목동'+k+'단지':cpLegacySite(v);}
+function cpLegacyUnit(v,site){
  const raw=String(v||'').normalize('NFKC').trim();
  const m=raw.match(/^(\d{1,4})\s*(?:동\s*[-–]?\s*|[-–]\s*)(\d{1,4})\s*호?$/u);
  if(!m)return raw.replace(/\s+/g,'').toLowerCase();
- let dong=String(Number(m[1])),ho=String(Number(m[2]));const md=cpSite(site).match(/^목동(\d+)단지$/);
+ let dong=String(Number(m[1])),ho=String(Number(m[2]));const md=cpLegacySite(site).match(/^목동(\d+)단지$/);
  if(md&&dong.length<=2&&Number(dong)>0)dong=String(Number(md[1]))+dong.padStart(2,'0');
  return dong+'-'+ho;
+}
+function cpUnit(v,site){
+ const raw=String(v??'').normalize('NFKC').trim(),text=cpName(raw);
+ if(cpUnknown(text)||/미기재|미입력|미확인|미상|미정|불명|확인필요|해당없음|없음/u.test(text))return '';
+ const m=raw.match(/^(\d{1,5})\s*(?:동\s*[-–—−/]?\s*|[-–—−/]\s*)(\d{1,5})\s*호?$/u);
+ if(!m){
+  // Non-standard but specific unit labels (e.g. 상가A-101) are exact-only.
+  // A lone number, a generic building/type label, or a zero-only unit is not sufficient.
+  return /[1-9]/.test(text)&&!/^\d+(?:동|호)?$/u.test(text)&&/[가-힣a-z]/iu.test(text)&&/\d/.test(text)?text:'';
+ }
+ const building=Number(m[1]),room=Number(m[2]);if(!building||!room)return '';
+ let dong=String(building);const k=cpMokdong(site);
+ if(k&&dong.length<=2)dong=String(k)+dong.padStart(2,'0');
+ return dong+'-'+room;
 }
 function cpNear(a,b){
  if(!a||!b||Math.min(a.length,b.length)<2||Math.abs(a.length-b.length)>1)return false;
@@ -50959,15 +51078,58 @@ function cpNear(a,b){
  while(i<a.length&&j<b.length){if(a[i]===b[j]){i++;j++;continue;}if(++edits>1)return false;if(a.length>=b.length)i++;if(b.length>=a.length)j++;}
  return edits+(a.length-i)+(b.length-j)<=1;
 }
-function cpKey(siteId,booking){return JSON.stringify([String(siteId),cpName(booking.name),cpUnit(booking.unit,booking.site)]);}
-function cpTargetKey(row){return JSON.stringify([String(row.personId||row.id||''),cpName(row.name),cpUnit(row.unit,row.site?.name)]);}
+function cpKey(siteId,booking){return JSON.stringify([String(siteId),cpIdentityName(booking.name),cpUnit(booking.unit,booking.site)]);}
+function cpLegacyKey(siteId,booking){return JSON.stringify([String(siteId),cpName(booking.name),cpLegacyUnit(booking.unit,booking.site)]);}
+function cpRowId(row){return String(row?.personId||row?.id||'');}
+function cpTargetKey(row){return JSON.stringify([cpRowId(row),cpIdentityName(row.name),cpUnit(row.unit,row.site?.name)]);}
+function cpLegacyTargetKey(row){return JSON.stringify([cpRowId(row),cpName(row.name),cpLegacyUnit(row.unit,row.site?.name)]);}
+function cpLinkable(booking){return !!(cpSite(booking?.site)&&cpIdentityName(booking?.name)&&cpUnit(booking?.unit,booking.site));}
+function cpReadLinks(){try{const value=JSON.parse(localStorage.getItem('hocco-calendar-profile-links-v1')||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return {};}}
+function cpLegacyVariants(value){
+ const variants=[value],k=cpMokdong(value?.site),unit=cpUnit(value?.unit,value?.site);
+ // Historical keys could encode the short building without the Mokdong prefix.
+ // Only generate that compatibility key for an actual canonical Mokdong building.
+ if(k&&unit){
+  const match=unit.match(/^(\d+)-(\d+)$/),prefix=String(k);
+  if(match&&match[1].length===prefix.length+2&&match[1].startsWith(prefix)&&Number(match[1].slice(prefix.length))>0){
+   const short=match[1].slice(prefix.length)+'-'+match[2];
+   variants.push({...value,site:k+'단지',unit:short},{...value,site:'목동'+k+'단지',unit});
+  }
+ }
+ return variants;
+}
+function cpLookupLink(links,siteId,booking){
+ // Old placeholder links are retained but never reused for another booking with no valid unit.
+ if(!cpLinkable(booking))return null;
+ const keys=[...new Set([cpKey(siteId,booking),...cpLegacyVariants(booking).map(v=>cpLegacyKey(siteId,v))])],found=keys.filter(k=>Object.hasOwn(links||{},k)).map(k=>links[k]);
+ if(!found.length)return null;
+ const valid=found.every(v=>v&&typeof v.target==='string'&&(!v.bookingSite||cpSite(v.bookingSite)===cpSite(booking.site)));
+ return {targets:[...new Set(found.map(v=>v?.target).filter(v=>typeof v==='string'))],conflict:!valid};
+}
+function cpSavedMatches(row,remembered){
+ if(!remembered||remembered.conflict||!cpRowId(row))return false;
+ const targets=Array.isArray(remembered.targets)?remembered.targets:[remembered.target].filter(Boolean);
+ const keys=new Set([cpTargetKey(row),cpLegacyTargetKey(row),...cpLegacyVariants({name:row.name,unit:row.unit,site:row.site?.name}).map(v=>JSON.stringify([cpRowId(row),cpName(row.name),cpLegacyUnit(v.unit,v.site)]))]);
+ return targets.length>0&&targets.every(target=>keys.has(target));
+}
+function cpAmbiguousRow(row,rows){
+ if(!row||row.identityAmbiguous)return true;
+ const id=cpRowId(row);return !!id&&rows.filter(r=>cpRowId(r)===id).length!==1;
+}
+function cpSiteIsUnique(site,all){
+ const name=cpSite(site?.name);if(!name||!site?.id)return false;
+ const matches=(all||[site]).filter(r=>r&&r.id!=null&&cpSite(r.name)===name);
+ return matches.length===1&&String(matches[0].id)===String(site.id);
+}
 function cpMatch(rows,booking,remembered,force=false){
- const n=cpName(booking.name),u=cpUnit(booking.unit,booking.site);
- const exact=n&&u?rows.filter(r=>cpName(r.name)===n&&cpUnit(r.unit,r.site?.name||booking.site)===u):[];
- const saved=remembered?rows.filter(r=>cpTargetKey(r)===remembered.target):[];
- if(!force&&saved.length===1&&(exact.length===0||exact.includes(saved[0])))return {row:saved[0],matched:'직접 연결'};
- if(!force&&!remembered&&exact.length===1)return {row:exact[0],matched:'자동 연결'};
- const rank=r=>{const rn=cpName(r.name),ru=cpUnit(r.unit,r.site?.name||booking.site);return (n&&rn===n?8:0)+(u&&ru===u?7:0)+(n&&rn!==n&&cpNear(n,rn)?2:0)+(saved.includes(r)?10:0);};
+ const n=cpIdentityName(booking.name),u=cpUnit(booking.unit,booking.site),site=cpSite(booking.site);
+ const sameSite=r=>!r.site?.name||!!site&&cpSite(r.site.name)===site;
+ const exact=n&&u&&site?rows.filter(r=>sameSite(r)&&cpIdentityName(r.name)===n&&cpUnit(r.unit,r.site?.name||booking.site)===u):[];
+ const saved=cpLinkable(booking)&&remembered?rows.filter(r=>sameSite(r)&&cpSavedMatches(r,remembered)):[];
+ const safe=r=>!cpAmbiguousRow(r,rows);
+ if(!force&&exact.length<=1&&saved.length===1&&safe(saved[0])&&(exact.length===0||exact.includes(saved[0])))return {row:saved[0],matched:'직접 연결'};
+ if(!force&&!remembered&&exact.length===1&&safe(exact[0]))return {row:exact[0],matched:'자동 연결'};
+ const rank=r=>{const rn=cpIdentityName(r.name),ru=cpUnit(r.unit,r.site?.name||booking.site);return (n&&rn===n?8:0)+(u&&ru===u?7:0)+(n&&rn!==n&&cpNear(n,rn)?2:0)+(saved.includes(r)?10:0);};
  return {candidates:rows.map(r=>({r,score:rank(r)})).filter(x=>x.score>0).sort((a,b)=>b.score-a.score||a.r.name.localeCompare(b.r.name,'ko')).map(x=>x.r),matched:'확인 필요'};
 }
 function cpSharedBridge(){
@@ -50979,9 +51141,16 @@ function cpSharedBridge(){
  const emit=(type,extra={})=>{if(state.req)window.parent.postMessage({type:'hocco:calendar-profile-'+type,requestId:state.req.requestId,...extra},location.origin);};
  const pane=(title,sub)=>{root.replaceChildren();const p=E('section','ph-bridge-pane');const h=E('header','ph-bridge-head');h.append(E('h2','',title),B('닫기 ×',()=>emit('close'),'ph-bridge-link'));p.append(h);if(sub)p.append(E('p','ph-bridge-sub',sub));root.append(p);return p;};
  const mapKey='hocco-calendar-profile-links-v1';
- function readLinks(){try{const v=JSON.parse(localStorage.getItem(mapKey)||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
- function saveLink(site,row){const k=cpKey(site.id,state.req),links=readLinks();links[k]={target:cpTargetKey(row),confirmedAt:new Date().toISOString()};localStorage.setItem(mapKey,JSON.stringify(links));}
- function linkable(){return !!(String(state.req?.name||'').trim()&&String(state.req?.unit||'').trim());}
+ function readLinks(){return cpReadLinks();}
+ function linkable(site=state.site,row=null){return !!site&&cpLinkable(state.req)&&cpSite(site.name)===cpSite(state.req.site)&&cpSiteIsUnique(site,sites)&&(!row||!!cpRowId(row)&&!cpAmbiguousRow(row,state.rows||[]));}
+ function saveLink(site,row){
+  if(!linkable(site,row))return;
+  const k=cpKey(site.id,state.req),legacy=cpLegacyVariants(state.req).map(v=>cpLegacyKey(site.id,v)),links=readLinks(),meta={confirmedAt:new Date().toISOString(),bookingSite:cpSite(state.req.site)};
+  links[k]={target:cpTargetKey(row),...meta};
+  // Update only an existing legacy entry for this exact booking identity. Leave all unrelated saved links intact.
+  for(const old of new Set(legacy))if(old!==k&&Object.hasOwn(links,old))links[old]={target:cpLegacyTargetKey(row),...meta};
+  localStorage.setItem(mapKey,JSON.stringify(links));
+ }
  function checkIdentity(){const id=window.dashboardPasswordAccess?.identity();if(state.borrowed){try{if(state.borrowed.dashboardPasswordAccess?.identity()!==id){window.dashboardPasswordAccess.setSession(null);state.borrowed=null;state.ready=false;return null;}}catch{state.borrowed=null;state.ready=false;window.dashboardPasswordAccess.setSession(null);return null;}}return id?.role==='admin'&&id.token&&Number(id.expiresAt)>Date.now()?id:null;}
  async function loadData(){
   if(!checkIdentity())throw Error('대시보드 관리자 인증이 필요합니다.');
@@ -51016,7 +51185,7 @@ function cpSharedBridge(){
  }
  function resolveSite(force=false){
   if(!checkIdentity()){state.ready=false;auth();return;}
-  const valid=sites.filter(s=>s&&s.id&&s.name),name=cpSite(state.req.site),matches=valid.filter(s=>cpSite(s.name)===name);
+  const valid=sites.filter(s=>s&&s.id&&s.name),name=cpSite(state.req.site),matches=name?valid.filter(s=>cpSite(s.name)===name):[];
   if(matches.length===1){resolvePerson(matches[0],force);return;}
   const p=pane('현장 연결','예약 현장: '+state.req.site),search=E('input','ph-bridge-search');search.placeholder='현장명 검색';const list=E('div','ph-bridge-candidates');p.append(search,list);
   function draw(){const q=cpSite(search.value),pool=q?valid.filter(s=>cpSite(s.name).includes(q)):matches;list.replaceChildren();for(const site of pool.slice(0,25))list.append(B(site.name+(site.office?' · '+site.office:''),()=>resolvePerson(site,true),'ph-bridge-choice'));if(!list.children.length)list.append(E('p','ph-bridge-sub','현장명을 검색해 선택하세요.'));}
@@ -51025,24 +51194,25 @@ function cpSharedBridge(){
  function resolvePerson(site,force=false){
   if(!checkIdentity()){auth();return;}state.site=site;let rows;
   try{rows=uiPersonDirectory(site);}catch(e){const p=pane('대상 확인','명부를 읽지 못했습니다.');p.append(B('다시 확인',()=>resolveSite(true)));return;}
-  state.rows=rows;const link=linkable()?readLinks()[cpKey(site.id,state.req)]:null,m=cpMatch(rows,state.req,link,force);
+  state.rows=rows;const link=linkable(site)?cpLookupLink(readLinks(),site.id,state.req):null,m=cpMatch(rows,state.req,link,force||!cpSiteIsUnique(site,sites));
   if(m.row){open(m.row,m.matched);return;}
   const p=pane('대상 연결',[state.req.site,state.req.name,state.req.unit].filter(Boolean).join(' · '));
   p.append(E('p','ph-bridge-sub','이름이나 동호수가 다른 경우 실제 명부 대상을 선택해 주세요.'));
   const search=E('input','ph-bridge-search');search.placeholder='이름·동호수 검색';const list=E('div','ph-bridge-candidates');p.append(search,list);
-  function draw(){const q=cpName(search.value),pool=q?rows.filter(r=>cpName(r.name).includes(q)||cpName(r.unit).includes(q)||cpUnit(r.unit,site.name).includes(cpUnit(q,site.name))):m.candidates;list.replaceChildren();for(const row of pool.slice(0,30)){const b=B('',()=>choose(row),'ph-bridge-choice');b.append(E('strong','',row.name),E('span','',[row.unit,row.managerNames?.join(' · '),ownerRosterSourceNumber(row.source)?'No.'+ownerRosterSourceNumber(row.source):''].filter(Boolean).join(' · ')));list.append(b);}if(!list.children.length)list.append(E('p','ph-bridge-sub','일치하는 대상이 없습니다. 이름·동호수를 검색해 주세요.'));}
-  function choose(row){const box=E('div','ph-bridge-confirm');box.append(E('h3','','연결할 대상 확인'),E('p','',row.name+' · '+(row.unit||'동호수 없음')),E('p','ph-bridge-sub',linkable()?'같은 예약 이름·동호수는 이 브라우저에서 연결 정보를 기억합니다.':'동호수 또는 이름이 비어 있어 이번 일정만 연결합니다.'),B('연결하기',()=>{if(!checkIdentity()){auth();return;}if(linkable())try{saveLink(site,row);}catch(err){state.storeFailed=true;}open(row,state.storeFailed?'이번 일정 연결':'직접 연결');}),B('취소',()=>box.remove(),'ph-bridge-link'));p.querySelector('.ph-bridge-confirm')?.remove();p.append(box);}
+  function draw(){const q=cpName(search.value),unit=cpUnit(search.value,site.name),pool=q?rows.filter(r=>cpName(r.name).includes(q)||cpName(r.unit).includes(q)||!!unit&&cpUnit(r.unit,site.name).includes(unit)):m.candidates;list.replaceChildren();for(const row of pool.slice(0,30)){const b=B('',()=>choose(row),'ph-bridge-choice'),ambiguous=cpAmbiguousRow(row,rows);b.disabled=ambiguous;b.append(E('strong','',row.name),E('span','',[row.unit,row.managerNames?.join(' · '),ownerRosterSourceNumber(row.source)?'No.'+ownerRosterSourceNumber(row.source):'',ambiguous?'중복 식별자 · 명부 검수 필요':''].filter(Boolean).join(' · ')));list.append(b);}if(!list.children.length)list.append(E('p','ph-bridge-sub','일치하는 대상이 없습니다. 이름·동호수를 검색해 주세요.'));}
+  function choose(row){if(cpAmbiguousRow(row,rows))return;const box=E('div','ph-bridge-confirm');box.append(E('h3','','연결할 대상 확인'),E('p','',row.name+' · '+(row.unit||'동호수 없음')),E('p','ph-bridge-sub',linkable(site,row)?'같은 예약 이름·동호수는 이 브라우저에서 연결 정보를 기억합니다.':'현장·이름·동호수를 확정할 수 없어 이번 일정만 연결합니다.'),B('연결하기',()=>{if(!checkIdentity()){auth();return;}if(cpAmbiguousRow(row,rows))return;const remember=linkable(site,row);if(remember)try{saveLink(site,row);}catch(err){state.storeFailed=true;}open(row,remember&&!state.storeFailed?'직접 연결':'이번 일정 연결');}),B('취소',()=>box.remove(),'ph-bridge-link'));p.querySelector('.ph-bridge-confirm')?.remove();p.append(box);}
   search.oninput=draw;draw();
  }
  function open(row,matched){
   if(!checkIdentity()){auth();return;}
+  if(cpAmbiguousRow(row,state.rows||[])){const p=pane('대상 확인 필요','명부의 중복 식별자를 먼저 검수해 주세요.');p.append(B('다시 확인',()=>resolvePerson(state.site,true)));return;}
   root.replaceChildren();const req=state.req;const context={...req,matched,onClose:()=>{state.activeModal=null;if(!state.suppress)emit('close');},onRelink:()=>{state.suppress=true;state.activeModal?.close();state.suppress=false;resolvePerson(state.site,true);},onMemo:()=>emit('memo'),onEdit:()=>emit('edit')};
   state.activeModal=uiOpenPersonProfile(row,context);emit('opened');
  }
  window.addEventListener('message',e=>{
   if(e.origin!==location.origin||e.source!==window.parent||e.data?.type!=='hocco:calendar-profile-open')return;
   const v=e.data.booking;
-  if(!v||!['gallery','tour','lounge'].includes(v.kind)||!/^\d{4}-\d{2}-\d{2}$/.test(v.date)||typeof v.requestId!=='string'||typeof v.site!=='string'||typeof v.name!=='string'||typeof v.unit!=='string'||[v.site,v.name,v.unit].some(x=>x.length>200))return;
+  if(!v||!['gallery','tour','lounge'].includes(v.kind)||typeof v.date!=='string'||uiPersonDate(v.date)!==v.date||typeof v.requestId!=='string'||typeof v.site!=='string'||typeof v.name!=='string'||typeof v.unit!=='string'||[v.site,v.name,v.unit].some(x=>x.length>200))return;
   if(state.activeModal){state.suppress=true;state.activeModal.close();state.suppress=false;}state.req=v;state.ready=!!checkIdentity()&&state.ready;state.storeFailed=false;prepare();
  });
  window.parent.postMessage({type:'hocco:calendar-profile-ready'},location.origin);
@@ -68779,7 +68949,19 @@ html,body{font-family:var(--ui-font)!important;font-size:var(--ui-type-body)!imp
    if(rule.cssRules)normalizeRules(rule.cssRules);
   }
  }
- function normalizeSheet(node){if(node.tagName!=='STYLE'||node.id?.startsWith('review-1210-')||['dashboard-unified-type-1203','dashboard-flow-and-schedule-1203','dashboard-header-finish-1203','dashboard-two-row-actions-1203','dashboard-menu-map-report-1203','dashboard-grouped-site-navigation-1203','dashboard-two-horizontal-rows-1203','dashboard-ordered-navigation-final-1203','dashboard-flat-navigation-1203','dashboard-design-polish-1203','dashboard-fold-align-order-1203','dashboard-readable-progress-1203','dashboard-map-nav-cues-1203','hocco-1210-detail-scale','purple-reference-1210'].includes(node.id))return;try{if(node.sheet)normalizeRules(node.sheet.cssRules);}catch{}}
+ const normalizedSheets=new WeakMap();
+ function normalizeSheet(node){if(node.tagName!=='STYLE'||node.id?.startsWith('review-1210-')||['dashboard-unified-type-1203','dashboard-flow-and-schedule-1203','dashboard-header-finish-1203','dashboard-two-row-actions-1203','dashboard-menu-map-report-1203','dashboard-grouped-site-navigation-1203','dashboard-two-horizontal-rows-1203','dashboard-ordered-navigation-final-1203','dashboard-flat-navigation-1203','dashboard-design-polish-1203','dashboard-fold-align-order-1203','dashboard-readable-progress-1203','dashboard-map-nav-cues-1203','hocco-1210-detail-scale','purple-reference-1210'].includes(node.id))return;try{
+  const sheet=node.sheet;if(!sheet)return;
+  const text=node.textContent||'';
+  // No font declaration can be present without a font token or CSS escape.
+  // Keep @imports and escaped identifiers on the original conservative path.
+  if(text&&!/font|\\|@import/i.test(text))return;
+  const old=normalizedSheets.get(node);
+  if(text&&old?.sheet===sheet&&old.text===text)return;
+  normalizeRules(sheet.cssRules);
+  if(text)normalizedSheets.set(node,{sheet,text});
+ }catch{}}
+
  function normalizeInline(node){
   if(node.nodeType!==1||!node.style||hoccoMapInternal(node)||node.closest('.owner-roster-number,svg,canvas,.rc-preview,.rc-reader-paper,.rc-font-picker,[data-rc-font-live-sample],.leaflet-container,.management-mini-map,.rival-map-logo-only'))return;
   const next=sizeToken(node.style.getPropertyValue('font-size'));
