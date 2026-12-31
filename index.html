@@ -14352,12 +14352,19 @@ function duplicateIds(ex,inherited=null){
  if(!ex)return new Set(inherited||[]);
  const deps=[ex.people,ex.people?.length,ex.nonMembers?.people,ex.nonMembers?.people?.length,ex.syncedAt,typeof localDataVersion==='undefined'?null:localDataVersion],prior=duplicateCache.get(ex);
  if(prior&&deps.every((v,i)=>v===prior.deps[i]))return new Set([...prior.ids,...(inherited||[])]);
- const seen=new Set(),duplicates=new Set();
+ const seen=new Set(),duplicates=new Set(),generatedGroups=new Map();
  for(const p of [...(ex?.people||[]),...(ex?.nonMembers?.people||[])]){
   if(!p)continue;const id=pid(p);
   if(p._identityAmbiguous||seen.has(id))duplicates.add(id);
   seen.add(id);
+  // The Excel parser preserves identical source rows using a generated |row:N suffix.
+  // That suffix is a row position, not an independently verified person identity.
+  const base=id.replace(/\|row:\d+$/,'');
+  if(base.startsWith('[')){
+   try{const fields=JSON.parse(base);if(Array.isArray(fields)&&fields.length===4){const list=generatedGroups.get(base)||[];list.push(id);generatedGroups.set(base,list);}}catch{}
+  }
  }
+ for(const ids of generatedGroups.values())if(ids.length>1)for(const id of ids)duplicates.add(id);
  duplicateCache.set(ex,{deps,ids:duplicates});
  return new Set([...duplicates,...(inherited||[])]);
 }
@@ -15324,8 +15331,14 @@ function ffYearArchiveMake(site){
  if(!raw||raw.source!=='excel-master'||ffYearOf(raw)!==FF_CLOSED_YEAR)throw Error('26년 최종 명부를 먼저 올려 주세요.');
  // A new year-end snapshot must never freeze a projection which held back ambiguous source logs.
  // Keep the original workbook in place until duplicate IDs have been reconciled.
- const seenIds=new Set();let duplicateCount=0;
- for(const person of [...(raw.people||[]),...(raw.nonMembers?.people||[])]){const id=String(person?.personId||'').trim();if(!id)continue;if(seenIds.has(id))duplicateCount++;else seenIds.add(id);}
+ const seenIds=new Set(),generatedBases=new Set();let duplicateCount=0;
+ for(const person of [...(raw.people||[]),...(raw.nonMembers?.people||[])]){
+  const id=String(person?.personId||'').trim();if(!id)continue;
+  let base=id.replace(/\|row:\d+$/,'');let generated=false;
+  if(base.startsWith('[')){try{const fields=JSON.parse(base);generated=Array.isArray(fields)&&fields.length===4;}catch{}}
+  if(seenIds.has(id)||person._identityAmbiguous||(generated&&generatedBases.has(base)))duplicateCount++;
+  seenIds.add(id);if(generated)generatedBases.add(base);
+ }
  if(duplicateCount)throw Error('인물 ID 중복 '+duplicateCount+'건 · 전체 오류 검수함에서 확인 후 26년 마감 저장해 주세요. 기존 원문은 변경하지 않았습니다.');
  const stats=smContactHistoryLedger(ffIdentityProject(site,raw));
  const frozen=ffYearCompactStats(stats);
@@ -35329,7 +35342,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
           const unmatchedCount = Object.keys(unmatchedMap).filter(k=>unmatchedMap[k] && unmatchedMap[k].length>0).length;
           return matchedCount + unmatchedCount;
         };
-        const byManager = {};
+        const byManager = Object.create(null);
         roster.forEach((r,i)=>{
           const mgr = (r.manager||'').trim();
           if(!mgr) return; // 담당 미지정인 사람은 담당별 집계에서 아예 뺀다 (노이즈라서)
@@ -35357,7 +35370,7 @@ window.RosterRegionApp=Object.freeze({enabled,project,mount});
           }
           byManager[mgr].logs.push(...ownLogsInPeriod);
         });
-        const byRole = {};
+        const byRole = Object.create(null);
         roster.forEach((r,i)=>{
           const roleText = (r.role||'').trim();
           if(!roleText) return; // 직책 미기재인 사람은 직책별 집계에서 아예 뺀다 — 명단에 적힌 직책 그대로만 쓴다
@@ -43709,7 +43722,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     });
     const methods=['상담','단순','TM','미접촉','거부','부재','불명','부재불명','세입자','미분류'];
     const group=(field,select)=>{
-      const result={};
+      const result=Object.create(null);
       for(const person of people){
         const label=select(person);if(!label)continue;
         const row=result[label]||(result[label]={...(source[field]?.[label]||{}),total:0,contacted:0,uncontacted:0,methods:Object.fromEntries(methods.map(m=>[m,0]))});
@@ -43785,7 +43798,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   }
   function smManagerAliasMap(values){
     const present=new Set((values||[]).map(smManagerKey).filter(v=>v&&v!=='(미지정)'));
-    const map={};
+    const map=Object.create(null);
     present.forEach(s=>map[s]=s);
     present.forEach(s=>{
       const base=smManagerBase(s);
@@ -43799,7 +43812,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   }
   function smEmptyMgr(){return{total:0,contacted:0,uncontacted:0,todayContacted:0,roleOwners:0,methods:{상담:0,단순:0,TM:0,미접촉:0,거부:0,부재:0,불명:0},todayMethods:{상담:0,단순:0,TM:0,미접촉:0,거부:0,부재:0,불명:0}};}
   function smMergeManagers(raw){
-    const out={};
+    const out=Object.create(null);
     const aliases=smManagerAliasMap(Object.keys(raw||{}));
     Object.entries(raw||{}).forEach(([name,d])=>{
       const k=smManagerAlias(name,aliases);if(!out[k])out[k]=smEmptyMgr();const t=out[k];
@@ -43828,12 +43841,12 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   // 방법 칸(상담/단순/TM)은 각 사람의 '가장 최근 성공방법' 하나만 사용한다.
   // 그래서 같은 사람이 상담 2회 + TM 3회를 했어도 누계 1명, 방법도 한 칸에만 1명으로 잡힌다.
   function smManagerPersonBuckets(events){
-    const managers={};
+    const managers=Object.create(null);
     (events||[]).forEach((e,idx)=>{
       const manager=smManagerKey(e&&e.manager);
       const pk=miPersonKey(e);
       if(!pk)return;
-      if(!managers[manager])managers[manager]={people:{},methods:{상담:0,단순:0,TM:0,거부:0,부재:0,불명:0},contacted:0};
+      if(!managers[manager])managers[manager]={people:Object.create(null),methods:{상담:0,단순:0,TM:0,거부:0,부재:0,불명:0},contacted:0};
       const g=managers[manager];
       if(!g.people[pk]){
         g.people[pk]={
@@ -44030,10 +44043,10 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
     // Excel 전체 누계는 명부의 현재 담당/인원을 기준으로 잡되,
     // 접촉방법은 '사람 1명 = 성공방법 1개'로 분류한다.
     if(x&&x.source==='excel-master'&&!periodMode&&Array.isArray(x.people)){
-      const groups={};
+      const groups=Object.create(null);
       let unassigned=0;
       const aliases=smManagerAliasMap(x.people.map(p=>p&&p.manager));
-      const eventByPerson={};
+      const eventByPerson=Object.create(null);
 
       // 명부의 contactMethod가 비어 있는데 실제 접촉 이벤트가 있는 경우를 보완하기 위한 index
       Object.values(eventBuckets).forEach(g=>{
@@ -44215,7 +44228,7 @@ document.addEventListener('change',e=>{const site=sites.find(s=>s.id===currentDe
   }
 
   function smGroupEventRows(site,events){
-    const map={};
+    const map=Object.create(null);
     events.forEach(e=>{
       const k=miPersonKey(e);
       if(!map[k])map[k]={personId:e.personId||'',name:e.name||'-',manager:smManagerKey(e.manager),unit:e.unit||'',dong:e.dong||'',role:smPrimaryRoleOnly(e.role||''),count:0,last:'',methods:new Set(),note:''};
