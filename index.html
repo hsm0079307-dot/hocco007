@@ -28481,6 +28481,131 @@ const HoccoNureongiExtra=(()=>{
  return {fields,clean,norm,note,read,save,remove,find,personal,safeUrl,extract,compare,key};
 })();
 
+const HoccoStrategyTools=(()=>{
+'use strict';
+const STORE='hocco-strategy-reviews-v1', money=n=>new Intl.NumberFormat('ko-KR',{maximumFractionDigits:2}).format(n)+'만원';
+function number(value,lo,hi){if(value===''||value===null||value===undefined)return null;const n=Number(value);return Number.isFinite(n)&&n>=lo&&n<=hi?n:null;}
+function calculate(input){
+ const {area,baseA,baseB,otherA,otherB,loan,rateA,rateB,months} = input;
+ const p=[number(area,.01,10000000),number(baseA,0,100000),number(baseB,0,100000),number(otherA,-1000000,1000000),number(otherB,-1000000,1000000),number(loan,0,10000000),number(rateA,0,100),number(rateB,0,100),number(months,0,1200)];
+ if(p.some(v=>v===null)||!Number.isInteger(p[8]))return null;
+ const [a,x,y,b,c,l,r,s,m]=p;
+ // Costs are allocated construction area * unit cost, plus independently supplied adjustments.
+ const A={cost:a*x,burden:a*x+b,monthly:l*r/1200,interest:l*r/1200*m};
+ const B={cost:a*y,burden:a*y+c,monthly:l*s/1200,interest:l*s/1200*m};
+ const diff={};for(const k of Object.keys(A))diff[k]=B[k]-A[k];
+ return {A,B,diff};
+}
+function clean(s,max){return typeof s==='string'?s.trim().slice(0,max):'';}
+function validRecord(x){return x&&typeof x.id==='string'&&/^[a-z0-9-]{1,70}$/i.test(x.id)&&date(x.date)&&!!clean(x.topic,80)&&!!clean(x.decision,400);}
+function read(storage){try{const raw=JSON.parse(storage.getItem(STORE)||'[]');return Array.isArray(raw)?raw.filter(validRecord).slice(0,100):[]}catch{return []}}
+function save(storage,rec){
+ if(!validRecord(rec))return false;
+ const r={id:rec.id,date:rec.date,topic:clean(rec.topic,80),decision:clean(rec.decision,400),expected:clean(rec.expected,400),actual:clean(rec.actual,400),lesson:clean(rec.lesson,400)};
+ try{storage.setItem(STORE,JSON.stringify([r,...read(storage).filter(x=>x.id!==r.id)].slice(0,100)));return true}catch{return false}
+}
+function remove(storage,id){try{storage.setItem(STORE,JSON.stringify(read(storage).filter(x=>x.id!==id)));return true}catch{return false}}
+function date(s){if(!/^\d{4}-\d{2}-\d{2}$/.test(s||''))return false;const x=new Date(s+'T00:00:00Z');return !isNaN(x)&&x.toISOString().slice(0,10)===s;}
+function safeUrl(s){try{const u=new URL(s);return u.protocol==='https:'&&!u.username&&!u.password?u.href:''}catch{return ''}}
+function radar(raw){
+ if(!raw||!Array.isArray(raw.items)||!date(raw.updatedAt))return null;
+ const seen=new Set(), items=[];
+ for(const x of raw.items.slice(0,100)){
+  if(!x||!date(x.date)||x.date>raw.updatedAt||!safeUrl(x.url)||!clean(x.title,160)||!clean(x.source,100)||!clean(x.summary,400)||!clean(x.impact,400))continue;
+  const k=x.date+'|'+x.url+'|'+x.title;if(seen.has(k))continue;seen.add(k);
+  items.push({title:clean(x.title,160),date:x.date,source:clean(x.source,100),url:safeUrl(x.url),category:clean(x.category,30)||'기타',summary:clean(x.summary,400),impact:clean(x.impact,400),check:clean(x.check,400)});
+ }
+ return {updatedAt:raw.updatedAt,items:items.sort((a,b)=>b.date.localeCompare(a.date))};
+}
+function route(text){const m=String(text||'').trim().match(/^(?:누렁이\s*)?(업무\s*도구|사업성\s*(?:비교|시뮬레이터)|(?:정비사업\s*)?정보\s*레이더|전략\s*복기)(?:\s*(?:보기|열기|보여줘))?$/u);return m?(/레이더/.test(m[1])?'radar':/복기/.test(m[1])?'review':'sim'):null;}
+function simple(input){
+ const fields=['baseA','baseB','burdenA','burdenB','rateA','rateB','loan','months'];
+ const hi=[100000,100000,1000000,1000000,100,100,10000000,1200], lo=[0,0,-1000000,-1000000,0,0,0,0];
+ const p=fields.map((k,i)=>number(input[k],lo[i],hi[i]));if(p.some(x=>x===null)||!Number.isInteger(p[7]))return null;
+ const [a,b,c,d,r,t,l,m]=p;
+ const A={cost:a,burden:c,rate:r,monthly:l*r/1200,interest:l*r/1200*m};
+ const B={cost:b,burden:d,rate:t,monthly:l*t/1200,interest:l*t/1200*m};
+ const diff={};for(const k of Object.keys(A))diff[k]=B[k]-A[k];return {A,B,diff};
+}
+function mount(root,{storage,active,loadRadar,initial='sim',example=false}){
+ if(typeof active!=='function'||!active())return;
+ const el=(tag,cls='',txt='')=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt)e.textContent=txt;return e};
+ const btn=(text,cls='',on)=>{const b=el('button',cls,text);b.type='button';b.onclick=()=>{if(active()&&root.isConnected)on()};return b};
+ const holder=el('div','nst'),nav=el('nav','nst-tabs'),panel=el('div','nst-panel');nav.setAttribute('aria-label','업무 도구 메뉴');holder.append(nav,panel);root.replaceChildren(holder);
+ let selected='',token=0,cache;
+ const examples={baseA:'780',baseB:'800',burdenA:'17000',burdenB:'18000',loan:'15000',rateA:'4.2',rateB:'4.8',months:'24'};
+ let values={...examples},isExample=true;
+ const head=(title,desc)=>{panel.append(el('h3','nst-title',title),el('p','nst-hint',desc))};
+ const label=(title,key,step='.01',target=values)=>{const l=el('label','nst-field'),i=el('input');l.append(el('span','',title));i.type='number';i.step=step;i.inputMode='decimal';i.value=target[key]??'';i.oninput=()=>{target[key]=i.value};l.append(i);return l};
+ const diff=n=>(n>0?'+':'')+money(n);
+ function simulator(){
+  const heading=el('div','nst-topline');heading.append(el('h3','nst-title','사업성 비교'),el('span','nst-badge',isExample?'가상 예시':'입력한 가정'));panel.append(heading);
+  const x=simple(values);
+  if(!x){panel.append(el('p','nst-hint','유효한 조건을 입력하세요.'));return}
+  const out=el('div','nst-overview');
+  for(const [k,name] of [['cost','평당 공사비'],['burden','예상 분담금(입력)'],['interest','기간 이주비 이자']]){
+   const row=el('div','nst-summary-row'),desc=el('div','nst-summary-label'),nums=el('div','nst-summary-numbers');
+   desc.append(el('strong','',name),el('small','nst-hint',k==='interest'?values.months+'개월 · 원금 '+money(+values.loan):k==='burden'?'직접 입력한 예상치':'평당 단가'));
+   nums.append(el('small','nst-hint',money(x.A[k])+' → '+money(x.B[k])),el('b','nst-big',diff(x.diff[k])));
+   row.append(desc,nums);out.append(row)
+  }
+  panel.append(out,el('p','nst-short-note','이주비 연이율 '+values.rateA+'% → '+values.rateB+'% · 월 이자 '+money(x.A.monthly)+' → '+money(x.B.monthly)));
+  const actions=el('div','nst-actions');actions.append(btn('예시로 초기화','nst-text',()=>{values={...examples};isExample=true;show('sim')}),btn('조건 수정','nst-primary',()=>editor()));panel.append(actions);
+  const info=el('details','nst-info');info.append(el('summary','','계산 기준'),el('p','nst-hint','분담금은 직접 입력한 가정이며 공사비에서 자동 산정하지 않습니다. 기간 이자=원금×연이율×개월÷12, 원금 고정 단리입니다. 실제 사업비·분담금·이주비 조건은 별도 확인하세요.'));panel.append(info);
+ }
+ function editor(){
+  panel.replaceChildren();head('조건 수정','기존 조건과 변경 조건을 입력하세요.');
+  const draft={...values},matrix=el('div','nst-edit-matrix');matrix.append(el('span','',''),el('strong','','기존'),el('strong','','변경'));
+  for(const [key,title] of [['base','평당 공사비 (만원)'],['burden','예상 분담금 (만원)'],['rate','이주비 금리 (%)']]){
+   matrix.append(el('strong','nst-edit-name',title),label('기존',key+'A','.01',draft),label('변경',key+'B','.01',draft))
+  }
+  panel.append(matrix);const assumptions=el('details','nst-info');assumptions.append(el('summary','','이주비 원금·기간 보기'),label('이주비 원금 (만원)','loan','.01',draft),label('이주 기간 (개월)','months','1',draft));panel.append(assumptions);
+  const status=el('p','nst-hint');status.setAttribute('role','status');const buttons=el('div','nst-actions');
+  buttons.append(btn('취소','nst-text',()=>show('sim')),btn('비교하기','nst-primary',()=>{if(!simple(draft)){status.textContent='숫자와 기간을 다시 확인하세요.';return}values=draft;isExample=false;show('sim')}));
+  panel.append(status,buttons);
+ }
+ async function radarView(){
+  panel.append(el('h3','nst-title','정보 레이더'));
+  const current=++token,status=el('p','nst-hint','공식 자료 불러오는 중…');status.setAttribute('role','status');panel.append(status);
+  try{const data=cache??radar(await loadRadar());if(data)cache=data;if(!active()||selected!=='radar'||current!==token||!root.isConnected)return;
+   if(!data){status.textContent='검증된 자료를 아직 불러오지 못했습니다.';return}
+   status.textContent='자료 확인일 '+data.updatedAt+' · '+data.items.length+'건';if(!data.items.length){panel.append(el('p','nst-hint','확인된 신규 자료 없음'));return}
+   const list=el('div','nst-feed'),filters=el('div','nst-filters');panel.append(filters,list);
+   const cats=['전체',...new Set(data.items.map(x=>x.category))];function draw(cat){list.replaceChildren();const filtered=data.items.filter(y=>cat==='전체'||y.category===cat);const shown=cat==='전체'&&!expanded?filtered.slice(0,3):filtered;for(const x of shown){
+    const card=el('article','nst-radar-card');card.append(el('small','nst-kicker',x.category+' · '+x.date),el('h4','',x.title),el('p','nst-impact',x.impact));const detail=el('details');detail.append(el('summary','','근거·확인할 점'),el('p','',x.summary));if(x.check)detail.append(el('strong','','확인할 점'),el('p','',x.check));card.append(detail);
+    const a=el('a','nst-link',x.source+' 원문 ↗');a.href=x.url;a.target='_blank';a.rel='noopener noreferrer';detail.append(a);list.append(card)
+   }if(shown.length<filtered.length)list.append(btn('나머지 '+(filtered.length-shown.length)+'건 보기','nst-text',()=>{expanded=true;draw(cat)}));}
+   let expanded=false;
+   for(const c of cats){const b=btn(c,'nst-text',()=>{for(const y of filters.children)y.setAttribute('aria-pressed',String(y===b));draw(c)});b.setAttribute('aria-pressed',String(c==='전체'));filters.append(b)}draw('전체');
+  }catch{if(active()&&selected==='radar'&&current===token)status.textContent='자료 연결 실패. 다음에 다시 열어 주세요.'}
+ }
+ function notebook(){
+  const row=el('div','nst-topline'),list=el('div','nst-review-list');row.append(el('h3','nst-title','전략 복기'),btn('+ 기록하기','nst-primary',()=>reviewEditor()));panel.append(row);
+  const entries=read(storage);if(!entries.length){const empty=el('div','nst-empty');empty.append(el('strong','','아직 기록이 없어요.'),el('p','nst-hint','판단을 남기고 결과가 나오면 돌아보세요.'));panel.append(empty)}
+  else panel.append(list);
+  for(const x of entries){
+   const card=el('article','nst-review-card'),bar=el('div','nst-topline');bar.append(el('small','nst-kicker',x.date),el('span','nst-badge',x.actual?'복기 완료':'결과 대기'));card.append(bar,el('h4','',x.topic));
+   const details=el('details');details.append(el('summary','','기록 보기'));for(const [k,l] of [['decision','당시 판단'],['expected','예상 결과'],['actual','실제 결과'],['lesson','다음 반영']])if(x[k])details.append(el('strong','',l),el('p','',x[k]));card.append(details);
+   const actions=el('div','nst-actions');actions.append(btn('수정','nst-text',()=>reviewEditor(x)),btn('삭제','nst-text',()=>{if(confirm('이 기기의 해당 복기 기록을 삭제할까요?')&&active())if(remove(storage,x.id))show('review')}),btn(x.actual?'복기 수정':'결과 기록','nst-primary',()=>reviewEditor(x,true)));card.append(actions);list.append(card)
+  }
+  panel.append(el('p','nst-short-note','이 기기에만 저장 · 개인정보 입력 금지'));
+ }
+ function reviewEditor(existing=null,finalize=false){
+  if(!active())return;panel.replaceChildren();head(finalize?'결과 기록':existing?'판단 수정':'새로운 판단 기록',finalize?'판단과 실제 결과를 비교하세요.':'먼저 판단과 예상 결과를 남기세요.');
+  const current=existing??{},form=el('div','nst-review-form'), fields={};
+  const defs=finalize?[['actual','실제 결과',400],['lesson','다음에 반영할 점',400]]:[['topic','업무 주제',80],['decision','당시 판단·이유',400],['expected','예상 결과',400]];
+  for(const [key,title,max] of defs){const l=el('label','nst-field'),i=el(key==='topic'?'input':'textarea');i.maxLength=max;i.value=current[key]??'';l.append(el('span','',title),i);fields[key]=i;form.append(l)}
+  if(finalize){panel.append(el('strong','','업무 주제 · '+current.topic),el('p','nst-hint',current.decision))}
+  const status=el('p','nst-hint'),actions=el('div','nst-actions');status.setAttribute('role','status');actions.append(btn('취소','nst-text',()=>show('review')),btn(finalize?'복기 저장':'판단 저장','nst-primary',()=>{
+   const rec={...current,id:current.id??(Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,11)),date:current.date??new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Seoul'}).format(new Date())};for(const [k,v] of Object.entries(fields))rec[k]=v.value;if(!active()||!save(storage,rec)){status.textContent='주제·판단을 확인하거나 저장 권한을 확인하세요.';return}show('review')
+  }));panel.append(form,status,actions)
+ }
+ const names={sim:'사업성 비교',radar:'정보 레이더',review:'전략 복기'};function show(k){if(!active())return;selected=k;token++;for(const x of nav.children)x.setAttribute('aria-pressed',String(x.dataset.mode===k));panel.replaceChildren();if(k==='sim')simulator();else if(k==='radar')radarView();else notebook()}
+ for(const [k,v] of Object.entries(names)){const b=btn(v,'nst-tab',()=>show(k));b.dataset.mode=k;nav.append(b)}show(initial);
+}
+ return {calculate,simple,read,save,remove,radar,mount,money,route};
+})();
+
 function rcInstallQuestionView(body,site,chartProvider,router){
  const h=(tag,cls,txt)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(txt)el.textContent=txt;return el;};
  const button=(txt,cls)=>{const el=h('button',cls,txt);el.type='button';return el;};
@@ -28630,11 +28755,17 @@ function rcInstallQuestionView(body,site,chartProvider,router){
  clearSuggestions();form.append(controls);
  function rqSetMode(mode){
   section.querySelector(':scope > .rq-new-sitebar > .rq-new-topic-picker')?.remove();
-  section.dataset.rqMode=mode;delete section.dataset.rqExtra;for(const b of Object.values(rqExtraButtons))b.setAttribute('aria-pressed','false');
-  for(const b of tabs.children)b.setAttribute('aria-pressed',String(b.dataset.rqTab===mode));
+  section.dataset.rqMode=mode;delete section.dataset.rqExtra;for(const b of Object.values(rqExtraButtons))b.setAttribute('aria-pressed','false');rqToolMenu(false);rqExtraBack.hidden=true;
+  for(const b of rqMainButtons)b.setAttribute('aria-pressed',String(b.dataset.rqTab===mode));rqMenuTitle.textContent=({query:'질문',issue:'핵심 이슈',practice:'상담 연습'})[mode]||'질문';
  }
- for(const [mode,label] of [['query','질문하기'],['issue','핵심이슈'],['practice','상담연습']]){
-  const b=button(label,'rq-new-tab');b.dataset.rqTab=mode;b.setAttribute('aria-pressed',String(mode==='query'));
+ function rqCompactIcon(b,mode,label){
+ const art={query:'M4 5h16v10H9l-5 4z',issue:'M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0l-1 2H9z',practice:'M4 14v-2a8 8 0 0 1 16 0v2M4 14h3v5H5a1 1 0 0 1-1-1zM17 14h3v4a1 1 0 0 1-1 1h-2zM17 19l-3 2',tools:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',notes:'M5 3h14v18H5zM9 7h6M9 11h6M9 15h6',compare:'M4 4h6v16H4zM14 4h6v16h-6zM12 4v16',strategy:'M4 8h16v12H4zM9 8V4h6v4M4 12h16'};
+ const icon=document.createElementNS('http://www.w3.org/2000/svg','svg');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('fill','none');icon.setAttribute('stroke','currentColor');icon.setAttribute('stroke-width','1.8');icon.setAttribute('stroke-linecap','round');icon.setAttribute('stroke-linejoin','round');icon.setAttribute('aria-hidden','true');
+ const path=document.createElementNS('http://www.w3.org/2000/svg','path');path.setAttribute('d',art[mode]);icon.append(path);
+ b.replaceChildren(icon,h('span','rq-compact-label',label));b.setAttribute('aria-label',label);
+ }
+ for(const [mode,label] of [['query','질문'],['issue','핵심 이슈'],['practice','상담 연습']]){
+  const b=button(label,'rq-new-tab');rqCompactIcon(b,mode,label);b.dataset.rqTab=mode;b.setAttribute('aria-pressed',String(mode==='query'));
   b.onclick=()=>{
    if(!allowed()||!section.isConnected)return;
    if(section.dataset.rqMode===mode&&mode!=='query'&&results.childElementCount)return;
@@ -28646,19 +28777,30 @@ function rcInstallQuestionView(body,site,chartProvider,router){
   tabs.append(b);
  }
   // Nureongi local-only correction notebook and proposal analysis.
- const rqExtraNav=h('div','rq-extra-nav');
- const rqExtraButtons={notes:button('오답노트','rq-extra-tool'),compare:button('제안서 비교','rq-extra-tool')};
+ const rqMainButtons=Array.from(tabs.children),rqMenuTitle=h('strong','rq-mode-title','질문');tabs.replaceChildren(rqMenuTitle);
+ const rqExtraNav=h('div','rq-extra-nav rq-compact-tool-menu');
+ rqExtraNav.setAttribute('aria-label','누렁이 전체 메뉴');rqExtraNav.append(...rqMainButtons);rqExtraNav.hidden=true;rqExtraNav.id='rq-tool-menu-'+Math.random().toString(36).slice(2,9);
+ const rqToolToggle=button('메뉴','rq-new-tab rq-tool-toggle');rqCompactIcon(rqToolToggle,'tools','메뉴');rqToolToggle.setAttribute('aria-expanded','false');rqToolToggle.setAttribute('aria-controls',rqExtraNav.id);tabs.append(rqToolToggle);
+ const rqExtraBack=h('div','rq-extra-back');rqExtraBack.hidden=true;
+ const rqBackButton=button('‹ 메뉴','rq-new-textbtn'),rqBackTitle=h('strong','rq-extra-back-title');rqExtraBack.append(rqBackButton,rqBackTitle);
+ function rqToolMenu(open){rqExtraNav.hidden=!open;rqToolToggle.setAttribute('aria-expanded',String(open));}
+ rqToolToggle.onclick=()=>{if(allowed()&&section.isConnected)rqToolMenu(rqExtraNav.hidden);};
+ tabs.addEventListener('keydown',e=>{if(e.key==='Escape'&&!rqExtraNav.hidden){rqToolMenu(false);rqToolToggle.focus();}});
+ rqExtraNav.addEventListener('keydown',e=>{if(e.key==='Escape'){rqToolMenu(false);rqToolToggle.focus();}});
+ rqBackButton.onclick=()=>{if(!allowed()||!section.isConnected)return;++turn;rqController?.abort();rqPractice.clear();rqStrategyMemory=null;results.replaceChildren();rqSetMode('query');rqToolMenu(true);rqToolToggle.focus();};
+ section.insertBefore(rqExtraBack,digest);
+ const rqExtraButtons={notes:button('오답노트','rq-extra-tool'),compare:button('제안서 비교','rq-extra-tool'),strategy:button('업무도구','rq-extra-tool')};
  section.insertBefore(rqExtraNav,digest);
- for(const [id,b] of Object.entries(rqExtraButtons)){b.onclick=()=>rqOpenExtra(id);rqExtraNav.append(b);}
+ for(const [id,b] of Object.entries(rqExtraButtons)){rqCompactIcon(b,id,({notes:'오답노트',compare:'제안서 비교',strategy:'업무도구'})[id]);b.onclick=()=>rqOpenExtra(id);rqExtraNav.append(b);}
  const rqNoteSafe=q=>!HoccoNureongiExtra.personal(q)&&maskRecord(q)===q&&!rqSensitiveWords.test(q)&&!/(?:명부|일지|보고서|동호수|접촉자|예약자|연락처|전화번호|누구|누가|고객명|조합원명단)/.test(q);
  const rqExtraState={slots:[{name:'',pages:[],note:'',running:false,version:0},{name:'',pages:[],note:'',running:false,version:0}],own:'A'};
  section.addEventListener('rq-dispose',()=>{for(const slot of rqExtraState.slots){slot.version++;if(slot.url)URL.revokeObjectURL(slot.url);slot.pages=[];slot.paste='';}},{once:true});
  function rqExtraLive(mode){return allowed()&&section.isConnected&&section.dataset.rqExtra===mode;}
  function rqOpenExtra(mode,draft=null){
   if(!allowed()||!section.isConnected)return;
-  ++turn;rqController?.abort();rqPractice.clear();rqStrategyMemory=null;aiStatus.hidden=true;asked.hidden=true;asked.textContent='';input.value='';clearSuggestions();rqSetMode('query');section.dataset.rqExtra=mode;
+  ++turn;rqController?.abort();rqPractice.clear();rqStrategyMemory=null;aiStatus.hidden=true;asked.hidden=true;asked.textContent='';input.value='';clearSuggestions();rqSetMode('query');section.dataset.rqExtra=mode;rqExtraBack.hidden=false;rqBackTitle.textContent=({notes:'오답노트',compare:'제안서 비교',strategy:'업무도구'})[mode]||'';
   for(const [k,b] of Object.entries(rqExtraButtons))b.setAttribute('aria-pressed',String(k===mode));
-  if(mode==='notes')rqRenderNotes(draft);else rqRenderCompare();
+  if(mode==='notes')rqRenderNotes(draft);else if(mode==='compare')rqRenderCompare();else if(mode==='strategy')HoccoStrategyTools.mount(results,{storage:localStorage,active:()=>rqExtraLive('strategy'),initial:typeof draft==='string'?draft:'sim',loadRadar:async()=>{const r=await fetch('./nureongi-radar.json',{credentials:'omit'});if(!r.ok)throw Error('radar');return r.json();}});
  }
  function rqNoteLink(note){
   const a=h('a','rq-source','사용자 연결 근거 보기 ›');a.href=note.source;a.target='_blank';a.rel='noopener noreferrer';return a;
@@ -31421,6 +31563,7 @@ function rqJudgeCandidate(records,ledger,today){
   }
   if(/^\d{4}$/.test(typed)){resetLookup();aiStatus.hidden=true;results.replaceChildren(title('질문 확인'),paragraph('연도를 물으시는 건가요, 전화번호 끝 4자리를 찾으시는 건가요?'));const yearButton=button('연도에 대해 질문','rq-suggest');yearButton.onclick=()=>{input.value=typed+'년 ';input.focus();};results.append(yearButton,suggestion('전화번호 끝 4자리 검색','전화번호 끝 4자리 '+typed));return;}
   if(/^(?:누렁이\s*)?(?:오답노트|제안서\s*비교)(?:\s*(?:보기|열기|보여줘))?$/u.test(typed)){rqOpenExtra(/오답/.test(typed)?'notes':'compare');return;}
+  const strategyTab=HoccoStrategyTools.route(typed);if(strategyTab){rqOpenExtra('strategy',strategyTab);return;}
   if(rqPracticeTurn(typed,identity,resetLookup)){rqStrategyMemory=null;return;}
   rqSetMode('query');
   try{if(await rqStrategyTurn(typed,identity,request,resetLookup))return;}catch{if(request===turn&&live(identity))draw({message:'판단 자료를 읽지 못했어요. 현장과 자료를 다시 확인해 주세요.'});return;}
@@ -84614,3 +84757,91 @@ html body .rc-assist-dialog .rq-simple-practice-nav>button{flex:0 1 auto!importa
 </style>
 
 
+
+<style id="nureongi-strategy-tools-20270101">
+.nst{min-width:0;max-width:100%;color:var(--text-main,#292239);font:inherit;line-height:1.5}
+.nst *{box-sizing:border-box}
+.nst-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:4px 0 15px}
+.nst .nst-tab{min-width:0!important;min-height:41px;border:0!important;background:transparent!important;box-shadow:none!important;color:var(--text-dim,#756c80)!important;border-radius:8px;padding:6px 2px!important;font:inherit;font-weight:650;white-space:nowrap}
+.nst .nst-tab[aria-pressed=true]{background:color-mix(in srgb,var(--accent,#7655a6) 11%,transparent)!important;color:var(--accent,#7655a6)!important}
+.nst h3.nst-title{margin:0 0 5px;font-size:var(--ui-type-section,18px);font-weight:700}
+.nst p{margin:5px 0 10px;overflow-wrap:anywhere;white-space:pre-wrap}
+.nst .nst-hint{color:var(--text-dim,#756c80);font-size:var(--ui-type-small,13px)}
+.nst-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.nst-compare{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:13px}
+.nst-column{background:color-mix(in srgb,var(--text-dim,#756c80) 5%,var(--card,#fff));border-radius:10px;padding:10px;min-width:0}
+.nst h4{font-size:var(--ui-type-body,14px);margin:0 0 8px}
+.nst-column h4{color:var(--accent,#7655a6)}
+.nst-field{display:flex;flex-direction:column;gap:5px;min-width:0;margin:0 0 9px}
+.nst-field span{font-size:var(--ui-type-small,13px);font-weight:600;overflow-wrap:anywhere}
+.nst .nst-field input,.rc-assist-dialog .nst .nst-field textarea,.nst .nst-field textarea{display:block!important;font:inherit!important;font-size:16px!important;line-height:1.45!important;color:var(--text-main,#292239)!important;background:var(--card,#fff)!important;border:1px solid var(--line,#e3dce9)!important;border-radius:7px!important;padding:8px!important;min-height:38px!important;width:100%!important;min-width:0!important;box-shadow:none!important;margin:0!important}
+.nst .nst-field textarea{height:70px!important;min-height:60px!important;resize:vertical!important}
+.nst-actions{display:flex;gap:10px;justify-content:flex-end;align-items:center;margin:9px 0}
+.nst .nst-primary,.nst .nst-text{font:inherit;font-size:var(--ui-type-body,14px);font-weight:650;padding:7px 11px!important;min-height:38px;border:0!important;background:transparent!important;box-shadow:none!important;color:var(--accent,#7655a6)!important;border-radius:7px!important}
+.nst .nst-primary{background:var(--accent,#7655a6)!important;color:#fff!important}
+.nst-table{border-collapse:collapse;width:100%;table-layout:fixed;font-size:var(--ui-type-small,13px);text-align:right}
+.nst-table :is(th,td){padding:7px 4px;border-bottom:1px solid var(--line,#e3dce9);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.nst-table th:first-child{text-align:left;width:25%}
+.nst-table thead{background:color-mix(in srgb,var(--accent,#7655a6) 7%,transparent);color:var(--accent,#7655a6)}
+.nst-diff{font-weight:650;color:var(--accent,#7655a6)}
+.nst-kicker{color:var(--accent,#7655a6);font-weight:650;font-size:var(--ui-type-small,13px)}
+.nst-radar-card,.nst-review-card{padding:12px 0;border-bottom:1px solid var(--line,#e3dce9)}
+.nst-radar-card h4,.nst-review-card h4{font-size:var(--ui-type-body,15px);margin:4px 0 8px}
+.nst-radar-card strong,.nst-review-card strong{font-size:var(--ui-type-small,13px);color:var(--text-dim,#756c80)}
+.nst-radar-card p,.nst-review-card p{font-size:var(--ui-type-body,14px)}
+.nst-link{color:var(--accent,#7655a6);font-size:var(--ui-type-small,13px);text-decoration:none}
+.nst-filters{display:flex;flex-wrap:wrap;gap:5px}
+.nst-filters button[aria-pressed=true]{background:color-mix(in srgb,var(--accent,#7655a6) 10%,transparent)!important}
+.nst-review-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 12px}
+.nst-review-form>.nst-field:first-child{grid-column:1/-1}
+@media(max-width:480px){.nst-tabs{margin-bottom:10px}.nst-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.nst-grid>.nst-field:first-child{grid-column:1/-1}.nst-column{padding:8px}.nst-compare{gap:8px}.nst-table{font-size:12px}.nst-table :is(th,td){padding:6px 2px}.nst-review-form{grid-template-columns:1fr}.nst-review-form>.nst-field:first-child{grid-column:auto}}
+.nst-topline{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.nst-topline h3{margin:0!important}
+.nst-badge{font-size:13px;color:var(--accent,#7655a6);background:color-mix(in srgb,var(--accent,#7655a6) 8%,transparent);padding:3px 8px;border-radius:5px;white-space:nowrap}
+.nst-overview{border:1px solid var(--line,#e3dce9);border-radius:10px;padding:0 13px}
+.nst-summary-row{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:16px 0;border-bottom:1px solid var(--line,#e3dce9)}
+.nst-summary-row:last-child{border-bottom:0}
+.nst-summary-label,.nst-summary-numbers{min-width:0;display:flex;flex-direction:column;gap:3px}
+.nst-summary-label strong{font-size:15px;overflow-wrap:anywhere}
+.nst-summary-numbers{text-align:right;align-items:flex-end}
+.nst-summary-numbers small{font-size:13px;white-space:normal;overflow-wrap:anywhere}
+.nst-big{font-size:20px;color:var(--accent,#7655a6);line-height:1.4;overflow-wrap:anywhere}
+.nst-short-note{font-size:13px;color:var(--text-dim,#756c80)}
+.nst-info{margin-top:10px;padding:8px 0;font-size:13px;color:var(--text-dim,#756c80)}
+.nst-info summary,.nst-radar-card summary,.nst-review-card summary{cursor:pointer;color:var(--accent,#7655a6);padding:5px 0;min-height:30px;font-size:14px}
+.nst-edit-matrix{display:grid;grid-template-columns:minmax(84px,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
+.nst-edit-matrix .nst-field{margin:0}
+.nst-edit-matrix .nst-field span{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden}
+.nst-edit-name{font-size:14px;overflow-wrap:anywhere}
+.nst-empty{border:1px dashed var(--line,#e3dce9);border-radius:10px;text-align:center;padding:33px 9px;margin:8px 0 15px}
+.nst-empty strong{font-size:16px}.nst-empty p{margin:6px 0 0}
+.nst-review-form{display:block}
+.nst-impact{font-weight:500;margin:5px 0!important}
+.nst-radar-card{padding:12px 0}
+@media(max-width:480px){.nst-summary-row{padding:13px 0;gap:6px}.nst-overview{padding:0 9px}.nst-summary-label strong{font-size:14px}.nst-summary-numbers small{font-size:12px}.nst-big{font-size:18px}}
+/* One concise assistant menu; extra tools appear only when asked. */
+html body .rc-assist-dialog .rq-new-tabs{grid-template-columns:repeat(3,minmax(0,1fr)) minmax(56px,.78fr);gap:4px;margin-bottom:9px}
+html body .rc-assist-dialog .rq-new-tabs .rq-new-tab{font-size:clamp(13px,3.8vw,var(--ui-type-body,14px));white-space:nowrap;min-width:0}
+html body .rc-assist-dialog .rq-new-tabs .rq-tool-toggle[aria-expanded=true]{color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 8%,transparent)!important}
+html body .rc-assist-dialog .rq-site-panel:not([data-rq-mode=query]) .rq-compact-tool-menu:not([hidden]),html body .rc-assist-dialog .rq-compact-tool-menu:not([hidden]){display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:5px;margin:0 0 11px!important;border:1px solid var(--line);border-radius:9px;background:var(--card)}
+html body .rc-assist-dialog .rq-compact-tool-menu[hidden],html body .rc-assist-dialog .rq-extra-back[hidden],html body .rc-assist-dialog .rq-site-panel[data-rq-extra]>.rq-new-tabs,html body .rc-assist-dialog .rq-site-panel[data-rq-extra]>.rq-compact-tool-menu{display:none!important}
+html body .rc-assist-dialog .rq-compact-tool-menu .rq-extra-tool{min-width:0!important;min-height:38px!important;white-space:nowrap;padding:6px 3px!important;font-size:clamp(13px,3.7vw,var(--ui-type-body,14px))!important}
+.rq-extra-back:not([hidden]){display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--line,#e6e0ec);margin:0 0 12px;padding:0 0 7px}
+.rq-extra-back button{border:0!important;box-shadow:none!important;background:transparent!important;color:var(--accent,#7254a6)!important;font:inherit;font-size:14px;min-height:36px;padding:4px 8px}
+.rq-extra-back-title{font-size:14px;color:var(--text-dim,#777382);font-weight:650}
+@media(max-width:360px){html body .rc-assist-dialog .rq-new-tabs{gap:2px;grid-template-columns:1fr 1fr 1.15fr .85fr}html body .rc-assist-dialog .rq-new-tabs .rq-new-tab{font-size:13px!important;padding-inline:1px!important}}
+html body .rc-assist-dialog .rq-new-tabs .rq-new-tab{display:flex!important;align-items:center;justify-content:center;gap:5px}
+.rc-assist-dialog .rq-new-tabs .rq-new-tab>svg{width:15px;height:15px;flex:0 0 15px}
+.rc-assist-dialog .rq-new-tabs .rq-compact-label{min-width:0;white-space:nowrap}
+@media(max-width:390px){html body .rc-assist-dialog .rq-new-tabs .rq-new-tab{gap:3px;font-size:12px!important}.rc-assist-dialog .rq-new-tabs .rq-new-tab>svg{width:13px;height:13px;flex-basis:13px}}
+/* All features tucked under one compact menu. Current mode is the only label. */
+html body .rc-assist-dialog .rq-new-tabs{display:flex!important;align-items:center;justify-content:space-between;gap:5px}
+.rc-assist-dialog .rq-mode-title{font-size:15px;font-weight:700;color:var(--text-main)}
+html body .rc-assist-dialog .rq-new-tabs .rq-tool-toggle{min-height:36px!important;padding-inline:8px!important;font-size:14px!important}
+html body .rc-assist-dialog .rq-site-panel[data-rq-extra]>.rq-new-tabs{display:none!important}
+html body .rc-assist-dialog .rq-compact-tool-menu:not([hidden]){grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:6px!important}
+html body .rc-assist-dialog .rq-compact-tool-menu :is(.rq-extra-tool,.rq-new-tab){display:flex!important;align-items:center;justify-content:center;flex-direction:column;gap:3px;min-height:53px!important;min-width:0!important;border:0!important;background:transparent!important;box-shadow:none!important;color:var(--text-dim)!important;font-size:13px!important;padding:5px 1px!important;border-radius:7px}
+html body .rc-assist-dialog .rq-compact-tool-menu :is(.rq-extra-tool,.rq-new-tab)[aria-pressed=true]{color:var(--accent)!important;background:color-mix(in srgb,var(--accent) 8%,transparent)!important;font-weight:650}
+.rc-assist-dialog .rq-compact-tool-menu button>svg{width:16px;height:16px;flex:0 0 16px}
+
+</style>
