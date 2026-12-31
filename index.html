@@ -31994,6 +31994,136 @@ function rqJudgeCandidate(records,ledger,today){
  };
 }
 
+// Chart editor C studio: UI proxies only; native handlers, chart data, permissions and saves stay unchanged.
+function rcCreateCStudio(root,{desktop=false,close=()=>{},hideSources=()=>{},restoreSources=()=>{}}={}){
+  const d=root.ownerDocument||document,svgNS='http://www.w3.org/2000/svg';
+  const shortEffect={solid:'단색',fade:'위·아래',diagonal:'대각선',halo:'빛 번짐',paper:'종이 질감',dots:'도트',silk:'실크',linen:'린넨',aurora:'오로라',blueprint:'그리드',wave:'웨이브'};
+  const get=s=>root.querySelector(s),els=(tag,cls='')=>{const n=d.createElement(tag);if(cls)n.className=cls;return n;};
+  const glyph={
+    move:'<path d="M12 2v20M2 12h20M8 6l4-4 4 4m-8 12 4 4 4-4M6 8l-4 4 4 4m12-8 4 4-4 4"/>',
+    line:'<path d="M4 5v13h16V8"/><circle cx="4" cy="4" r="2"/><circle cx="20" cy="7" r="2"/>',
+    multi:'<rect x="3" y="3" width="12" height="12" rx="2"/><rect x="9" y="9" width="12" height="12" rx="2"/>',
+    all:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 12 3 3 7-7"/>',
+    auto:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+    size:'<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m7 17 10-10m-5 0h5v5"/>',
+    align:'<path d="M3 3v18M7 6h14M7 12h9M7 18h12"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+    title:'<path d="M3 4h18M12 4v16M7 20h10"/>',add:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',
+    legend:'<path d="M6 6h1M6 12h1M6 18h1M10 6h10M10 12h10M10 18h10"/>',
+    duplicate:'<rect x="3" y="3" width="12" height="15" rx="2"/><rect x="9" y="7" width="12" height="14" rx="2"/>',
+    orientation:'<rect x="2" y="5" width="20" height="14" rx="2"/>',bg:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="16" cy="8" r="2"/><path d="m5 19 6-7 4 4 3-3 3 3"/>',
+    effect:'<path d="M3 5h18M3 10h18M3 15h18M3 20h18"/>',
+    print:'<path d="M7 8V3h10v5M7 17H3V8h18v9h-4"/><rect x="7" y="14" width="10" height="7" rx="1"/>',
+    undo:'<path d="m10 5-6 6 6 5M4 11h10a5 5 0 0 1 0 10"/>',redo:'<path d="m14 5 6 6-6 5M20 11H10a5 5 0 0 0 0 10"/>'
+  };
+  const panel=els('div','rc-cstudio-panel');panel.dataset.cstudio=desktop?'desktop':'mobile';panel.setAttribute('role','group');panel.setAttribute('aria-label','계보도 및 인물관계도 편집 도구');
+  const head=els('div','rc-cstudio-head'),title=els('strong');title.textContent='편집';head.append(title);
+  const history=els('div','rc-cstudio-history');head.append(history);
+  const nav=els('div','rc-cstudio-tabs');nav.setAttribute('role','tablist');nav.setAttribute('aria-label','편집 도구 분류');
+  const content=els('div','rc-cstudio-content'),footer=els('div','rc-cstudio-footer'),advanced=els('div','rc-cstudio-expanded');advanced.hidden=true;
+  panel.append(head,nav,content,advanced,footer);
+  const proxies=[],selects=[],checks=[],values=[],tabButtons=[],tabPanes=[];let current=0,expansion='',destroyed=false,queued=false;
+  let serial=(rcCreateCStudio.serial=(rcCreateCStudio.serial||0)+1);
+  function svg(k){const n=d.createElementNS(svgNS,'svg');n.setAttribute('viewBox','0 0 24 24');n.setAttribute('fill','none');n.setAttribute('stroke','currentColor');n.setAttribute('stroke-width','1.65');n.setAttribute('stroke-linecap','round');n.setAttribute('stroke-linejoin','round');n.setAttribute('aria-hidden','true');n.innerHTML=glyph[k]||glyph.more;return n;}
+  function cap(label){const n=els('span','rc-cstudio-label');n.textContent=label;return n;}
+  const available=n=>!!n&&!n.disabled;
+  const readLabel=n=>n?.selectedOptions?.[0]?.textContent?.trim()||'';
+  function act(selector){const n=get(selector);if(available(n)){n.click();schedule();}}
+  function button(host,key,label,selector,{action,icon=true,always=false}={}){
+    const b=els('button',icon?'rc-cstudio-tool':'rc-cstudio-text');b.type='button';b.dataset.cstudioAction=key;b.setAttribute('aria-label',label);if(icon)b.append(svg(key));b.append(cap(label));host.append(b);
+    proxies.push({b,selector,always,key});b.addEventListener('click',()=>{if(b.disabled)return;if(action)action();else if(selector)act(selector);schedule();});return b;
+  }
+  function cloneSelect(host,key,label,selector,{tile=true}={}){
+    const holder=els('label',tile?'rc-cstudio-tool rc-cstudio-select-tile':'rc-cstudio-field');holder.dataset.cstudioAction=key;
+    if(tile)holder.append(svg(key));holder.append(cap(label));const value=els('small','rc-cstudio-value');if(tile)holder.append(value);
+    const cl=els('select','rc-cstudio-choice');cl.setAttribute('aria-label',label);holder.append(cl);host.append(holder);
+    const entry={holder,cl,value,selector,tile,signature:''};selects.push(entry);
+    cl.addEventListener('change',()=>{const n=get(selector);if(!available(n))return;const chosen=[...n.options].find(o=>o.value===cl.value&&!o.disabled);if(!chosen)return;n.value=cl.value;n.dispatchEvent(new Event('change',{bubbles:true}));schedule();});return holder;
+  }
+  function toggle(host,label,selector){
+    const b=els('label','rc-cstudio-toggle'),c=els('input');c.type='checkbox';c.setAttribute('aria-label',label);b.append(cap(label),c);host.append(b);checks.push({b,c,selector});
+    c.addEventListener('change',()=>{const n=get(selector);if(available(n)&&n.checked!==c.checked)n.click();schedule();});
+  }
+  function grid(host){const n=els('div','rc-cstudio-grid');host.append(n);return n;}
+  function activate(i,focus=false){current=i;setExpansion('');tabButtons.forEach((b,j)=>{b.setAttribute('aria-selected',String(i===j));b.tabIndex=i===j?0:-1;tabPanes[j].hidden=i!==j;});if(focus)tabButtons[i].focus({preventScroll:true});schedule();}
+  function setExpansion(mode){expansion=mode===expansion?'':mode;advanced.hidden=!expansion;for(const node of advanced.children)node.hidden=node.dataset.cstudioExtra!==expansion;for(const p of proxies){if(p.key==='settings'||p.key==='boxsize')p.b.setAttribute('aria-expanded',String(expansion===(p.key==='settings'?'settings':'size')));}}
+  function extra(mode,title){const n=els('section','rc-cstudio-extra');n.dataset.cstudioExtra=mode;n.hidden=true;const h=els('strong');h.textContent=title;n.append(h);advanced.append(n);return n;}
+  function nativeNumber(host,label,selector){
+    const l=els('label','rc-cstudio-field'),i=els('input');i.type='number';i.setAttribute('aria-label',label);l.append(cap(label),i);host.append(l);values.push({l,i,selector});
+    i.addEventListener('input',()=>{const n=get(selector);if(available(n))n.value=i.value;});
+  }
+  function createPanes(){
+    ['이동 · 정렬','제목 · 표시','인쇄 · 배경'].forEach((label,i)=>{
+      const b=els('button','rc-cstudio-tab');b.type='button';b.textContent=label;b.id='rcctab-'+serial+'-'+i;b.setAttribute('role','tab');b.setAttribute('aria-controls',b.id+'-pane');b.addEventListener('click',()=>activate(i));nav.append(b);tabButtons.push(b);
+      const pane=els('section','rc-cstudio-pane');pane.id=b.id+'-pane';pane.setAttribute('role','tabpanel');pane.setAttribute('aria-labelledby',b.id);content.append(pane);tabPanes.push(pane);
+    });
+    nav.addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();activate(e.key==='Home'?0:e.key==='End'?2:(current+(e.key==='ArrowRight'?1:2))%3,true);});
+  }
+  createPanes();
+  button(history,'undo','되돌리기','[data-rc-undo]');button(history,'redo','다시 실행','[data-rc-redo]');
+  button(history,'close','접기',null,{icon:false,always:true,action:close});
+  const move=grid(tabPanes[0]);
+  button(move,'move','박스 이동','[data-rc-mobile-move]',{action:()=>{
+    if(!desktop){act('[data-rc-mobile-move]');return;}
+    for(const selector of ['[data-rc-select-mode]','[data-rc-connect]']){const n=get(selector);if(available(n)&&n.getAttribute('aria-pressed')==='true')n.click();}
+  }});
+  const lineSelector=get('[data-rc-tidy-lines]')?'[data-rc-tidy-lines]':'[data-rc-tidy-relations]';
+  button(move,'line',lineSelector==='[data-rc-tidy-lines]'?'선 정리':'배치 정리',lineSelector);
+  button(move,'multi','여러 선택','[data-rc-select-mode]');button(move,'all','전체 선택','[data-rc-select-every]');
+  button(move,'auto','자동 배치','[data-rc-fit-layout]');button(move,'size','크기 맞춤','[data-rc-neaten]');
+  cloneSelect(move,'align','박스 정렬','[data-rc-align-menu]');
+  button(move,'settings','세부 설정',null,{always:true,action:()=>setExpansion('settings')});
+  const display=grid(tabPanes[1]);
+  button(display,'title','제목','[data-rc-heading]');button(display,'add','아이콘 추가','[data-rc-add-icon]');button(display,'legend','범례 편집','[data-rc-add-legend]');button(display,'duplicate','중복 확인','[data-rc-duplicate-check]');
+  const toggles=els('div','rc-cstudio-toggle-row');tabPanes[1].append(toggles);toggle(toggles,'격자 맞춤','[data-rc-grid]');toggle(toggles,'기준선','[data-rc-guides]');
+  const print=grid(tabPanes[2]);cloneSelect(print,'orientation','용지 방향','[data-rc-print-orientation]');
+  const bg=button(print,'bg','배경','[data-rc-paper-open]');const bgValue=els('small','rc-cstudio-value');bg.append(bgValue);
+  cloneSelect(print,'effect','효과','[data-rc-paper-style]');button(print,'print','인쇄','[data-rc-print]');
+  const sizeRow=els('div','rc-cstudio-size-row');tabPanes[2].append(sizeRow);button(sizeRow,'boxsize','인물 박스 크기',null,{icon:false,always:true,action:()=>setExpansion('size')});
+  button(footer,'draft','초안 만들기','[data-rc-ai-start]',{icon:false});button(footer,'reset','처음 배치','[data-rc-arrange]',{icon:false});
+  const settings=extra('settings','세부 설정'),settingsGrid=els('div','rc-cstudio-extra-grid');settings.append(settingsGrid);
+  for(const [key,label,sel] of [
+    ['category','분류 추가','[data-rc-add-category]'],['build','기록 다시 반영','[data-rc-build]'],['history','이전 버전','[data-rc-history]'],
+    ['connect','관계선 추가','[data-rc-connect]'],['relations','연결 업데이트','[data-rc-native-relations]'],['spacing','간격','[data-rc-spacing-open]'],
+    ['fittools','박스 맞춤','[data-rc-fit-tools]'],['layout','1번 배치','[data-rc-compact-layout]'],['fit','화면 맞춤','[data-rc-mobile-fit]']
+  ])button(settingsGrid,key,label,sel,{icon:false});
+  cloneSelect(settings,'committee','분류명','[data-rc-committee-label]',{tile:false});
+  cloneSelect(settings,'font','글꼴','[data-rc-font]',{tile:false});
+  cloneSelect(settings,'paper','배경색','[data-rc-paper]',{tile:false});
+  if(desktop)button(settings,'highlights','주요 인물 · 관계',null,{icon:false,always:true,action:()=>{
+    const n=get('.rc-ws-relationship-notes');if(n){n.open=!n.open;n.scrollIntoView({block:'nearest'});}
+  }});
+  const size=extra('size','인물 박스 크기');
+  cloneSelect(size,'scope','대상','[data-rc-size-scope]',{tile:false});
+  const nums=els('div','rc-cstudio-extra-grid');size.append(nums);nativeNumber(nums,'가로','[data-rc-size-width]');nativeNumber(nums,'세로','[data-rc-size-height]');
+  button(size,'apply','크기 적용','[data-rc-size-apply]',{icon:false});
+  function sync(){
+    if(destroyed)return;
+    hideSources();
+    for(const {b,selector,always,key} of proxies){const n=selector?get(selector):null;const missing=!always&&!n;
+      if(b.hidden!==missing && b.closest('.rc-cstudio-extra'))b.hidden=missing;
+      const disabled=!always&&!available(n);if(b.disabled!==disabled)b.disabled=disabled;
+      let pressed=n?.getAttribute('aria-pressed');if(key==='move'&&desktop)pressed=String(!['[data-rc-select-mode]','[data-rc-connect]'].some(s=>get(s)?.getAttribute('aria-pressed')==='true'));
+      if(pressed!=null&&b.getAttribute('aria-pressed')!==pressed)b.setAttribute('aria-pressed',pressed);
+      if(n?.title&&b.title!==n.title)b.title=n.title;
+    }
+    for(const e of selects){const n=get(e.selector);if(!n){e.holder.hidden=true;continue;}e.holder.hidden=false;
+      const options=[...n.options];const sig=JSON.stringify(options.map(o=>[o.value,o.textContent,o.disabled]));
+      if(sig!==e.signature){e.cl.replaceChildren(...options.map(o=>{const x=els('option');x.value=o.value;x.textContent=o.textContent;x.disabled=o.disabled;return x;}));e.signature=sig;}
+      if(e.cl.value!==n.value)e.cl.value=n.value;if(e.cl.disabled!==!!n.disabled)e.cl.disabled=!!n.disabled;
+      if(e.tile){const full=readLabel(n);const text=e.selector==='[data-rc-align-menu]'?'':e.selector==='[data-rc-paper-style]'?(shortEffect[n.value]||full):full;if(e.value.textContent!==text)e.value.textContent=text;e.holder.title=full;}
+    }
+    for(const {b,c,selector} of checks){const n=get(selector);b.hidden=!n;if(n){c.checked=!!n.checked;c.disabled=!!n.disabled;}}
+    for(const {l,i,selector} of values){const n=get(selector);l.hidden=!n;if(n){if(d.activeElement!==i)i.value=n.value;i.min=n.min;i.max=n.max;i.disabled=!!n.disabled;}}
+    const col=readLabel(get('[data-rc-paper]'));if(bgValue.textContent!==col)bgValue.textContent=col;
+  }
+  function schedule(){if(!queued&&!destroyed){queued=true;requestAnimationFrame(()=>{queued=false;sync();});}}
+  const observer=new MutationObserver(records=>{if(records.some(r=>!panel.contains(r.target)))schedule();});
+  observer.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['disabled','aria-pressed','aria-expanded','hidden']});
+  root.addEventListener('change',schedule);activate(0);sync();
+  return {panel,sync,destroy(){destroyed=true;observer.disconnect();root.removeEventListener('change',schedule);panel.remove();restoreSources();}};
+}
+
+window.rcCreateCStudio=rcCreateCStudio;
 function renderRelationshipChart(site,free=false){
   const body=document.getElementById('detailBody');if(!body)return;
   const admin=rcAdmin();if(free&&(!admin||!rcNativeRelSite(site)||dashboardGuestReadOnly()||guestViewerMode||guestMode)){body.replaceChildren();return;}
@@ -33899,133 +34029,14 @@ function renderRelationshipChart(site,free=false){
       iconNativeDisplay.set(el,[el.style.getPropertyValue('display'),el.style.getPropertyPriority('display')]);
       el.style.setProperty('display','none','important');
     }
+    let cStudioInstance=null;
     function compactTools(on){
       if(!compactChart||!admin)return;
-      const control=top.querySelector('.rc-control-panel'),quick=top.querySelector('.rc-quick-tools'),settings=top.querySelector('.rc-more-tools');
-      if(!on){
-        if(iconDock){iconObserver?.disconnect();iconObserver=null;restoreIconDisplay();iconDock.remove();iconDock=null;iconMode='';
-          if(settings)settings.open=oldSettingsOpen;if(highlightsFold)highlightsFold.open=oldHighlightsOpen;}
-        return;
-      }
-      if(iconDock)return;
-      oldSettingsOpen=!!settings?.open;oldHighlightsOpen=!!highlightsFold?.open;
-      iconDock=document.createElement('div');iconDock.className='rc-icon-tool-dock';
-      const main=document.createElement('div'),advanced=document.createElement('div');main.className='rc-icon-tool-main';advanced.className='rc-icon-tool-advanced';advanced.hidden=true;
-      const proxies=[];
-      const glyphs={
-        multi:'<rect x="3" y="4" width="12" height="12" rx="2"/><rect x="9" y="10" width="12" height="12" rx="2"/>',
-        align:'<path d="M3 3v18"/><rect x="7" y="5" width="14" height="5" rx="1"/><rect x="7" y="14" width="9" height="5" rx="1"/>',
-        undo:'<path d="m10 5-6 6 6 5M4 11h11a6 6 0 0 1 0 12" transform="translate(0 -2)"/>',
-        redo:'<path d="m14 5 6 6-6 5M20 11H9a6 6 0 0 0 0 12" transform="translate(0 -2)"/>',
-        more:'<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
-        all:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="m7 12 3 3 7-7"/>',
-        size:'<rect x="7" y="7" width="10" height="10" rx="1"/><path d="M7 7 3 3v5M17 17l4 4v-5"/>',
-        gap:'<path d="M3 3v18M21 3v18M7 12h10m-7-3-3 3 3 3m4-6 3 3-3 3"/>',
-        layout:'<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-4h12v4"/>',
-        title:'<path d="M3 4h18M12 4v16M7 20h10"/>',add:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',
-        legend:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M10 8h7M10 12h7M10 16h7M6 8h1M6 12h1M6 16h1"/>',
-        bg:'<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="16" cy="8" r="2"/><path d="m5 19 6-7 4 4 3-3 3 3"/>',
-        duplicate:'<rect x="3" y="3" width="12" height="15" rx="2"/><rect x="9" y="7" width="12" height="14" rx="2"/><path d="m12 14 2 3 4-5"/>',
-        people:'<circle cx="9" cy="7" r="4"/><circle cx="18" cy="8" r="3"/><path d="M2 21v-3a7 7 0 0 1 14 0v3M17 14a5 5 0 0 1 5 5v2"/>',
-        draft:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="m8 17 1-4 7-7 3 3-7 7-4 1"/>',
-        print:'<path d="M7 8V3h10v5M7 17H3V8h18v9h-4"/><rect x="7" y="14" width="10" height="7" rx="1"/><path d="M17 11h1"/>',
-        font:'<path d="m3 21 8-18 8 18M6 14h10M19 13l3 8"/>',paper:'<rect x="5" y="3" width="14" height="18" rx="1"/><path d="M8 8h8M8 12h8M8 16h8"/>',
-        fit:'<path d="M3 8V3h5m8 0h5v5m0 8v5h-5m-8 0H3v-5"/><rect x="8" y="8" width="8" height="8" rx="1"/>',
-        setting:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/>'
-      };
-      const src=selector=>()=>root.querySelector(selector);
-      const valid=el=>!!el&&!el.hidden&&(iconNativeDisplay.has(el)?iconNativeDisplay.get(el)[0]!=='none':el.style.getPropertyValue('display')!=='none');
-      const choose=(...resolvers)=>()=>resolvers.map(get=>get()).find(valid)||null;
-      function showNative(mode,focusEl){
-        if(mode&&mode===iconMode){mode='';focusEl=null;}
-        iconMode=mode;restoreIconDisplay();
-        const skip=el=>hideIconNative(el);
-        const alignInControl=mode==='align'&&focusEl&&control?.contains(focusEl)&&!quick?.contains(focusEl);
-        if(mode!=='details'&&mode!=='size'&&!alignInControl)skip(control);
-        if(mode!=='details'&&mode!=='align'&&mode!=='paper')skip(quick);
-        if(mode!=='highlights')skip(highlightsFold);
-        if(mode==='size'){
-          if(settings)settings.open=true;
-          for(const node of control?.children||[])if(node!==settings)skip(node);
-          for(const node of settings?.querySelector('.rc-settings-content')?.children||[])if(!node.matches('.rc-bulk-size'))skip(node);
-        }else if(mode==='align'||mode==='paper'){
-          if(settings)settings.open=!!alignInControl&&settings.contains(focusEl);
-          if(alignInControl){for(const node of control?.children||[])if(node!==focusEl&&!node.contains(focusEl))skip(node);}
-          else{
-            const show=mode==='align'?'[data-rc-align-menu]':'.rc-print-options';
-            for(const node of quick?.children||[])if(!node.matches(show)&&!node.contains(focusEl))skip(node);
-          }
-        }else if(mode==='details'){if(settings)settings.open=true;}
-        else if(mode==='highlights'){highlightsFold.open=true;}
-        if(focusEl)requestAnimationFrame(()=>requestAnimationFrame(()=>{if(iconDock?.isConnected&&focusEl.isConnected){focusEl.scrollIntoView({block:'nearest'});focusEl.focus?.({preventScroll:true});}}));
-        sync();
-      }
-      const align=src('[data-rc-align-menu]'),size=src('[data-rc-size-width]'),paper=src('[data-rc-print-orientation]');
-      const globalFont=src('[data-rc-font]'),cardFont=()=>inspector.querySelector('.rc-font-toggle,[data-rc-field="fontFamily"]');
-      const fitTarget=choose(src('[data-rc-fit-tools]'),align),gapTarget=choose(src('[data-rc-spacing-open]'),align);
-      const autoTarget=choose(src('[data-rc-fit-layout]'),src('[data-rc-tidy-relations]'),src('[data-rc-compact-layout]'),src('[data-rc-arrange]'));
-      function nativeClick(el){if(!valid(el)||el.disabled||busy)return;el.click();}
-      function alignOrFit(el){if(el===align())showNative('align',el);else nativeClick(el);}
-      function openFont(el){
-        if(globalFont()===el){const toggle=el.parentElement?.querySelector('.rc-font-toggle');showNative('details',toggle||el);return;}
-        if(!root.classList.contains('rc-ws-show-inspector')){root.classList.add('rc-ws-show-inspector');syncInspector();}
-        el.closest('details')?.setAttribute('open','');
-        requestAnimationFrame(()=>{const toggle=inspector.querySelector('.rc-font-toggle');(toggle||el).scrollIntoView?.({block:'nearest'});(toggle||el).focus?.();if(toggle)toggle.click();});
-      }
-      function sync(){
-        for(const {button,get,mode,always,label} of proxies){
-          const native=get?.();
-          const available=always||valid(native);
-          const disabled=!!busy||!available||!!native?.disabled;
-          if(button.dataset.iconTool==='layout'&&available&&native){const labelText=native===root.querySelector('[data-rc-tidy-relations]')?'배치 정리':native===root.querySelector('[data-rc-compact-layout]')?'1번 배치':'자동 배치';if(button.lastChild.textContent!==labelText){button.lastChild.textContent=labelText;button.setAttribute('aria-label',labelText);}}
-          if(button.disabled!==disabled)button.disabled=disabled;
-          const pressed=native?.getAttribute('aria-pressed');
-          const expanded=mode?String(iconMode===mode):native?.getAttribute('aria-expanded');
-          for(const [attr,value]of [['aria-pressed',pressed],['aria-expanded',expanded]])if(value==null){if(button.hasAttribute(attr))button.removeAttribute(attr);}else if(button.getAttribute(attr)!==value)button.setAttribute(attr,value);
-          if(button.title!==(available?(native?.title||label):label+' · 현재 화면에서 사용할 수 없음'))button.title=available?(native?.title||label):label+' · 현재 화면에서 사용할 수 없음';
-        }
-      }
-      function tool(host,key,label,get,action,mode='',always=false){
-        const button=document.createElement('button');button.type='button';button.className='rc-icon-tool';button.dataset.iconTool=key;button.setAttribute('aria-label',label);
-        button.innerHTML='<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+glyphs[key]+'</svg><span></span>';
-        button.lastChild.textContent=label;
-        // Icon tiles are vertical controls, not legacy 30px text buttons. In this dashboard
-        // older high-specificity !important rules still target all button and SVG elements.
-        const lockGeometry=(el,rules)=>{for(const [name,value]of Object.entries(rules))el.style.setProperty(name,value,'important');};
-        lockGeometry(button,{'box-sizing':'border-box',display:'flex','flex-direction':'column','align-items':'center','justify-content':'center','align-self':'stretch',gap:'4px',width:'100%','min-width':'0','max-width':'100%',height:'auto','min-height':'54px','max-height':'none',padding:'6px 2px',margin:'0',border:'0','box-shadow':'none','line-height':'normal','white-space':'normal','text-align':'center'});
-        lockGeometry(button.firstElementChild,{display:'block',width:'22px',height:'22px','min-width':'22px','min-height':'22px','max-width':'22px','max-height':'22px',flex:'0 0 22px',margin:'0',padding:'0',position:'static',transform:'none'});
-        lockGeometry(button.lastChild,{display:'block','box-sizing':'border-box','font-size':'11px','line-height':'14px','font-weight':'550','white-space':'normal','word-break':'keep-all','overflow-wrap':'anywhere','text-align':'center','max-width':'100%','min-width':'0',flex:'0 0 auto',margin:'0',padding:'0',position:'static',transform:'none'});
-        button.onclick=()=>{if(button.disabled||busy)return;const native=get?.();if(always||valid(native))(action||nativeClick)(native);sync();};
-        host.append(button);proxies.push({button,get,mode,always,label});return button;
-      }
-      tool(main,'multi','여러 선택',src('[data-rc-select-mode]'));
-      tool(main,'align','박스 맞춤',fitTarget,alignOrFit);
-      tool(main,'undo','되돌리기',src('[data-rc-undo]'));
-      tool(main,'redo','다시 하기',src('[data-rc-redo]'));
-      const more=tool(main,'more','더보기',null,()=>{advanced.hidden=!advanced.hidden;if(advanced.hidden)showNative('');more.setAttribute('aria-expanded',String(!advanced.hidden));},'',true);
-      more.setAttribute('aria-expanded','false');advanced.id='rc-icon-tools-'+rcId();more.setAttribute('aria-controls',advanced.id);
-      function group(title,items){const block=document.createElement('section'),heading=document.createElement('h5'),icons=document.createElement('div');heading.textContent=title;icons.className='rc-icon-tool-grid';block.append(heading,icons);advanced.append(block);for(const item of items)tool(icons,...item);}
-      group('배치·편집',[
-        ['all','전체 선택',src('[data-rc-select-every]')],['size','박스 크기',size,el=>showNative('size',el),'size'],
-        ['gap','간격',gapTarget,alignOrFit],['layout','자동 배치',autoTarget]
-      ]);
-      group('꾸미기',[
-        ['title','제목',src('[data-rc-heading]')],['add','아이콘',src('[data-rc-add-icon]')],
-        ['legend','범례',src('[data-rc-add-legend]')],['bg','배경',src('[data-rc-paper-open]')]
-      ]);
-      group('확인·출력',[
-        ['duplicate','중복 확인',src('[data-rc-duplicate-check]')],['people','주요 인물',()=>highlights?highlightsFold:null,()=>showNative('highlights',highlightsFold.querySelector('summary')),'highlights'],
-        ['draft','초안',src('[data-rc-ai-start]')],['print','인쇄',src('[data-rc-print]')]
-      ]);
-      group('설정',[
-        ['font','글꼴',choose(globalFont,cardFont),openFont],['paper','용지',paper,el=>showNative('paper',el),'paper'],
-        ['fit','화면 맞춤',()=>fit],['setting','세부 설정',()=>settings,()=>showNative('details',settings?.querySelector('summary')),'details']
-      ]);
-      // More has independent disclosure state, not a proxy to a legacy control.
-      proxies.splice(proxies.findIndex(p=>p.button===more),1);
-      iconDock.append(main,advanced);top.prepend(iconDock);showNative('');
-      iconObserver=new MutationObserver(records=>{if(records.some(r=>!iconDock?.contains(r.target)))sync();});
-      iconObserver.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['disabled','aria-pressed','aria-expanded','hidden','style','title']});
+      if(!on){if(cStudioInstance){cStudioInstance.destroy();cStudioInstance=null;iconDock=null;}return;}
+      if(cStudioInstance)return;
+      const hide=()=>{hideIconNative(top.querySelector('.rc-control-panel'));hideIconNative(top.querySelector('.rc-quick-tools'));hideIconNative(tidyLines);hideIconNative(tidyRelations);};
+      cStudioInstance=rcCreateCStudio(root,{desktop:true,close:()=>{options.open=false;summary.focus();},hideSources:hide,restoreSources:restoreIconDisplay});
+      iconDock=cStudioInstance.panel;top.prepend(iconDock);
     }
     function verticalMenu(on){
       if(!on){
@@ -72016,35 +72027,28 @@ html body .rc-assist-dialog{width:min(700px,calc(100vw - 20px))!important;max-he
 </style>
 <script id="mobile-tool-dock-approved-1222">
 (()=>{'use strict';
- const phone=matchMedia('(max-width:700px)'), states=new Map();
- const glyph={move:'<path d="M12 2v20M2 12h20M8 6l4-4 4 4m-8 12 4 4 4-4M6 8l-4 4 4 4m12-8 4 4-4 4"/>',multi:'<rect x="3" y="3" width="12" height="12" rx="2"/><rect x="9" y="9" width="12" height="12" rx="2"/>',align:'<path d="M3 3v18M7 5h14v5H7zm0 9h10v5H7z"/>',undo:'<path d="m10 5-6 6 6 5M4 11h10a6 6 0 0 1 0 12" transform="translate(0 -2)"/>',redo:'<path d="m14 5 6 6-6 5M20 11H10a6 6 0 0 0 0 12" transform="translate(0 -2)"/>',update:'<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',history:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 8h10M7 12h10M7 16h10"/>',settings:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3"/>',more:'<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>'};
+ const phone=matchMedia('(max-width:700px)'),states=new Map();
  function mount(root,menu,secondary){
-  const dock=document.createElement('div');dock.className='rc-mobile-icon-dock';dock.setAttribute('role','group');dock.setAttribute('aria-label','빠른 편집 도구');
-  const row1=document.createElement('div'),row2=document.createElement('div');row1.className=row2.className='rc-mobile-icon-row';dock.append(row1,row2);secondary.prepend(dock);
-  const get=sel=>root.querySelector(sel), links=[];
-  function mode(name){const prev=menu.dataset.compactMode;if(prev===name)delete menu.dataset.compactMode;else menu.dataset.compactMode=name;
-   if(menu.dataset.compactMode==='settings'){const node=get('.rc-more-tools');if(node)node.open=true;}
-   if(menu.dataset.compactMode==='align'){const tab=get('.m-rc-category-tabs>.m-rc-category-tab');if(tab)tab.click();}
-   sync();
-  }
-  function add(row,key,caption,selector,action,expands){
-   const b=document.createElement('button');b.type='button';b.className='rc-phone-icon';b.dataset.phoneIcon=key;b.setAttribute('aria-label',caption);b.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+glyph[key]+'</svg><span>'+caption+'</span>';row.append(b);
-   links.push({b,selector,key,expands});b.onclick=()=>{const native=selector?get(selector):null;if(native?.disabled)return;if(action)action(native);else native?.click();sync();};
-  }
-  add(row1,'move','이동','[data-rc-mobile-move]');add(row1,'multi','여러 선택','[data-rc-select-mode]');add(row1,'align','정렬','[data-rc-align-menu]',()=>mode('align'),'align');add(row1,'undo','되돌리기','[data-rc-undo]');add(row1,'redo','다시 하기','[data-rc-redo]');
-  add(row2,'update','연결 업데이트','[data-rc-native-relations]');add(row2,'history','편집 기록','[data-rc-history]');add(row2,'settings','설정','.rc-more-tools',()=>mode('settings'),'settings');add(row2,'more','추가 도구',null,()=>mode('all'),'all');
-  function sync(){for(const {b,selector,key,expands} of links){const native=selector?get(selector):null;
-    const hidden=!!selector&&!native;if(b.hidden!==hidden)b.hidden=hidden;if(b.disabled!==!!native?.disabled)b.disabled=!!native?.disabled;
-    const pressed=native?.getAttribute('aria-pressed');if(pressed!==null&&pressed!==undefined&&b.getAttribute('aria-pressed')!==pressed)b.setAttribute('aria-pressed',pressed);
-    if(expands){const v=String(menu.dataset.compactMode===expands);if(b.getAttribute('aria-expanded')!==v)b.setAttribute('aria-expanded',v);}
-  }row2.toggleAttribute('data-no-update',!get('[data-rc-native-relations]'));}
-  const observe=new MutationObserver(sync);observe.observe(root,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-pressed','disabled']});sync();
-  return {dock,menu,observe,sync};
+   const hidden=new Map();const old=secondary.style.getPropertyValue('display'),priority=secondary.style.getPropertyPriority('display');
+   const hide=n=>{if(!n||hidden.has(n))return;hidden.set(n,[n.style.getPropertyValue('display'),n.style.getPropertyPriority('display')]);n.style.setProperty('display','none','important');};
+   function hideSources(){
+     secondary.style.setProperty('display','block','important');
+     for(const n of secondary.children)if(!n.matches('.rc-cstudio-panel')&&!n.closest('.rc-cstudio-panel'))hide(n);
+     for(const n of menu.children)if(n!==secondary&&!n.matches('summary,.rc-cstudio-panel'))hide(n);
+   }
+   function restoreSources(){for(const [n,[v,p]]of hidden){if(v)n.style.setProperty('display',v,p);else n.style.removeProperty('display');}hidden.clear();if(old)secondary.style.setProperty('display',old,priority);else secondary.style.removeProperty('display');}
+   const result=window.rcCreateCStudio(root,{desktop:false,close:()=>{menu.open=false;menu.querySelector(':scope>summary')?.focus({preventScroll:true});},hideSources,restoreSources});
+   secondary.prepend(result.panel);menu.dataset.cstudioReady='';return result;
  }
- let queued=false;function update(){queued=false;for(const [root,state]of states){if(!root.isConnected||!phone.matches||!root.classList.contains('rc-phone-tidy')){state.observe.disconnect();state.dock.remove();delete state.menu.dataset.compactMode;states.delete(root);}else state.sync();}
- if(!phone.matches)return;for(const root of document.querySelectorAll('.rc-app.rc-phone-tidy')){if(states.has(root)||!root.querySelector('[data-rc-save]'))continue;const menu=root.querySelector('.rc-mobile-edit-menu'),secondary=menu?.querySelector('.rc-mobile-secondary-actions');if(secondary)states.set(root,mount(root,menu,secondary));}}
+ let queued=false;
+ function update(){queued=false;
+   for(const [root,s]of states)if(!root.isConnected||!phone.matches||!root.classList.contains('rc-phone-tidy')){s.destroy();delete root.querySelector('.rc-mobile-edit-menu')?.dataset.cstudioReady;states.delete(root);}
+   if(!phone.matches||typeof window.rcCreateCStudio!=='function')return;
+   for(const root of document.querySelectorAll('.rc-app.rc-phone-tidy')){if(states.has(root)||!root.querySelector('[data-rc-save]'))continue;const menu=root.querySelector('.rc-mobile-edit-menu'),secondary=menu?.querySelector('.rc-mobile-secondary-actions');if(secondary)states.set(root,mount(root,menu,secondary));}
+ }
  function schedule(){if(!phone.matches&&!states.size)return;if(!queued){queued=true;requestAnimationFrame(update);}}
- new MutationObserver(records=>{if(hoccoLayoutMutation(records))schedule()}).observe(document.body,{childList:true,subtree:true});phone.addEventListener('change',schedule);schedule();
+ new MutationObserver(records=>{if(hoccoLayoutMutation(records))schedule()}).observe(document.body,{childList:true,subtree:true});
+ phone.addEventListener('change',schedule);schedule();
 })();
 </script>
 <script id="mobile-chart-top-dock-approved-1222">
@@ -84552,4 +84556,51 @@ html body .rc-assist-dialog .rq-simple-answer-check:disabled{opacity:.45;cursor:
 html body .rc-assist-dialog .rq-simple-practice-nav{border-top:1px solid var(--line)!important;display:flex!important;gap:8px!important;justify-content:space-between!important;padding:8px 0 0!important;margin-top:12px!important}
 html body .rc-assist-dialog .rq-simple-practice-nav>button{flex:0 1 auto!important;min-height:42px!important;width:auto!important;padding:7px 5px!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important;color:var(--accent)!important;font-size:var(--ui-type-body,14px)!important;font-weight:650}
 @media(max-width:600px){html body .rc-assist-dialog .rq-site-panel[data-rq-mode="practice"] .rq-new-question{font-size:16px!important}html body .rc-assist-dialog .rq-site-panel[data-rq-mode="practice"]>.rq-new-sitebar>select{font-size:16px!important}}
+</style>
+
+<style id="rc-cstudio-approved-1231">/* Responsive scoped C studio, retain native chart renderer and data. */
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel{box-sizing:border-box!important;display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:10px!important;width:100%!important;min-width:0!important;max-width:100%!important;padding:10px!important;margin:0!important;background:var(--card,#fff)!important;color:var(--text-main,#25313a)!important;border:0!important;border-radius:10px!important;}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel *{box-sizing:border-box!important;min-width:0;}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-head{display:flex!important;align-items:center!important;justify-content:space-between!important;gap:6px!important;min-height:32px!important;flex-wrap:nowrap!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-head>strong{font-size:16px!important;line-height:1.4!important;font-weight:700!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-history{display:flex!important;align-items:center;gap:3px!important;min-width:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tabs{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:0!important;width:100%!important;padding:2px!important;margin:0!important;background:var(--bg-side-2,#f5f1f4)!important;border:0!important;border-radius:9px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tab{display:flex!important;align-items:center!important;justify-content:center!important;width:100%!important;min-width:0!important;min-height:36px!important;height:auto!important;margin:0!important;padding:5px 1px!important;border:0!important;border-radius:7px!important;background:transparent!important;box-shadow:none!important;color:var(--text-dim,#74737b)!important;font-weight:550!important;font-size:13px!important;line-height:1.3!important;white-space:nowrap!important;text-align:center!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tab[aria-selected=true]{background:var(--accent-soft,#eee7f3)!important;color:var(--accent,#786886)!important;font-weight:700!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-content{height:168px!important;min-height:168px!important;min-width:0!important;max-width:100%!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-pane,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-grid{width:100%!important;min-width:0!important;max-width:100%!important;background:transparent!important;border:0!important;margin:0!important;padding:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-grid{display:grid!important;grid-template-columns:repeat(4,minmax(0,1fr))!important;grid-auto-rows:minmax(70px,auto)!important;gap:3px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool{position:relative!important;display:flex!important;justify-content:center!important;align-items:center!important;flex-direction:column!important;gap:4px!important;min-width:0!important;width:100%!important;height:auto!important;min-height:68px!important;max-height:none!important;padding:5px 1px!important;margin:0!important;background:transparent!important;box-shadow:none!important;border:0!important;border-radius:8px!important;text-align:center!important;font-weight:550!important;color:var(--text-main,#25313a)!important;font-size:13px!important;line-height:1.3!important;white-space:normal!important;cursor:pointer}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool>.rc-cstudio-label{font-size:14px!important;line-height:1.3!important;white-space:normal!important;word-break:keep-all!important;overflow-wrap:anywhere!important;min-width:0!important;max-width:100%!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool svg{width:23px!important;height:23px!important;min-width:23px!important;max-width:23px!important;min-height:23px!important;max-height:23px!important;display:block!important;flex:0 0 23px!important;position:static!important;transform:none!important;color:var(--accent,#786886)!important;margin:0!important;padding:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool[aria-pressed=true],html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool[aria-expanded=true],html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool:hover{background:var(--accent-soft,#eee7f3)!important;color:var(--accent,#786886)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool:focus-visible,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-select-tile:focus-within,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-text:focus-visible,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tab:focus-visible{outline:2px solid var(--accent,#786886)!important;outline-offset:-2px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel button:disabled{opacity:.4!important;cursor:default!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-history .rc-cstudio-tool{width:36px!important;min-height:36px!important;height:36px!important;padding:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-history .rc-cstudio-tool>.rc-cstudio-label{display:none!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-history .rc-cstudio-tool svg{width:21px!important;height:21px!important;min-width:21px!important;min-height:21px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-text{display:flex!important;justify-content:center!important;align-items:center!important;min-height:36px!important;height:auto!important;padding:4px 6px!important;margin:0!important;border:0!important;border-radius:6px!important;background:transparent!important;box-shadow:none!important;color:var(--text-main,#25313a)!important;font-size:14px!important;line-height:1.4!important;white-space:normal!important;font-weight:550!important;cursor:pointer}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-text[aria-expanded=true],html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-text:hover{background:var(--accent-soft,#eee7f3)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-value{font-size:12px!important;line-height:1.3!important;color:var(--text-dim,#74737b)!important;text-align:center!important;white-space:normal!important;overflow-wrap:anywhere!important;max-width:100%!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-value:empty{display:none!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-select-tile .rc-cstudio-choice{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;min-width:0!important;max-width:100%!important;max-height:none!important;opacity:0!important;cursor:pointer!important;margin:0!important;padding:0!important;appearance:none!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-size-row,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-toggle-row{display:flex!important;justify-content:space-between!important;align-items:center!important;gap:8px!important;margin:8px 0 0!important;padding:7px 2px 0!important;border-top:1px solid var(--line,#e4dedc)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-size-row .rc-cstudio-text{width:100%!important;justify-content:space-between!important;color:var(--text-dim,#74737b)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-size-row .rc-cstudio-text:after{content:'›';font-size:18px;color:var(--text-dim,#74737b)}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-toggle{display:flex!important;gap:8px!important;align-items:center!important;font-size:13px!important;white-space:nowrap!important;min-height:36px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-toggle input{appearance:auto!important;width:18px!important;height:18px!important;min-width:18px!important;accent-color:var(--accent,#786886)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-footer{display:flex!important;justify-content:space-between!important;align-items:center!important;border-top:1px solid var(--line,#e4dedc)!important;padding-top:6px!important;gap:5px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-footer>[data-cstudio-action=draft]{color:var(--accent,#786886)!important;font-weight:700!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-expanded{padding:8px 0 4px!important;border-top:1px solid var(--line,#e4dedc)!important;min-width:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-extra{display:grid!important;gap:5px!important;min-width:0!important;width:100%!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-extra>strong{font-size:14px!important;margin-bottom:4px!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-extra-grid{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:4px!important;min-width:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-extra-grid>.rc-cstudio-text{background:var(--bg-side-2,#f5f1f4)!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-field{display:grid!important;grid-template-columns:minmax(46px,auto) minmax(0,1fr)!important;align-items:center!important;gap:5px!important;width:100%!important;font-size:13px!important;margin:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-field :is(select,input){min-width:0!important;width:100%!important;max-width:100%!important;min-height:32px!important;font-size:14px!important;margin:0!important}
+html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel [hidden]{display:none!important}
+@media(max-width:360px){html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel{padding:7px!important}html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tab,html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel .rc-cstudio-tool>.rc-cstudio-label{font-size:13px!important}}
+@media print{html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-cstudio-panel{display:none!important}}
+
+@media(max-width:700px){html body :is(#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody#detailBody,.rc-app,.m-chart-dialog) .rc-mobile-edit-menu[data-cstudio-ready][open]>summary{display:none!important}}
 </style>
